@@ -22,6 +22,11 @@ jobs:
     permissions:
       contents: read
       issues: write
+    defaults:
+      run:
+        # Exploratory: probes are expected to fail and must be recorded, not abort the step.
+        # The GitHub default (bash -e) stopped the first run at the first denied probe.
+        shell: bash --noprofile --norc {0}
     env:
       MSB_VERSION: "0.8.4"
       GH_TOKEN: ${{ github.token }}
