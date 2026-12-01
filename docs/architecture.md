@@ -1,6 +1,6 @@
 # Architecture
 
-> Status: target design for the PoC. Nothing is implemented yet; sections are updated as milestones land.
+> Status: target design for the PoC. Sections are updated as milestones land; see "Implemented so far".
 
 ## Goal
 
@@ -49,6 +49,15 @@ Run any coding agent on real tasks with full permissions while guaranteeing, fro
 12. **Summary**: final event with timings, exit code and denial counts.
 
 Committing, pushing and opening a PR happen **outside** the box, on a trusted path that applies the patch in a separate clean checkout.
+
+## Implemented so far
+
+Walking skeleton (ticket 02):
+
+- `crates/microbox` (library): `run(RunRequest, &dyn SandboxRuntime) -> RunOutcome` drives steps 1 (KVM and runtime-version preflight, no cleanup yet), 7 (start), 8 (exec of the task), 11 (destroy, also after a failed exec) and 12 (events). Profile `offline` (no egress) is built in and the default.
+- `SandboxRuntime` (in `runtime.rs`): `version`, `start(&BoxSpec)`, `exec(&BoxId, &AgentCommand)`, `destroy(&BoxId)`. `BoxSpec` carries the effective policy and has no field for host mounts. Copy-in, event stream and patch collection are added with the tickets that need them.
+- Event file: created before preflight; a run that cannot record events starts no box.
+- `crates/microbox-cli` (binary `microbox`): argument parsing, `--json` summary, exit codes. It has no runtime adapter yet, so every run stops at preflight (exit 3) until the microsandbox adapter lands (ticket 11).
 
 ## Trust model
 

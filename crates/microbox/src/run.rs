@@ -1,0 +1,112 @@
+//! The run lifecycle: events, preflight, start, exec, destroy.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use crate::events::{Event, EventLog, RunId};
+use crate::outcome::{RunOutcome, RunStatus};
+use crate::policy::Profile;
+use crate::preflight::{self, KvmProbe, PINNED_RUNTIME_VERSION};
+use crate::runtime::{AgentCommand, BoxSpec, SandboxRuntime};
+
+/// Everything one run needs from its caller.
+#[derive(Debug, Clone)]
+pub struct RunRequest {
+    /// What the agent runs inside the box.
+    pub task: AgentCommand,
+    /// The profile the effective policy is built from.
+    pub profile: Profile,
+    /// Directory that receives the run's JSONL event file (`<run_id>.jsonl`).
+    pub events_dir: PathBuf,
+    /// The KVM check. Always `/dev/kvm` in the CLI.
+    pub kvm: KvmProbe,
+}
+
+/// Executes one run against `runtime`.
+///
+/// Order: open the event file and record `run_started`, preflight, start the box, run the agent,
+/// destroy the box, record `run_finished`. A run that cannot record events starts no box.
+pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
+    let started = Instant::now();
+    let run_id = RunId::generate();
+    let policy = request.profile.effective_policy();
+
+    let mut log = match EventLog::create(&request.events_dir, &run_id) {
+        Ok(log) => log,
+        Err(e) => return no_event_record(run_id, &request, e),
+    };
+    let run_started = Event::RunStarted {
+        profile: request.profile.name().to_owned(),
+        egress_allow: policy.egress_allow.clone(),
+        cli_version: env!("CARGO_PKG_VERSION"),
+        pinned_runtime_version: PINNED_RUNTIME_VERSION,
+    };
+    if let Err(e) = log.write(&run_started) {
+        return RunOutcome {
+            run_id,
+            status: RunStatus::InternalError(format!(
+                "cannot write event file {}: {e}",
+                log.path().display()
+            )),
+            events_file: Some(log.path().to_path_buf()),
+        };
+    }
+
+    let version = || runtime.version().map_err(|e| e.to_string());
+    let mut status = match preflight::check(&request.kvm, version) {
+        Err(e) => RunStatus::PreflightFailed(e),
+        Ok(()) => drive_box(&request.task, BoxSpec { policy }, runtime),
+    };
+
+    let run_finished = Event::RunFinished {
+        status: status.as_str(),
+        exit_code: status.exit_code().code(),
+        error: status.error(),
+        duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    };
+    if let Err(e) = log.write(&run_finished) {
+        status = RunStatus::InternalError(format!(
+            "cannot write event file {}: {e}",
+            log.path().display()
+        ));
+    }
+    RunOutcome {
+        run_id,
+        status,
+        events_file: Some(log.path().to_path_buf()),
+    }
+}
+
+fn no_event_record(run_id: RunId, request: &RunRequest, e: std::io::Error) -> RunOutcome {
+    RunOutcome {
+        run_id,
+        status: RunStatus::InternalError(format!(
+            "cannot create event file in {}: {e}",
+            request.events_dir.display()
+        )),
+        events_file: None,
+    }
+}
+
+/// Starts the box, runs the agent and destroys the box again, whatever happened in between.
+fn drive_box(task: &AgentCommand, spec: BoxSpec, runtime: &dyn SandboxRuntime) -> RunStatus {
+    let id = match runtime.start(&spec) {
+        Ok(id) => id,
+        Err(e) => return RunStatus::InternalError(format!("runtime failed to start the box: {e}")),
+    };
+    let status = match runtime.exec(&id, task) {
+        Ok(r) if r.exit_code == 0 => RunStatus::Succeeded,
+        Ok(r) => RunStatus::AgentFailed {
+            exit_code: r.exit_code,
+        },
+        Err(e) => RunStatus::InternalError(format!("runtime failed to run the agent: {e}")),
+    };
+    match runtime.destroy(&id) {
+        Ok(()) => status,
+        // A box that may still exist outweighs whatever the agent did (INV-23).
+        Err(e) => RunStatus::InternalError(format!(
+            "runtime failed to destroy box {}: {e}",
+            id.as_str()
+        )),
+    }
+}

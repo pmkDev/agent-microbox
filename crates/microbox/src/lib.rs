@@ -1,0 +1,20 @@
+//! Library behind the `microbox` CLI: runs a coding agent inside a box (microVM).
+//!
+//! The box is the only security boundary (ADR-0001). The main seam is [`run`]: it takes a
+//! [`RunRequest`] and a [`SandboxRuntime`] and returns a [`RunOutcome`]. The binary is a thin
+//! shell over it.
+
+mod events;
+mod outcome;
+mod policy;
+mod preflight;
+mod run;
+mod runtime;
+mod time;
+
+pub use events::{EVENT_SCHEMA_VERSION, RunId};
+pub use outcome::{ExitCode, RunOutcome, RunStatus};
+pub use policy::{EffectivePolicy, Profile, UnknownProfile};
+pub use preflight::{KvmProbe, PINNED_RUNTIME_VERSION, PreflightError};
+pub use run::{RunRequest, run};
+pub use runtime::{AgentCommand, BoxId, BoxSpec, ExecResult, RuntimeError, SandboxRuntime};

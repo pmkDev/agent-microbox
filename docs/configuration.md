@@ -23,6 +23,8 @@ reason  = "Claude Code subscription token (setup-token)"
 
 Planned PoC profiles: `offline` (no egress), `llm-anthropic`.
 
+Implemented so far: `offline`, built into the CLI and the default when no profile is given. Loading profiles from `profiles/*.toml` follows with ticket 03.
+
 ## Project policy (consuming repo, `.microbox.toml`)
 
 Read from the **base commit**, never from the working tree.
@@ -74,8 +76,52 @@ Rules enforced at load time:
 
 ## Events
 
-One JSONL file per run. Every record has `schema_version`, `run_id`, `ts`, `type`. Types (planned): `run_started`, `denial`, `secret_violation`, `hook_result`, `limit_reached`, `patch_rejected`, `run_finished`. Schema details are fixed in M1.
+One JSONL file per run, `<events-dir>/<run_id>.jsonl`. Every record has `schema_version` (currently `1`), `run_id`, `ts` (RFC 3339 UTC with milliseconds) and `type`. Types (planned): `run_started`, `denial`, `secret_violation`, `hook_result`, `limit_reached`, `patch_rejected`, `run_finished`. Schema details are fixed in M1.
+
+Implemented so far:
+
+| Type | Fields besides the envelope |
+|---|---|
+| `run_started` | `profile`, `egress_allow` (list of hostnames), `cli_version`, `pinned_runtime_version` |
+| `run_finished` | `status`, `exit_code`, `error` (only when not successful), `duration_ms` |
+
+The event file is created before preflight; a run whose event file cannot be created or written starts no box and exits `internal_error`. Preflight failures are recorded too.
+
+```json
+{"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:00.123Z","type":"run_started","profile":"offline","egress_allow":[],"cli_version":"0.1.0","pinned_runtime_version":"0.8.4"}
+{"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:00.125Z","type":"run_finished","status":"preflight_failed","exit_code":3,"error":"KVM is not available: ...","duration_ms":2}
+```
 
 ## Exit codes
 
-Defined and documented in M1. They are part of the public interface.
+Part of the public interface: numbers never change, new codes are only added. `--json` reports the number as `exit_code`. A test checks that every code the CLI knows appears in this table.
+
+| Code | Name | Meaning |
+|---|---|---|
+| 0 | `success` | The run finished and the agent exited 0. |
+| 1 | `internal_error` | Unexpected failure of the CLI or the runtime (box failed to start, exec failed, box could not be destroyed, event file not writable). Nothing about the result can be trusted. |
+| 2 | `usage` | The command line could not be parsed (unknown command or option, missing value, unknown profile). No run happened. |
+| 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03). No box was started. |
+| 4 | `policy_rejected` | Reserved: the policy was rejected at load time (ticket 03). |
+| 5 | `limit_reached` | Reserved: a wall-clock or idle limit was hit (ticket 06). |
+| 6 | `patch_rejected` | Reserved: the patch failed validation (ticket 05). |
+| 7 | `agent_failed` | The agent inside the box exited non-zero. |
+
+## Command line (walking skeleton)
+
+```
+microbox run --task <command> [--profile offline] [--events-dir <dir>] [--json]
+```
+
+- `--task`: the command the agent runs inside the box.
+- `--profile`: profile to run with. Only `offline` exists so far; it is the default.
+- `--events-dir`: where the run's event file goes. Default `.microbox-runs/`.
+- `--json`: print a one-line JSON summary on stdout instead of human output:
+
+```json
+{"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","status":"preflight_failed","exit_code":3,"events_file":".microbox-runs/20261201T221500Z-3f9a0c1d2e4b5a69.jsonl","error":"KVM is not available: ..."}
+```
+
+`status` is one of `succeeded`, `preflight_failed`, `agent_failed`, `internal_error` (more follow with the reserved exit codes). `error` is `null` on success.
+
+There is no option to skip preflight or to run without KVM (INV-01).

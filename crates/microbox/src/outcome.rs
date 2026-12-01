@@ -1,0 +1,170 @@
+//! What a run returns, and the stable exit codes derived from it.
+
+use std::path::PathBuf;
+
+use serde::Serialize;
+
+use crate::events::{EVENT_SCHEMA_VERSION, RunId};
+use crate::preflight::PreflightError;
+
+/// The process exit codes of `microbox`. Part of the public interface: stable and documented in
+/// `docs/configuration.md`. Never renumber; only add.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitCode {
+    /// The run finished and the agent exited 0.
+    Success,
+    /// A bug or an unexpected runtime failure. Nothing about the result can be trusted.
+    InternalError,
+    /// The command line could not be parsed.
+    Usage,
+    /// The host is not fit to run a box (no KVM, wrong runtime version). No box was started.
+    PreflightFailed,
+    /// The policy was rejected at load time. Reserved, produced from ticket 03.
+    PolicyRejected,
+    /// A wall-clock or idle limit was hit. Reserved, produced from ticket 06.
+    LimitReached,
+    /// The patch was rejected by validation. Reserved, produced from ticket 05.
+    PatchRejected,
+    /// The agent inside the box exited non-zero.
+    AgentFailed,
+}
+
+impl ExitCode {
+    /// Every exit code, in numeric order.
+    pub const ALL: [ExitCode; 8] = [
+        ExitCode::Success,
+        ExitCode::InternalError,
+        ExitCode::Usage,
+        ExitCode::PreflightFailed,
+        ExitCode::PolicyRejected,
+        ExitCode::LimitReached,
+        ExitCode::PatchRejected,
+        ExitCode::AgentFailed,
+    ];
+
+    /// Stable machine-readable name, as documented.
+    pub fn name(self) -> &'static str {
+        match self {
+            ExitCode::Success => "success",
+            ExitCode::InternalError => "internal_error",
+            ExitCode::Usage => "usage",
+            ExitCode::PreflightFailed => "preflight_failed",
+            ExitCode::PolicyRejected => "policy_rejected",
+            ExitCode::LimitReached => "limit_reached",
+            ExitCode::PatchRejected => "patch_rejected",
+            ExitCode::AgentFailed => "agent_failed",
+        }
+    }
+
+    /// The numeric process exit code.
+    pub fn code(self) -> u8 {
+        match self {
+            ExitCode::Success => 0,
+            ExitCode::InternalError => 1,
+            ExitCode::Usage => 2,
+            ExitCode::PreflightFailed => 3,
+            ExitCode::PolicyRejected => 4,
+            ExitCode::LimitReached => 5,
+            ExitCode::PatchRejected => 6,
+            ExitCode::AgentFailed => 7,
+        }
+    }
+}
+
+/// How a run ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunStatus {
+    /// The agent ran to completion and exited 0.
+    Succeeded,
+    /// The host failed preflight; no box was started.
+    PreflightFailed(PreflightError),
+    /// The agent exited with a non-zero code.
+    AgentFailed { exit_code: i32 },
+    /// The runtime or the CLI failed unexpectedly.
+    InternalError(String),
+}
+
+impl RunStatus {
+    /// Short machine-readable name, used in events and the `--json` summary.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RunStatus::Succeeded => "succeeded",
+            RunStatus::PreflightFailed(_) => "preflight_failed",
+            RunStatus::AgentFailed { .. } => "agent_failed",
+            RunStatus::InternalError(_) => "internal_error",
+        }
+    }
+
+    /// The process exit code this status maps to.
+    pub fn exit_code(&self) -> ExitCode {
+        match self {
+            RunStatus::Succeeded => ExitCode::Success,
+            RunStatus::PreflightFailed(_) => ExitCode::PreflightFailed,
+            RunStatus::AgentFailed { .. } => ExitCode::AgentFailed,
+            RunStatus::InternalError(_) => ExitCode::InternalError,
+        }
+    }
+
+    /// Human-readable reason for a non-successful status.
+    pub fn error(&self) -> Option<String> {
+        match self {
+            RunStatus::Succeeded => None,
+            RunStatus::PreflightFailed(e) => Some(e.to_string()),
+            RunStatus::AgentFailed { exit_code } => {
+                Some(format!("agent exited with code {exit_code}"))
+            }
+            RunStatus::InternalError(e) => Some(e.clone()),
+        }
+    }
+}
+
+/// The result of [`crate::run`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunOutcome {
+    pub run_id: RunId,
+    pub status: RunStatus,
+    /// The JSONL event file of this run, if it could be written.
+    pub events_file: Option<PathBuf>,
+}
+
+impl RunOutcome {
+    pub fn exit_code(&self) -> ExitCode {
+        self.status.exit_code()
+    }
+
+    /// One-line JSON summary for machine callers (`microbox run --json`). Shares the event
+    /// schema version.
+    pub fn summary_json(&self) -> String {
+        #[derive(Serialize)]
+        struct Summary<'a> {
+            schema_version: u32,
+            run_id: &'a str,
+            status: &'static str,
+            exit_code: u8,
+            events_file: Option<String>,
+            error: Option<String>,
+        }
+        let summary = Summary {
+            schema_version: EVENT_SCHEMA_VERSION,
+            run_id: self.run_id.as_str(),
+            status: self.status.as_str(),
+            exit_code: self.exit_code().code(),
+            events_file: self
+                .events_file
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            error: self.status.error(),
+        };
+        // Serializing plain strings and integers into a String cannot fail; the fallback keeps
+        // the output machine-readable should that ever change.
+        serde_json::to_string(&summary).unwrap_or_else(|e| {
+            serde_json::json!({
+                "schema_version": EVENT_SCHEMA_VERSION,
+                "status": "internal_error",
+                "exit_code": ExitCode::InternalError.code(),
+                "error": format!("cannot serialize summary: {e}"),
+            })
+            .to_string()
+        })
+    }
+}

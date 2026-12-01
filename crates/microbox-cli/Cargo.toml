@@ -1,0 +1,21 @@
+[package]
+name = "microbox-cli"
+description = "The microbox command-line interface."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "microbox"
+path = "src/main.rs"
+
+[dependencies]
+microbox = { path = "../microbox" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json = "1.0.154"
