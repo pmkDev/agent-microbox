@@ -1,6 +1,6 @@
 # ADR-0005: Read-only workspace with overlay, patch-only output
 
-- Status: accepted
+- Status: superseded by [ADR-0009](0009-copy-in-workspace.md) (workspace part); the patch rules below still apply
 - Date: 2026-12-01
 
 ## Context

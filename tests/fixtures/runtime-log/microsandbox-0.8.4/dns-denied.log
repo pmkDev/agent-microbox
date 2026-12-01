@@ -1,0 +1,12 @@
+2026-12-01T21:55:44.317628Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=blocked.example.net
+2026-12-01T21:55:44.317631Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=blocked.example.net
+2026-12-01T21:56:34.105621Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=blocked.example.net
+2026-12-01T21:56:34.105632Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=blocked.example.net
+2026-12-01T22:06:12.993331Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=example.com
+2026-12-01T22:06:12.993336Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=example.com
+2026-12-01T22:06:13.037122Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=secretdata-4f2a.exfil.example.net
+2026-12-01T22:06:13.037128Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=secretdata-4f2a.exfil.example.net
+2026-12-01T22:06:13.309610Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=example.com
+2026-12-01T22:06:13.309610Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=example.com
+2026-12-01T22:06:13.353063Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=example.com
+2026-12-01T22:06:13.353063Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=example.com

@@ -15,7 +15,7 @@ Run any coding agent on real tasks with full permissions while guaranteeing, fro
 │   ├─ policy loader     profiles + .microbox.toml from the base commit  │
 │   ├─ secret providers  env | keepassxc   → values held in memory only  │
 │   ├─ image verifier    digest + cosign identity                        │
-│   ├─ workspace         clean worktree of the base commit               │
+│   ├─ workspace         clean worktree of the base commit, copied in    │
 │   ├─ hooks             pre-start, on-violation (external commands)     │
 │   ├─ event pipeline    runtime.log → JSONL events → redactor → file    │
 │   ├─ patch validator   rejects .git/, .github/workflows/, symlinks     │
@@ -26,8 +26,7 @@ Run any coding agent on real tasks with full permissions while guaranteeing, fro
 │        │                                                               │
 │  ┌─────┴──────────────── box (microVM, untrusted) ──────────────────┐  │
 │  │ agent image (e.g. microbox-claude), agent with full permissions  │  │
-│  │ /work/lower  workspace, read-only, noexec                        │  │
-│  │ /work/repo   overlayfs (upper on VM disk)                        │  │
+│  │ /work/repo   copy of the workspace on the VM disk (no host mount)│  │
 │  │ env: placeholders only                                           │  │
 │  └──────────────────────────────────────────────────────────────────┘  │
 └────────────────────────────────────────────────────────────────────────┘
@@ -42,7 +41,7 @@ Run any coding agent on real tasks with full permissions while guaranteeing, fro
 4. **Prepare workspace**: clean worktree of the base commit.
 5. **Load secrets**: resolve references through providers; register values with the redactor.
 6. **Hook `pre-start`**: may block.
-7. **Start box**: runtime gets policy, read-only workspace mount, placeholders, limits.
+7. **Start box**: runtime gets policy (TLS interception on for allowed hostnames), placeholders, limits; no host mounts. The workspace is streamed in as a tar archive.
 8. **Run**: the agent works on the task. The CLI turns runtime denials into events; `on-violation` hooks fire.
 9. **Stop**: on completion, wall-clock limit, idle limit or kill.
 10. **Collect patch**: diff against the base commit, validated.

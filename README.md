@@ -6,7 +6,7 @@ agent-microbox is a Rust CLI on top of [microsandbox](https://github.com/superra
 
 - **Deny-by-default egress**: only reviewed hostnames are reachable; every blocked attempt becomes a structured event.
 - **Secrets as placeholders**: the guest never sees real credentials; the host substitutes them only for allowed destinations.
-- **Read-only workspace, patch-only output**: the agent sees a clean checkout through an overlay; only a validated patch leaves the box.
+- **Copied-in workspace, patch-only output**: the agent works on a copy of a clean checkout, with no host mount; only a validated patch leaves the box.
 - **Policy as code**: profiles and per-project policies are versioned TOML, read from the reviewed default branch, never from the agent's working tree.
 - **Signed images**: the CLI only boots pinned, signature-verified images.
 - **No KVM, no box**: there is no weaker fallback mode.
