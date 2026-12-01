@@ -1,0 +1,137 @@
+//! Host-side events: one JSONL file per run (INV-50, INV-51).
+//!
+//! Every record carries `schema_version`, `run_id`, `ts` and `type`. Events are produced on the
+//! host only; nothing the guest writes becomes an event.
+
+use std::fmt;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde::Serialize;
+
+use crate::patch::Violation;
+mod report;
+mod runtime_log;
+
+pub use report::{DenialGroup, EventsReport, EventsReportError};
+pub use runtime_log::{Denial, DenialKind, EgressAllowed, EgressEvent, RuntimeLogParser};
+
+use crate::policy::EffectivePolicy;
+
+/// Version of the event schema. A breaking change to any event bumps it (INV-51).
+pub const EVENT_SCHEMA_VERSION: u32 = 1;
+
+/// Unique identifier of one run.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RunId(String);
+
+impl RunId {
+    /// A new identifier: UTC start time plus 64 random bits, e.g. `20261201T221500Z-3f9a…`.
+    pub fn generate() -> Self {
+        use std::hash::{BuildHasher, RandomState};
+        // RandomState is seeded from the OS once per thread and then incremented, so this yields
+        // a distinct value for every call.
+        let random = RandomState::new().hash_one(std::process::id());
+        let ts = crate::time::now_compact();
+        Self(format!("{ts}-{random:016x}"))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for RunId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The event types of schema v1 produced so far.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum Event {
+    RunStarted {
+        /// The effective policy of the run (profiles, project policy commit, allow entries,
+        /// TLS interception).
+        policy: EffectivePolicy,
+        cli_version: &'static str,
+        pinned_runtime_version: &'static str,
+    },
+    /// The patch from the box broke a patch rule; names every reason and path (INV-32).
+    PatchRejected { violations: Vec<Violation> },
+    /// A request the runtime refused, parsed from its log (INV-50).
+    Denial(Denial),
+    /// A TLS connection the runtime allowed and intercepted (ADR-0010).
+    EgressAllowed(EgressAllowed),
+    RunFinished {
+        status: &'static str,
+        exit_code: u8,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        duration_ms: u64,
+    },
+}
+
+impl From<EgressEvent> for Event {
+    fn from(event: EgressEvent) -> Self {
+        match event {
+            EgressEvent::Denial(d) => Event::Denial(d),
+            EgressEvent::Allowed(a) => Event::EgressAllowed(a),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Record<'a> {
+    schema_version: u32,
+    run_id: &'a str,
+    ts: String,
+    #[serde(flatten)]
+    event: &'a Event,
+}
+
+/// The JSONL event file of one run. Records are appended and flushed one by one, so a crash
+/// leaves every earlier record on disk.
+#[derive(Debug)]
+pub(crate) struct EventLog {
+    run_id: RunId,
+    path: PathBuf,
+    file: File,
+}
+
+impl EventLog {
+    /// Creates `<dir>/<run_id>.jsonl`. Never overwrites an existing file.
+    pub(crate) fn create(dir: &Path, run_id: &RunId) -> io::Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        let path = dir.join(format!("{run_id}.jsonl"));
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        Ok(Self {
+            run_id: run_id.clone(),
+            path,
+            file,
+        })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn write(&mut self, event: &Event) -> io::Result<()> {
+        let record = Record {
+            schema_version: EVENT_SCHEMA_VERSION,
+            run_id: self.run_id.as_str(),
+            ts: crate::time::rfc3339(SystemTime::now()),
+            event,
+        };
+        let mut line = serde_json::to_vec(&record)?;
+        line.push(b'\n');
+        self.file.write_all(&line)?;
+        self.file.flush()
+    }
+}

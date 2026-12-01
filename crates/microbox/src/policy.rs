@@ -1,0 +1,318 @@
+//! Profiles, the project policy and the effective policy of a run (ADR-0004, ADR-0010).
+//!
+//! Profiles are reviewed TOML files in this repository (`profiles/*.toml`), compiled into the
+//! binary. The project policy (`.microbox.toml`) lives in the consuming repository and is read
+//! from the base commit object, never from a working tree (INV-11). Both are validated at load
+//! time: unknown keys, wildcards, IP and CIDR rules, `all` and `allow@dns` are rejected (INV-10,
+//! INV-14), every allow entry needs a `reason` (INV-12). The effective policy enables TLS
+//! interception whenever it allows a hostname (INV-15).
+
+mod base_commit;
+mod host;
+mod schema;
+
+use std::path::PathBuf;
+
+use serde::Serialize;
+
+pub use host::Hostname;
+
+/// File name of the project policy in a consuming repository.
+pub const PROJECT_POLICY_FILE: &str = ".microbox.toml";
+
+/// The profiles compiled into this binary, by name.
+const BUILTIN_PROFILES: [(&str, &str); 2] = [
+    (
+        "offline",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../profiles/offline.toml"
+        )),
+    ),
+    (
+        "llm-anthropic",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../profiles/llm-anthropic.toml"
+        )),
+    ),
+];
+
+/// The profile used when neither the command line nor the project policy selects one.
+pub const DEFAULT_PROFILE: &str = "offline";
+
+/// Names of all known profiles.
+pub fn profile_names() -> impl Iterator<Item = &'static str> {
+    BUILTIN_PROFILES.iter().map(|(name, _)| *name)
+}
+
+/// A policy file was rejected, or the project policy could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PolicyError {
+    /// A profile or project policy does not satisfy the schema or a load-time rule.
+    #[error("{origin}: {message}")]
+    Invalid { origin: String, message: String },
+    /// A selected profile does not exist.
+    #[error("unknown profile `{0}` (known: offline, llm-anthropic)")]
+    UnknownProfile(String),
+    /// The project policy could not be read from the base commit.
+    #[error("cannot read {PROJECT_POLICY_FILE} from base commit `{rev}`: {message}")]
+    BaseCommit { rev: String, message: String },
+}
+
+/// One opened hostname with its justification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AllowEntry {
+    pub host: Hostname,
+    pub reason: String,
+    /// Where the entry comes from: `profile:<name>` or `project`.
+    pub origin: String,
+}
+
+/// A reviewed policy building block from `profiles/*.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    name: String,
+    egress_allow: Vec<AllowEntry>,
+}
+
+impl Profile {
+    /// Parses and validates a profile.
+    pub fn from_toml(name: &str, text: &str) -> Result<Self, PolicyError> {
+        let origin = format!("profile `{name}`");
+        let file: schema::ProfileFile = schema::parse(&origin, text)?;
+        let entry_origin = format!("profile:{name}");
+        let egress_allow = schema::allow_entries(&origin, &entry_origin, file.egress.allow)?;
+        Ok(Self {
+            name: name.to_owned(),
+            egress_allow,
+        })
+    }
+
+    /// A profile compiled into this binary.
+    pub fn builtin(name: &str) -> Result<Self, PolicyError> {
+        let (name, text) = BUILTIN_PROFILES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .ok_or_else(|| PolicyError::UnknownProfile(name.to_owned()))?;
+        Self::from_toml(name, text)
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// The project policy of a consuming repository (`.microbox.toml`).
+///
+/// It can select profiles, narrow them (`egress.exclude`) and add allow entries with a reason. It
+/// has no way to remove a restriction a profile sets (INV-12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectPolicy {
+    profiles: Vec<String>,
+    egress_allow: Vec<AllowEntry>,
+    egress_exclude: Vec<Hostname>,
+    commit: Option<String>,
+    /// Where the policy was read from, for error messages.
+    origin: String,
+}
+
+impl ProjectPolicy {
+    /// Parses and validates a project policy.
+    pub fn from_toml(text: &str) -> Result<Self, PolicyError> {
+        Self::parse(PROJECT_POLICY_FILE, text, None)
+    }
+
+    /// Reads the project policy from the base commit object in `base.repo` (INV-11).
+    ///
+    /// Only git's object database is consulted; the working tree is never read. `Ok(None)` means
+    /// the base commit has no project policy.
+    pub fn from_base_commit(base: &BaseCommit) -> Result<Option<Self>, PolicyError> {
+        let Some((commit, text)) = base_commit::read_file(base, PROJECT_POLICY_FILE)? else {
+            return Ok(None);
+        };
+        let origin = format!("{PROJECT_POLICY_FILE} at {commit}");
+        Self::parse(&origin, &text, Some(commit)).map(Some)
+    }
+
+    fn parse(origin: &str, text: &str, commit: Option<String>) -> Result<Self, PolicyError> {
+        let file: schema::ProjectFile = schema::parse(origin, text)?;
+        let egress_allow = schema::allow_entries(origin, "project", file.egress.allow)?;
+        let egress_exclude = file
+            .egress
+            .exclude
+            .iter()
+            .map(|h| Hostname::parse(h).map_err(|m| invalid(origin, m)))
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(host) = egress_exclude
+            .iter()
+            .find(|h| egress_allow.iter().any(|e| &e.host == *h))
+        {
+            return Err(invalid(
+                origin,
+                format!("`{host}` is both allowed and excluded"),
+            ));
+        }
+        Ok(Self {
+            profiles: file.profiles,
+            egress_allow,
+            egress_exclude,
+            commit,
+            origin: origin.to_owned(),
+        })
+    }
+
+    /// The commit this policy was read from, if it came from a base commit.
+    pub fn commit(&self) -> Option<&str> {
+        self.commit.as_deref()
+    }
+}
+
+/// Where the base commit of a run lives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaseCommit {
+    /// A directory inside the git repository.
+    pub repo: PathBuf,
+    /// Any revision that names a commit (`origin/main`, a SHA, ...).
+    pub rev: String,
+}
+
+/// What the caller asks the policy to be built from.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PolicyRequest {
+    /// Profiles selected on the command line.
+    pub profiles: Vec<String>,
+    /// The base commit to read the project policy from. `None`: no project policy.
+    pub base: Option<BaseCommit>,
+}
+
+/// The rules one run is held to: profiles merged with the project policy.
+///
+/// Egress is default-deny: only the listed hostnames are reachable. Constructed only by
+/// [`EffectivePolicy::build`] and [`EffectivePolicy::resolve`], so every entry is validated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectivePolicy {
+    profiles: Vec<String>,
+    egress_allow: Vec<AllowEntry>,
+    project_policy: Option<ProjectPolicyRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct ProjectPolicyRef {
+    commit: Option<String>,
+}
+
+impl EffectivePolicy {
+    /// Reads the project policy from the base commit, if any, and merges it with the profiles.
+    pub fn resolve(request: &PolicyRequest) -> Result<Self, PolicyError> {
+        let project = match &request.base {
+            Some(base) => ProjectPolicy::from_base_commit(base)?,
+            None => None,
+        };
+        Self::build(&request.profiles, project.as_ref())
+    }
+
+    /// Merges the selected profiles (command line first, then the project policy's) with the
+    /// project policy. Without any selection the `offline` profile applies.
+    pub fn build(
+        profiles: &[String],
+        project: Option<&ProjectPolicy>,
+    ) -> Result<Self, PolicyError> {
+        let mut names: Vec<String> = Vec::new();
+        let selected = profiles
+            .iter()
+            .chain(project.into_iter().flat_map(|p| p.profiles.iter()));
+        for name in selected {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        if names.is_empty() {
+            names.push(DEFAULT_PROFILE.to_owned());
+        }
+
+        let mut egress_allow: Vec<AllowEntry> = Vec::new();
+        for name in &names {
+            let profile = Profile::builtin(name)?;
+            for entry in profile.egress_allow {
+                if !egress_allow.iter().any(|e| e.host == entry.host) {
+                    egress_allow.push(entry);
+                }
+            }
+        }
+
+        if let Some(project) = project {
+            for host in &project.egress_exclude {
+                let before = egress_allow.len();
+                egress_allow.retain(|e| &e.host != host);
+                if egress_allow.len() == before {
+                    return Err(invalid(
+                        &project.origin,
+                        format!(
+                            "`egress.exclude` names `{host}`, which no selected profile allows"
+                        ),
+                    ));
+                }
+            }
+            for entry in &project.egress_allow {
+                if !egress_allow.iter().any(|e| e.host == entry.host) {
+                    egress_allow.push(entry.clone());
+                }
+            }
+        }
+
+        Ok(Self {
+            profiles: names,
+            egress_allow,
+            project_policy: project.map(|p| ProjectPolicyRef {
+                commit: p.commit.clone(),
+            }),
+        })
+    }
+
+    /// Names of the merged profiles, in selection order.
+    pub fn profiles(&self) -> &[String] {
+        &self.profiles
+    }
+
+    /// Allowed egress hostnames with their reasons. Empty means no egress.
+    pub fn egress_allow(&self) -> &[AllowEntry] {
+        &self.egress_allow
+    }
+
+    /// Whether the runtime intercepts TLS: always when a hostname is allowed (INV-15, ADR-0010).
+    pub fn tls_interception(&self) -> bool {
+        !self.egress_allow.is_empty()
+    }
+
+    /// The commit the project policy was read from, if a project policy applies.
+    pub fn project_policy_commit(&self) -> Option<&str> {
+        self.project_policy.as_ref()?.commit.as_deref()
+    }
+}
+
+impl Serialize for EffectivePolicy {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct View<'a> {
+            profiles: &'a [String],
+            project_policy: &'a Option<ProjectPolicyRef>,
+            egress_allow: &'a [AllowEntry],
+            tls_interception: bool,
+        }
+        View {
+            profiles: &self.profiles,
+            project_policy: &self.project_policy,
+            egress_allow: &self.egress_allow,
+            tls_interception: self.tls_interception(),
+        }
+        .serialize(serializer)
+    }
+}
+
+fn invalid(origin: &str, message: impl Into<String>) -> PolicyError {
+    PolicyError::Invalid {
+        origin: origin.to_owned(),
+        message: message.into(),
+    }
+}
