@@ -1,0 +1,29 @@
+#!/bin/sh
+# Add the runtime CA to the system trust store (INV-15, ADR-0010).
+#
+# microsandbox provides its TLS interception CA at /.msb/tls/ca.pem inside a box
+# started with TLS interception. It is not available at build time, so this runs
+# at box start. Idempotent. Without the CA file it does nothing and succeeds:
+# a box without an allowed hostname has no interception and no CA.
+#
+# Must run as root. Exit codes: 0 trusted or nothing to do, 1 failure.
+set -eu
+
+CA_SRC=/.msb/tls/ca.pem
+CA_DST=/usr/local/share/ca-certificates/microbox-runtime-ca.crt
+
+if [ ! -e "$CA_SRC" ]; then
+    exit 0
+fi
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "microbox-trust-ca: must run as root to trust $CA_SRC" >&2
+    exit 1
+fi
+
+if [ -f "$CA_DST" ] && cmp -s "$CA_SRC" "$CA_DST"; then
+    exit 0
+fi
+
+install -m 0644 "$CA_SRC" "$CA_DST"
+update-ca-certificates >/dev/null

@@ -1,0 +1,57 @@
+# check=skip=InvalidDefaultArgInFrom
+# microbox-claude: microbox-base plus Node.js and Claude Code (ADR-0008).
+#
+# BASE_IMAGE has no default on purpose: CI passes the digest of the
+# microbox-base image it just built, so the layering is pinned, never "latest".
+ARG BASE_IMAGE
+
+# node:24.23.0-trixie-slim (multi-arch index digest); only the runtime is copied.
+FROM docker.io/library/node:24.23.0-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS node
+
+FROM ${BASE_IMAGE}
+
+# Exact Claude Code version. Updates arrive as dependency PRs, never in the box.
+ARG CLAUDE_CODE_VERSION=2.1.331
+
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+
+# npm verifies every tarball against the registry integrity hash. npm does not
+# run the package's postinstall script by default; the native binary comes from
+# the platform optional dependency, and `claude --version` proves it works. The
+# npm cache and any state written during the install are removed in this layer.
+RUN set -eux; \
+    ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm; \
+    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx; \
+    npm install --global --no-fund --no-audit --no-update-notifier "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"; \
+    npm cache clean --force; \
+    rm -rf /root/.npm /root/.config /tmp/*; \
+    test "$(claude --version | cut -d' ' -f1)" = "${CLAUDE_CODE_VERSION}"; \
+    rm -rf /root/.claude /root/.claude.json /root/.cache
+
+# Claude Code configuration, root-owned so the agent cannot change it:
+# /etc/claude-code/managed-settings.json is the managed (highest precedence)
+# settings file on Linux. It sets
+#   permissions.defaultMode = bypassPermissions  -> no permission prompts; the box
+#                                                   is the boundary (ADR-0001)
+#   skipDangerousModePermissionPrompt = true      -> no interactive confirmation
+#                                                   of bypass mode on first start
+#   sandbox.enabled = false                      -> Claude Code's own sandbox off;
+#                                                   it would duplicate the box
+#   env.DISABLE_AUTOUPDATER = 1                   -> no self-update (ADR-0008)
+COPY --chmod=0644 managed-settings.json /etc/claude-code/managed-settings.json
+
+# Also set as image environment, so they hold even before settings are read:
+# - DISABLE_AUTOUPDATER: no auto-update.
+# - CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: no telemetry, error reporting or
+#   update checks; egress is default-deny anyway, this avoids pointless denials.
+# - NODE_EXTRA_CA_CERTS: Claude Code ships its own CA store; point it at the
+#   system bundle, which holds the runtime CA after the entrypoint ran (INV-15).
+ENV DISABLE_AUTOUPDATER=1 \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+    NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt \
+    NPM_CONFIG_UPDATE_NOTIFIER=false
+
+# No credentials or login files are baked in: the API key reaches the box only
+# as a placeholder at run time (ADR-0006); images/check-no-login-state.sh
+# enforces INV-24 in CI.
