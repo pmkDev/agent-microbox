@@ -7,8 +7,114 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use microbox::{BoxSpec, ExitCode, LimitKind, Limits, RunStatus, run};
-use support::{Call, ExecMode, FakeRuntime, Script, TempDir, kvm_present, read_events, request};
+use microbox::{BaseCommit, BoxSpec, ExitCode, LimitKind, Limits, PolicyRequest, RunStatus, run};
+use support::{
+    Call, ExecMode, FakeRuntime, Script, TempDir, fixture_repo, git, kvm_present, read_events,
+    request, worktree_count,
+};
+
+const VALID_PATCH: &str = "\
+diff --git a/src/lib.rs b/src/lib.rs
+index 422c2b7..0f7bc76 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,2 +1,2 @@
+ a
+-b
++c
+";
+
+#[test]
+fn a_limit_hit_collects_no_patch_reads_the_log_before_destroy_and_removes_the_workspace() {
+    let dir = TempDir::new("limits-ws");
+    let runtime = FakeRuntime::new(Script {
+        exec_mode: ExecMode::HangUntilDestroyed,
+        patch: Ok(VALID_PATCH.as_bytes().to_vec()),
+        ..Script::default()
+    });
+    let mut req = request(&dir, kvm_present(&dir));
+    req.limits.wall_clock = Duration::from_millis(50);
+    let repo = req.workspace.base.repo.clone();
+    let worktrees = req.workspace.worktrees_dir.clone();
+
+    let outcome = run(req, &runtime);
+
+    assert_eq!(
+        outcome.status,
+        RunStatus::LimitReached(LimitKind::WallClock)
+    );
+    assert_eq!(outcome.patch_file, None);
+    let calls = runtime.calls();
+    assert!(
+        !calls.iter().any(|c| matches!(c, Call::CollectPatch { .. })),
+        "{calls:?}"
+    );
+    let log = calls.iter().position(|c| *c == Call::RuntimeLog).unwrap();
+    let destroy = calls
+        .iter()
+        .position(|c| matches!(c, Call::Destroy(_)))
+        .unwrap();
+    assert!(log < destroy, "{calls:?}");
+    assert_eq!(
+        worktree_count(&repo),
+        1,
+        "the run's worktree is still registered"
+    );
+    assert!(!worktrees.join(outcome.run_id.as_str()).exists());
+}
+
+#[test]
+fn a_policy_lowered_patch_limit_rejects_a_patch_the_default_accepts() {
+    // The same patch passes under the default 1 MiB limit ...
+    let dir = TempDir::new("limits-patch-default");
+    let runtime = FakeRuntime::new(Script {
+        patch: Ok(VALID_PATCH.as_bytes().to_vec()),
+        ..Script::default()
+    });
+    let outcome = run(request(&dir, kvm_present(&dir)), &runtime);
+    assert_eq!(outcome.status, RunStatus::Succeeded);
+    assert!(outcome.patch_file.is_some());
+
+    // ... and is rejected once the project policy narrows `patch_bytes` below its size.
+    let dir = TempDir::new("limits-patch-policy");
+    let repo = fixture_repo(&dir);
+    std::fs::write(repo.join(".microbox.toml"), "[limits]\npatch_bytes = 64\n").unwrap();
+    git(&repo, &["add", ".microbox.toml"]);
+    git(&repo, &["commit", "-q", "-m", "narrow the patch limit"]);
+    let runtime = FakeRuntime::new(Script {
+        patch: Ok(VALID_PATCH.as_bytes().to_vec()),
+        ..Script::default()
+    });
+    let mut req = request(&dir, kvm_present(&dir));
+    req.policy = PolicyRequest {
+        profiles: Vec::new(),
+        base: Some(BaseCommit {
+            repo,
+            rev: "HEAD".to_owned(),
+        }),
+    };
+
+    let outcome = run(req, &runtime);
+
+    assert!(VALID_PATCH.len() > 64);
+    assert!(
+        matches!(outcome.status, RunStatus::PatchRejected(_)),
+        "{:?}",
+        outcome.status
+    );
+    assert_eq!(outcome.exit_code(), ExitCode::PatchRejected);
+    assert_eq!(outcome.patch_file, None);
+    assert!(
+        runtime
+            .calls()
+            .contains(&Call::CollectPatch { limit_bytes: 64 })
+    );
+    let rejected: Vec<_> = read_events(outcome.events_file.as_ref().unwrap())
+        .into_iter()
+        .filter(|e| e["type"] == "patch_rejected")
+        .collect();
+    assert_eq!(rejected[0]["violations"][0]["reason"], "too_large");
+}
 
 fn started_spec(runtime: &FakeRuntime) -> BoxSpec {
     runtime

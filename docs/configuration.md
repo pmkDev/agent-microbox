@@ -107,6 +107,7 @@ Implemented so far:
 | `denial` | `kind` (`dns` or `tcp`), `destination` (hostname, or the IP when no name is known), `ip` and `port` (`tcp` only), `observed_at` (the runtime's own timestamp, RFC 3339 UTC with microseconds) |
 | `egress_allowed` | `destination` (the allowed hostname, from the SNI), `ip`, `port`, `observed_at`: a TLS connection the runtime allowed and intercepted (ADR-0010) |
 | `limit_reached` | `limit` (`wall_clock` or `idle`), `limit_ms` (the configured limit). Written after the egress events of the box, which are read before the box is destroyed |
+| `patch_rejected` | `violations`: list of `{reason, path?, detail?}`, each (reason, path) once. `reason` is one of `too_large`, `git_dir`, `workflow`, `symlink`, `unsupported_mode`, `unsafe_path`, `malformed` (see "Patch rules") |
 | `run_finished` | `status`, `exit_code`, `error` (only when not successful), `duration_ms` |
 
 `denial` and `egress_allowed` events are parsed on the host from the runtime's own log after the agent ran (ADR-0003, INV-50); nothing the guest writes becomes an event. Each denied DNS query yields one event although the runtime logs it twice. `kind` `tcp` covers raw TCP and TLS; a TCP denial whose log line has only an IP is named from known DNS answers where possible (gaps: [limits](limits.md)). Lines the parser does not recognise exactly produce no event. The envelope `ts` is when the host wrote the record. Adding these types did not change the schema version.
@@ -133,12 +134,12 @@ Part of the public interface: numbers never change, new codes are only added. `-
 | Code | Name | Meaning |
 |---|---|---|
 | 0 | `success` | The run finished and the agent exited 0. |
-| 1 | `internal_error` | Unexpected failure of the CLI or the runtime (box failed to start, exec failed, runtime log not readable, box could not be destroyed, event file not writable or, for `events`, not readable). Nothing about the result can be trusted. |
+| 1 | `internal_error` | Unexpected failure of the CLI or the runtime (base commit unknown, workspace not creatable or removable, box failed to start, copy-in, exec or patch collection failed, runtime log not readable, box could not be destroyed, event file not writable or, for `events`, not readable). Nothing about the result can be trusted. |
 | 2 | `usage` | The command line could not be parsed (unknown command or option, missing value, unknown profile), or `events` names a run without an event file. No run happened. |
 | 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03). No box was started. |
 | 4 | `policy_rejected` | A profile or the project policy was rejected at load time, or the project policy could not be read from the base commit. No box was started. |
 | 5 | `limit_reached` | A wall-clock or idle limit was hit. The box was destroyed; there is no patch. |
-| 6 | `patch_rejected` | Reserved: the patch failed validation (ticket 05). |
+| 6 | `patch_rejected` | The patch from the box broke a patch rule (INV-32). A `patch_rejected` event names reason and paths; no patch file is written. |
 | 7 | `agent_failed` | The agent inside the box exited non-zero. |
 
 ## Command line (walking skeleton)
@@ -150,21 +151,21 @@ microbox stop --all [--state-dir <dir>] [--json]
 
 - `--task`: the command the agent runs inside the box.
 - `--profile`: profile to merge into the effective policy; repeatable. Known: `offline`, `llm-anthropic`. Without any profile (here or in the project policy) `offline` applies.
-- `--base`: revision of the base commit in the current repository; the project policy is read from it. Without it, no project policy applies.
-- `--events-dir`: where the run's event file goes. Default `.microbox-runs/`.
+- `--base`: revision of the base commit in the current repository; the project policy is read from it. Without it, no project policy applies. The workspace is a clean worktree of this commit (default `HEAD`): untracked files and uncommitted edits never reach the box.
+- `--events-dir`: where the run's event file goes, and the patch (`<run_id>.patch`) of a successful run with a non-empty diff. Default `.microbox-runs/`.
 - `--json`: print a one-line JSON summary on stdout instead of human output:
 
 ```json
-{"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","status":"preflight_failed","exit_code":3,"events_file":".microbox-runs/20261201T221500Z-3f9a0c1d2e4b5a69.jsonl","error":"KVM is not available: ..."}
+{"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","status":"preflight_failed","exit_code":3,"events_file":".microbox-runs/20261201T221500Z-3f9a0c1d2e4b5a69.jsonl","patch_file":null,"error":"KVM is not available: ..."}
 ```
 
-`status` is one of `succeeded`, `policy_rejected`, `preflight_failed`, `agent_failed`, `limit_reached`, `internal_error` (more follow with the reserved exit codes). `error` is `null` on success.
+`status` is one of `succeeded`, `policy_rejected`, `preflight_failed`, `agent_failed`, `limit_reached`, `patch_rejected`, `internal_error`. `error` is `null` on success. `patch_file` is the validated patch, or `null` for an empty diff (a successful, empty result) and for every unsuccessful run. The patch is validated against the effective `patch_bytes` limit (default 1 MiB, narrowable or raisable with a `reason` in `[limits]`).
 
 - `--state-dir`: host-wide state (running boxes, parallel slots). Default `$XDG_STATE_HOME/microbox`, else `~/.local/state/microbox`. Every run on a host and `stop --all` must use the same one.
 
 `stop --all` destroys every box the state directory knows, running or left over (INV-41). A run whose box is stopped ends with `internal_error` ("stopped by `microbox stop --all`"). Exit code 0 when every box is gone, 1 when one could not be destroyed (it stays tracked). `--json` prints `{"schema_version":1,"stopped":["<box id>",…],"failed":[{"box_id":…,"error":…}]}`.
 
-Before a run starts its box it destroys leftovers of earlier runs: boxes whose run ended without destroying them (crash, kill, failed destroy) (INV-42). A leftover that cannot be destroyed fails the run with `internal_error` before any box starts.
+Before a run starts its box it destroys leftovers of earlier runs: boxes whose run ended without destroying them (crash, kill, failed destroy) (INV-42). A leftover that cannot be destroyed fails the run with `internal_error` before any box starts. The run's workspace worktree is removed on every exit path in the process (success, agent failure, limit, error, panic).
 
 There is no option to skip preflight or to run without KVM (INV-01).
 
@@ -185,3 +186,15 @@ Reads a run's event file back: `<events-dir>/<run-id>.jsonl`, or the given path 
 ```
 
 Without `--json`, the events and the grouped denials are printed as text for humans. A record of another schema version or a line that is not an event record makes the command exit `internal_error`; a run without an event file exits `usage`.
+
+## Patch rules
+
+The patch is `git diff --binary` against the base commit, produced inside the box and untrusted on the host (INV-31). It is rejected (exit 6) when it:
+
+- is larger than the patch size limit (1 MB; `too_large`, checked before parsing),
+- touches a `.git` path component in any case or depth, including `.git.`/`.git ` and `git~1` (`git_dir`), or anything under `.github/workflows/` (`workflow`), whether by edit, creation, deletion, rename or copy,
+- creates a symlink or changes a symlink's target (mode `120000`, `symlink`), or sets any mode other than `100644`/`100755` (`unsupported_mode`, e.g. gitlinks),
+- names an absolute path, a `.`, `..` or empty component, a backslash or a control character (`unsafe_path`),
+- is anything but well-formed `git diff --binary` output (`malformed`): leading text, traditional `---`/`+++` patches without a `diff --git` header, hunks whose line counts do not match, text-only `Binary files differ` markers.
+
+A validated patch is applied only by `apply_in_clean_checkout`: a new worktree of the base commit, `git apply --index` with `core.hooksPath=/dev/null` (INV-33), never in the directory the box saw.

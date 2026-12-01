@@ -12,7 +12,7 @@ use std::time::Duration;
 use microbox::{
     BoxId, ExitCode, LimitKind, RunStatus, cleanup_leftovers, run, running_boxes, stop_all,
 };
-use support::{Call, ExecMode, FakeRuntime, Script, TempDir, kvm_present, request};
+use support::{Call, ExecMode, FakeRuntime, Script, TempDir, kvm_present, request, worktree_count};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -166,12 +166,13 @@ fn a_panicking_runtime_still_destroys_the_box_and_untracks_it() {
 }
 
 #[test]
-fn every_exit_path_after_start_destroys_the_box_and_untracks_it() {
+fn every_exit_path_after_start_destroys_the_box_untracks_it_and_removes_the_workspace() {
     let cases = [
         ("ok", Ok(0), ExecMode::Return),
         ("agentfail", Ok(3), ExecMode::Return),
         ("crash", Err("vm crashed".to_owned()), ExecMode::Return),
         ("limit", Ok(0), ExecMode::HangUntilDestroyed),
+        ("panic", Ok(0), ExecMode::Panic),
     ];
     for (label, exec_exit_code, exec_mode) in cases {
         let dir = TempDir::new(&format!("lc-path-{label}"));
@@ -183,11 +184,22 @@ fn every_exit_path_after_start_destroys_the_box_and_untracks_it() {
         let mut req = request(&dir, kvm_present(&dir));
         req.limits.wall_clock = Duration::from_millis(50);
         let state = req.state_dir.clone();
+        let repo = req.workspace.base.repo.clone();
+        let worktrees = req.workspace.worktrees_dir.clone();
 
-        run(req, &runtime);
+        let outcome = run(req, &runtime);
 
         assert_eq!(runtime.destroyed_ids().len(), 1, "{label}");
         assert!(running_boxes(&state).unwrap().is_empty(), "{label}");
+        assert_eq!(
+            worktree_count(&repo),
+            1,
+            "{label}: worktree still registered"
+        );
+        assert!(
+            !worktrees.join(outcome.run_id.as_str()).exists(),
+            "{label}: worktree directory left behind"
+        );
     }
 }
 

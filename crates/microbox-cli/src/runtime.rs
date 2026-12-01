@@ -3,7 +3,12 @@
 //! The microsandbox adapter does not exist yet (ticket 11). Until it does, the host runtime
 //! reports that it is not available, so every run stops at preflight and no box starts.
 
-use microbox::{Activity, AgentCommand, BoxId, BoxSpec, ExecResult, RuntimeError, SandboxRuntime};
+use std::io::Read;
+
+use microbox::{
+    Activity, AgentCommand, BoxId, BoxSpec, ExecResult, RuntimeError, SandboxRuntime,
+    UntrustedPatch,
+};
 
 pub struct HostRuntime;
 
@@ -25,6 +30,14 @@ impl SandboxRuntime for HostRuntime {
         _command: &AgentCommand,
         _activity: &Activity,
     ) -> Result<ExecResult, RuntimeError> {
+        Err(RuntimeError::new(NOT_AVAILABLE))
+    }
+
+    fn copy_in(&self, _id: &BoxId, _archive: &mut dyn Read) -> Result<(), RuntimeError> {
+        Err(RuntimeError::new(NOT_AVAILABLE))
+    }
+
+    fn collect_patch(&self, _id: &BoxId, _limit: u64) -> Result<UntrustedPatch, RuntimeError> {
         Err(RuntimeError::new(NOT_AVAILABLE))
     }
 

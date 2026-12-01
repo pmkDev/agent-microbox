@@ -7,7 +7,10 @@ mod runtime;
 use std::path::PathBuf;
 use std::process::ExitCode as ProcessExitCode;
 
-use microbox::{EventsReport, ExitCode, KvmProbe, Limits, RunRequest, run, stop_all};
+use microbox::{
+    BaseCommit, EventsReport, ExitCode, KvmProbe, Limits, RunRequest, WorkspaceRequest, run,
+    stop_all,
+};
 
 use crate::args::{Command, EventsArgs, RunArgs, StopArgs, USAGE};
 
@@ -52,6 +55,12 @@ fn run_command(args: RunArgs) -> ExitCode {
             return ExitCode::Usage;
         }
     };
+    // The workspace comes from the same base commit as the project policy; without `--base`,
+    // from HEAD of the repository in the current directory.
+    let base = args.policy.base.clone().unwrap_or_else(|| BaseCommit {
+        repo: ".".into(),
+        rev: "HEAD".to_owned(),
+    });
     let request = RunRequest {
         task: args.task,
         policy: args.policy,
@@ -60,6 +69,10 @@ fn run_command(args: RunArgs) -> ExitCode {
         kvm: KvmProbe::default(),
         state_dir,
         limits: Limits::default(),
+        workspace: WorkspaceRequest {
+            base,
+            worktrees_dir: std::env::temp_dir().join("microbox-worktrees"),
+        },
     };
     let outcome = run(request, &runtime::HostRuntime);
     if args.json {
@@ -75,6 +88,9 @@ fn run_command(args: RunArgs) -> ExitCode {
         }
         if let Some(file) = &outcome.events_file {
             eprintln!("microbox: events in {}", file.display());
+        }
+        if let Some(file) = &outcome.patch_file {
+            eprintln!("microbox: patch in {}", file.display());
         }
     }
     outcome.exit_code()

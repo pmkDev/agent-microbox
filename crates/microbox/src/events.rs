@@ -11,6 +11,7 @@ use std::time::SystemTime;
 
 use serde::Serialize;
 
+use crate::patch::Violation;
 mod report;
 mod runtime_log;
 
@@ -59,6 +60,8 @@ pub(crate) enum Event {
         cli_version: &'static str,
         pinned_runtime_version: &'static str,
     },
+    /// The patch from the box broke a patch rule; names every reason and path (INV-32).
+    PatchRejected { violations: Vec<Violation> },
     /// A request the runtime refused, parsed from its log (INV-50).
     Denial(Denial),
     /// A TLS connection the runtime allowed and intercepted (ADR-0010).

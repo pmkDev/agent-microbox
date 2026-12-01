@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::events::{EVENT_SCHEMA_VERSION, RunId};
 use crate::limits::LimitKind;
+use crate::patch::PatchRejection;
 use crate::policy::PolicyError;
 use crate::preflight::PreflightError;
 
@@ -25,7 +26,7 @@ pub enum ExitCode {
     PolicyRejected,
     /// A wall-clock or idle limit was hit; the box was destroyed and there is no patch.
     LimitReached,
-    /// The patch was rejected by validation. Reserved, produced from ticket 05.
+    /// The patch from the box broke a patch rule (INV-32). Nothing of it is kept.
     PatchRejected,
     /// The agent inside the box exited non-zero.
     AgentFailed,
@@ -86,6 +87,8 @@ pub enum RunStatus {
     AgentFailed { exit_code: i32 },
     /// A wall-clock or idle limit was hit. The box was destroyed; the run yields no patch.
     LimitReached(LimitKind),
+    /// The patch from the box was rejected by validation.
+    PatchRejected(PatchRejection),
     /// The runtime or the CLI failed unexpectedly.
     InternalError(String),
 }
@@ -99,6 +102,7 @@ impl RunStatus {
             RunStatus::PreflightFailed(_) => "preflight_failed",
             RunStatus::AgentFailed { .. } => "agent_failed",
             RunStatus::LimitReached(_) => "limit_reached",
+            RunStatus::PatchRejected(_) => "patch_rejected",
             RunStatus::InternalError(_) => "internal_error",
         }
     }
@@ -111,6 +115,7 @@ impl RunStatus {
             RunStatus::PreflightFailed(_) => ExitCode::PreflightFailed,
             RunStatus::AgentFailed { .. } => ExitCode::AgentFailed,
             RunStatus::LimitReached(_) => ExitCode::LimitReached,
+            RunStatus::PatchRejected(_) => ExitCode::PatchRejected,
             RunStatus::InternalError(_) => ExitCode::InternalError,
         }
     }
@@ -127,6 +132,7 @@ impl RunStatus {
             RunStatus::LimitReached(kind) => {
                 Some(format!("{kind} limit reached; the box was destroyed"))
             }
+            RunStatus::PatchRejected(r) => Some(r.to_string()),
             RunStatus::InternalError(e) => Some(e.clone()),
         }
     }
@@ -139,6 +145,9 @@ pub struct RunOutcome {
     pub status: RunStatus,
     /// The JSONL event file of this run, if it could be written.
     pub events_file: Option<PathBuf>,
+    /// The validated patch, `<events_dir>/<run_id>.patch`. `None` for an empty diff and for
+    /// every run that did not succeed.
+    pub patch_file: Option<PathBuf>,
 }
 
 impl RunOutcome {
@@ -156,6 +165,7 @@ impl RunOutcome {
             status: &'static str,
             exit_code: u8,
             events_file: Option<String>,
+            patch_file: Option<String>,
             error: Option<String>,
         }
         let summary = Summary {
@@ -165,6 +175,10 @@ impl RunOutcome {
             exit_code: self.exit_code().code(),
             events_file: self
                 .events_file
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            patch_file: self
+                .patch_file
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
             error: self.status.error(),

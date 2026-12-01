@@ -450,6 +450,20 @@ mod tests {
         ) -> Result<ExecResult, RuntimeError> {
             Ok(ExecResult { exit_code: 0 })
         }
+        fn copy_in(
+            &self,
+            _id: &BoxId,
+            _archive: &mut dyn std::io::Read,
+        ) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+        fn collect_patch(
+            &self,
+            _id: &BoxId,
+            _limit_bytes: u64,
+        ) -> Result<crate::patch::UntrustedPatch, RuntimeError> {
+            Ok(crate::patch::UntrustedPatch::new(Vec::new()))
+        }
         fn runtime_log(&self, _id: &BoxId) -> Result<Vec<String>, RuntimeError> {
             Ok(Vec::new())
         }

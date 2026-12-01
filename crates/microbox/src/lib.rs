@@ -8,11 +8,13 @@ mod events;
 mod lifecycle;
 mod limits;
 mod outcome;
+mod patch;
 mod policy;
 mod preflight;
 mod run;
 mod runtime;
 mod time;
+mod workspace;
 
 pub use events::{
     Denial, DenialGroup, DenialKind, EVENT_SCHEMA_VERSION, EgressAllowed, EgressEvent,
@@ -21,12 +23,19 @@ pub use events::{
 pub use lifecycle::{LifecycleError, StopReport, cleanup_leftovers, running_boxes, stop_all};
 pub use limits::{LimitKind, Limits};
 pub use outcome::{ExitCode, RunOutcome, RunStatus};
+pub use patch::{
+    DEFAULT_PATCH_LIMIT_BYTES, PatchRejection, RejectReason, UntrustedPatch, ValidatedPatch,
+    Violation, validate_patch,
+};
 pub use policy::{
     AllowEntry, BaseCommit, DEFAULT_PROFILE, EffectivePolicy, Hostname, PROJECT_POLICY_FILE,
     PolicyError, PolicyRequest, Profile, ProjectPolicy, profile_names,
 };
 pub use preflight::{KvmProbe, PINNED_RUNTIME_VERSION, PreflightError};
-pub use run::{RunRequest, run};
+pub use run::{RunRequest, WorkspaceRequest, run};
 pub use runtime::{
     Activity, AgentCommand, BoxId, BoxSpec, ExecResult, RuntimeError, SandboxRuntime,
+};
+pub use workspace::{
+    CommitId, Workspace, WorkspaceArchive, WorkspaceError, apply_in_clean_checkout,
 };
