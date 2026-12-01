@@ -12,6 +12,7 @@ mod preflight;
 mod run;
 mod runtime;
 mod time;
+mod workspace;
 
 pub use events::{EVENT_SCHEMA_VERSION, RunId};
 pub use outcome::{ExitCode, RunOutcome, RunStatus};
@@ -23,3 +24,6 @@ pub use policy::{EffectivePolicy, Profile, UnknownProfile};
 pub use preflight::{KvmProbe, PINNED_RUNTIME_VERSION, PreflightError};
 pub use run::{RunRequest, run};
 pub use runtime::{AgentCommand, BoxId, BoxSpec, ExecResult, RuntimeError, SandboxRuntime};
+pub use workspace::{
+    BaseCommit, Workspace, WorkspaceArchive, WorkspaceError, apply_in_clean_checkout,
+};

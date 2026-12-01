@@ -151,3 +151,113 @@ pub fn read_events(path: &Path) -> Vec<serde_json::Value> {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
 }
+
+/// Runs git for a test fixture, isolated from the user's global and system configuration.
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=microbox-test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// A path longer than the 100 bytes a plain tar header holds.
+pub const LONG_PATH: &str = "deep/directory/with/a/rather/long/name/that/keeps/going/and/going/beyond/one/hundred/bytes/file.txt";
+
+/// A repository with one commit (the base) plus an untracked `.env` and an uncommitted edit, as a
+/// developer's checkout typically has. Returns the repository path.
+pub fn fixture_repo(dir: &TempDir) -> PathBuf {
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    git(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("README.md"), "base readme\n").unwrap();
+    std::fs::write(repo.join("src/lib.rs"), "a\nb\n").unwrap();
+    std::fs::write(repo.join("run.sh"), "#!/bin/sh\necho hi\n").unwrap();
+    set_executable(&repo.join("run.sh"));
+    std::os::unix::fs::symlink("README.md", repo.join("link")).unwrap();
+    let long = repo.join(LONG_PATH);
+    std::fs::create_dir_all(long.parent().unwrap()).unwrap();
+    std::fs::write(&long, "long\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "base"]);
+    // Developer state that must never reach the box.
+    std::fs::write(repo.join(".env"), "TOKEN=dummy-secret-0000\n").unwrap();
+    std::fs::write(repo.join("README.md"), "uncommitted edit\n").unwrap();
+    repo
+}
+
+pub fn set_executable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = std::fs::metadata(path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(path, perms).unwrap();
+}
+
+/// Installs a hook that leaves a marker file when git runs it.
+pub fn install_hook(repo: &Path, name: &str, marker: &Path) {
+    let hook = repo.join(".git/hooks").join(name);
+    std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+    set_executable(&hook);
+}
+
+/// Extracts a tar archive with the system `tar` into `into` and returns it.
+pub fn extract_tar(archive: &[u8], into: &Path) -> PathBuf {
+    std::fs::create_dir_all(into).unwrap();
+    let file = into.with_extension("tar");
+    std::fs::write(&file, archive).unwrap();
+    let out = std::process::Command::new("tar")
+        .arg("-xf")
+        .arg(&file)
+        .arg("-C")
+        .arg(into)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "tar: {out:?}");
+    into.to_path_buf()
+}
+
+/// Every path below `root`, relative and sorted, directories included.
+pub fn list_tree(root: &Path) -> Vec<String> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            out.push(
+                path.strip_prefix(root)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+            if path.symlink_metadata().unwrap().is_dir() {
+                walk(root, &path, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out.sort();
+    out
+}
+
+/// Number of worktrees git knows for `repo`, the main checkout included.
+pub fn worktree_count(repo: &Path) -> usize {
+    git(repo, &["worktree", "list", "--porcelain"])
+        .lines()
+        .filter(|l| l.starts_with("worktree "))
+        .count()
+}
