@@ -24,13 +24,15 @@ jobs:
       issues: write
     env:
       MSB_VERSION: "0.8.4"
-      REPORT: ${{ runner.temp }}/report.md
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
       - name: Enable KVM for the runner user
         run: |
           set -u
+          # The runner context is not available in job-level env, so the report path is set here.
+          REPORT="$RUNNER_TEMP/report.md"
+          echo "REPORT=$REPORT" >> "$GITHUB_ENV"
           {
             echo "## M0 KVM spike report"
             echo
