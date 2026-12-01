@@ -6,7 +6,7 @@ All configuration is TOML, versioned, reviewed, and validated against a schema. 
 
 ## Profiles (this repo, `profiles/*.toml`)
 
-Reusable building blocks. Example:
+Reusable, reviewed building blocks, compiled into the binary (a profile change ships with a release). Implemented keys:
 
 ```toml
 # profiles/llm-anthropic.toml
@@ -14,20 +14,19 @@ Reusable building blocks. Example:
 allow = [
   { host = "api.anthropic.com", reason = "Claude Code model API" },
 ]
-
-[secrets.CLAUDE_CODE_OAUTH_TOKEN]
-hosts   = ["api.anthropic.com"]
-headers = ["Authorization"]
-reason  = "Claude Code subscription token (setup-token)"
 ```
 
-Planned PoC profiles: `offline` (no egress), `llm-anthropic`.
+| Key | Type | Meaning |
+|---|---|---|
+| `egress.allow` | array of `{ host, reason }` | Hostnames the box may reach. `reason` is required and non-empty. |
 
-Implemented so far: `offline`, built into the CLI and the default when no profile is given. Loading profiles from `profiles/*.toml` follows with ticket 03.
+Profiles: `offline` (no egress, the default when nothing selects a profile) and `llm-anthropic` (only `api.anthropic.com`). The secret binding for the model API token (`[secrets.*]`) follows with the secrets ticket; until then that key is rejected like any other unknown key.
 
 ## Project policy (consuming repo, `.microbox.toml`)
 
-Read from the **base commit**, never from the working tree.
+Read from the **base commit object** (`microbox run --base <rev>`) with git plumbing, never from a working tree or the index: an edited, staged or untracked `.microbox.toml` has no effect (INV-11). Without `--base`, no project policy applies. A base commit without `.microbox.toml` means no project policy. The file must be a regular file at the repository root of that commit (a symlink is rejected).
+
+Implemented keys:
 
 ```toml
 profiles = ["llm-anthropic"]
@@ -36,24 +35,34 @@ profiles = ["llm-anthropic"]
 allow = [
   { host = "index.crates.io", reason = "cargo fetch for tests" },
 ]
-
-[secrets.CLAUDE_CODE_OAUTH_TOKEN]
-source = "env"                 # CI; locally e.g. "keepassxc:llm/claude"
-
-[limits]
-wall_clock = "30m"
-
-[hooks]
-pre_start    = ["scripts/check-image-age"]
-on_violation = ["scripts/notify"]
+exclude = []                   # hostnames to remove from the selected profiles
 ```
 
-Rules enforced at load time:
+| Key | Type | Meaning |
+|---|---|---|
+| `profiles` | array of profile names | Profiles to merge, after those given with `--profile`. |
+| `egress.allow` | array of `{ host, reason }` | Additional hostnames. `reason` is required and non-empty. |
+| `egress.exclude` | array of hostnames | Narrows the selected profiles: removes these hostnames. Each must be allowed by a selected profile and must not also be in `egress.allow`. |
 
-- Hostname rules only. Wildcards, IP and CIDR rules and `all` are rejected.
-- Every allow entry and every limit increase needs a non-empty `reason`.
-- Secret entries hold references (`source`), never values; token-shaped strings are rejected.
-- A project policy can select and narrow profiles and add entries; it cannot remove a profile's restrictions.
+Planned keys (not accepted yet, rejected as unknown): `[secrets.<NAME>] source = "env"` (secrets ticket), `[limits]` with a `reason` for every increase (limits ticket), `[hooks] pre_start`, `on_violation` (hooks ticket).
+
+### Merging
+
+1. Profiles: those from `--profile` (repeatable), then those from the project policy's `profiles`, without duplicates. If none is selected, `offline` applies.
+2. The allow entries of all selected profiles are combined (union).
+3. The project policy's `egress.exclude` removes hostnames; its `egress.allow` adds entries. A hostname already allowed keeps its first entry.
+4. TLS interception is enabled whenever the result allows at least one hostname (INV-15, ADR-0010). There is no key to turn it off.
+
+A project policy can only select profiles, narrow them and add entries with a `reason` (INV-12). It has no key that removes a profile's restrictions or changes TLS interception or DNS behaviour.
+
+### Rules enforced at load time
+
+A violation rejects the run with `policy_rejected` (exit 4); no box is started.
+
+- Unknown keys are errors, in profiles and project policies (INV-10).
+- Hostname rules only: a fully qualified, lowercase hostname such as `api.example.com`, without scheme, port, path or trailing dot. Wildcards (`*.example.com`), IP addresses, CIDR ranges, `all` and runtime rule strings such as `allow@dns` are rejected (INV-10, INV-14).
+- Every allow entry needs a non-empty `reason` (INV-12).
+- Unknown profile names are rejected. On the command line this is a usage error (exit 2).
 
 ## Default limits
 
@@ -87,7 +96,7 @@ Implemented so far:
 
 | Type | Fields besides the envelope |
 |---|---|
-| `run_started` | `profile`, `egress_allow` (list of hostnames), `cli_version`, `pinned_runtime_version` |
+| `run_started` | `policy` (the effective policy, see below), `cli_version`, `pinned_runtime_version` |
 | `denial` | `kind` (`dns` or `tcp`), `destination` (hostname, or the IP when no name is known), `ip` and `port` (`tcp` only), `observed_at` (the runtime's own timestamp, RFC 3339 UTC with microseconds) |
 | `egress_allowed` | `destination` (the allowed hostname, from the SNI), `ip`, `port`, `observed_at`: a TLS connection the runtime allowed and intercepted (ADR-0010) |
 | `limit_reached` | `limit` (`wall_clock` or `idle`), `limit_ms` (the configured limit). Written after the egress events of the box, which are read before the box is destroyed |
@@ -101,10 +110,12 @@ Implemented so far:
 {"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:01.003Z","type":"egress_allowed","destination":"example.org","ip":"104.20.26.136","port":443,"observed_at":"2026-12-01T22:06:13.121607Z"}
 ```
 
-The event file is created before preflight; a run whose event file cannot be created or written starts no box and exits `internal_error`. Preflight failures are recorded too.
+`policy` holds `profiles` (merged profile names), `project_policy` (`{"commit": "<sha>"}` or `null`), `egress_allow` (list of `{host, reason, origin}`; `origin` is `profile:<name>` or `project`) and `tls_interception` (bool).
+
+The event file is created before the policy is loaded; a run whose event file cannot be created or written starts no box and exits `internal_error`. A rejected policy is recorded as `run_finished` with status `policy_rejected` (there is no `run_started`, because there is no effective policy). Preflight failures are recorded too.
 
 ```json
-{"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:00.123Z","type":"run_started","profile":"offline","egress_allow":[],"cli_version":"0.1.0","pinned_runtime_version":"0.8.4"}
+{"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:00.123Z","type":"run_started","policy":{"profiles":["offline"],"project_policy":null,"egress_allow":[],"tls_interception":false},"cli_version":"0.1.0","pinned_runtime_version":"0.8.4"}
 {"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:00.125Z","type":"run_finished","status":"preflight_failed","exit_code":3,"error":"KVM is not available: ...","duration_ms":2}
 ```
 
@@ -118,7 +129,7 @@ Part of the public interface: numbers never change, new codes are only added. `-
 | 1 | `internal_error` | Unexpected failure of the CLI or the runtime (box failed to start, exec failed, runtime log not readable, box could not be destroyed, event file not writable or, for `events`, not readable). Nothing about the result can be trusted. |
 | 2 | `usage` | The command line could not be parsed (unknown command or option, missing value, unknown profile), or `events` names a run without an event file. No run happened. |
 | 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03). No box was started. |
-| 4 | `policy_rejected` | Reserved: the policy was rejected at load time (ticket 03). |
+| 4 | `policy_rejected` | A profile or the project policy was rejected at load time, or the project policy could not be read from the base commit. No box was started. |
 | 5 | `limit_reached` | A wall-clock or idle limit was hit. The box was destroyed; there is no patch. |
 | 6 | `patch_rejected` | Reserved: the patch failed validation (ticket 05). |
 | 7 | `agent_failed` | The agent inside the box exited non-zero. |
@@ -126,12 +137,13 @@ Part of the public interface: numbers never change, new codes are only added. `-
 ## Command line (walking skeleton)
 
 ```
-microbox run --task <command> [--profile offline] [--events-dir <dir>] [--state-dir <dir>] [--json]
+microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>] [--state-dir <dir>] [--json]
 microbox stop --all [--state-dir <dir>] [--json]
 ```
 
 - `--task`: the command the agent runs inside the box.
-- `--profile`: profile to run with. Only `offline` exists so far; it is the default.
+- `--profile`: profile to merge into the effective policy; repeatable. Known: `offline`, `llm-anthropic`. Without any profile (here or in the project policy) `offline` applies.
+- `--base`: revision of the base commit in the current repository; the project policy is read from it. Without it, no project policy applies.
 - `--events-dir`: where the run's event file goes. Default `.microbox-runs/`.
 - `--json`: print a one-line JSON summary on stdout instead of human output:
 
@@ -139,7 +151,7 @@ microbox stop --all [--state-dir <dir>] [--json]
 {"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","status":"preflight_failed","exit_code":3,"events_file":".microbox-runs/20261201T221500Z-3f9a0c1d2e4b5a69.jsonl","error":"KVM is not available: ..."}
 ```
 
-`status` is one of `succeeded`, `preflight_failed`, `agent_failed`, `limit_reached`, `internal_error` (more follow with the reserved exit codes). `error` is `null` on success.
+`status` is one of `succeeded`, `policy_rejected`, `preflight_failed`, `agent_failed`, `limit_reached`, `internal_error` (more follow with the reserved exit codes). `error` is `null` on success.
 
 - `--state-dir`: host-wide state (running boxes, parallel slots). Default `$XDG_STATE_HOME/microbox`, else `~/.local/state/microbox`. Every run on a host and `stop --all` must use the same one.
 

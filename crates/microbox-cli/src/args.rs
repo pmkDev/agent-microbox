@@ -3,16 +3,19 @@
 
 use std::path::PathBuf;
 
-use microbox::{AgentCommand, Profile};
+use microbox::{AgentCommand, BaseCommit, PolicyRequest, profile_names};
 
 pub const USAGE: &str = "\
 Usage:
-  microbox run --task <command> [--profile offline] [--events-dir <dir>] [--state-dir <dir>] [--json]
+  microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>]
+               [--state-dir <dir>] [--json]
   microbox stop --all [--state-dir <dir>] [--json]
   microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
   microbox --help
 
-Runs a coding agent inside a box (microVM). Exit codes: docs/configuration.md.
+Runs a coding agent inside a box (microVM). Profiles: offline (default), llm-anthropic.
+--base reads the project policy (.microbox.toml) from that commit of the current repository.
+Exit codes: docs/configuration.md.
 ";
 
 const DEFAULT_EVENTS_DIR: &str = ".microbox-runs";
@@ -28,7 +31,7 @@ pub enum Command {
 #[derive(Debug)]
 pub struct RunArgs {
     pub task: AgentCommand,
-    pub profile: Profile,
+    pub policy: PolicyRequest,
     pub events_dir: PathBuf,
     /// `None`: the host default (see `main::default_state_dir`).
     pub state_dir: Option<PathBuf>,
@@ -76,7 +79,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> 
 
 fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> {
     let mut task = None;
-    let mut profile = Profile::default();
+    let mut policy = PolicyRequest::default();
     let mut events_dir = PathBuf::from(DEFAULT_EVENTS_DIR);
     let mut state_dir = None;
     let mut json = false;
@@ -84,7 +87,23 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
         let mut value = |name: &str| args.next().ok_or(format!("`{name}` needs a value"));
         match arg.as_str() {
             "--task" => task = Some(AgentCommand::new(value("--task")?)),
-            "--profile" => profile = value("--profile")?.parse().map_err(|e| format!("{e}"))?,
+            "--profile" => {
+                let name = value("--profile")?;
+                if !profile_names().any(|known| known == name) {
+                    let known: Vec<&str> = profile_names().collect();
+                    return Err(format!(
+                        "unknown profile `{name}` (known: {})",
+                        known.join(", ")
+                    ));
+                }
+                policy.profiles.push(name);
+            }
+            "--base" => {
+                policy.base = Some(BaseCommit {
+                    repo: PathBuf::from("."),
+                    rev: value("--base")?,
+                })
+            }
             "--events-dir" => events_dir = PathBuf::from(value("--events-dir")?),
             "--state-dir" => state_dir = Some(PathBuf::from(value("--state-dir")?)),
             "--json" => json = true,
@@ -94,7 +113,7 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
     let task = task.ok_or("`run` needs `--task <command>`")?;
     Ok(RunArgs {
         task,
-        profile,
+        policy,
         events_dir,
         state_dir,
         json,

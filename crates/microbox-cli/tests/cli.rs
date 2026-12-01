@@ -91,6 +91,29 @@ fn an_unknown_profile_is_a_usage_error() {
 }
 
 #[test]
+fn a_base_that_is_not_a_commit_is_a_policy_rejection() {
+    let dir = temp_dir("policy-rejected");
+
+    let out = microbox(&[
+        "run",
+        "--task",
+        "x",
+        "--profile",
+        "llm-anthropic",
+        "--base",
+        "no-such-branch-for-microbox-tests",
+        "--events-dir",
+        dir.to_str().unwrap(),
+        "--json",
+    ]);
+
+    assert_eq!(out.status.code(), Some(4), "{out:?}");
+    let summary: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(summary["status"], "policy_rejected");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn run_without_a_task_is_a_usage_error() {
     let out = microbox(&["run"]);
     assert_eq!(out.status.code(), Some(2));
@@ -104,7 +127,7 @@ fn write_event_file(dir: &std::path::Path) -> PathBuf {
     let envelope =
         format!(r#""schema_version":1,"run_id":"{EVENTS_RUN}","ts":"2026-12-01T22:15:00.123Z""#);
     let lines = [
-        r#""type":"run_started","profile":"offline","egress_allow":[]"#,
+        r#""type":"run_started","policy":{"profiles":["offline"],"project_policy":null,"egress_allow":[],"tls_interception":false}"#,
         r#""type":"denial","kind":"dns","destination":"example.com","observed_at":"2026-12-01T22:06:12.993331Z""#,
         r#""type":"denial","kind":"tcp","destination":"1.1.1.1","ip":"1.1.1.1","port":22,"observed_at":"2026-12-01T21:56:41.555609Z""#,
         r#""type":"denial","kind":"dns","destination":"example.com","observed_at":"2026-12-01T22:06:13.309610Z""#,

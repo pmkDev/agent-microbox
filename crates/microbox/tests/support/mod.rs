@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use microbox::{
     Activity, AgentCommand, BoxId, BoxSpec, ExecResult, KvmProbe, Limits, PINNED_RUNTIME_VERSION,
-    Profile, RunRequest, RuntimeError, SandboxRuntime,
+    PolicyRequest, RunRequest, RuntimeError, SandboxRuntime,
 };
 
 /// How the fake agent behaves once `exec` is called.
@@ -260,7 +260,7 @@ pub fn kvm_missing(dir: &TempDir) -> KvmProbe {
 pub fn request(dir: &TempDir, kvm: KvmProbe) -> RunRequest {
     RunRequest {
         task: AgentCommand::new("echo hello"),
-        profile: Profile::default(),
+        policy: PolicyRequest::default(),
         events_dir: dir.path().join("events"),
         kvm,
         state_dir: dir.path().join("state"),

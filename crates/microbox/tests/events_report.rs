@@ -41,7 +41,12 @@ fn run_file() -> String {
     [
         record(
             "run_started",
-            json!({"profile": "offline", "egress_allow": []}),
+            json!({"policy": {
+                "profiles": ["offline"],
+                "project_policy": null,
+                "egress_allow": [],
+                "tls_interception": false,
+            }}),
         ),
         dns("example.com"),
         tcp("example.org", 443),

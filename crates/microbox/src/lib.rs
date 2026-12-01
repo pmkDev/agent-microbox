@@ -21,7 +21,10 @@ pub use events::{
 pub use lifecycle::{LifecycleError, StopReport, cleanup_leftovers, running_boxes, stop_all};
 pub use limits::{LimitKind, Limits};
 pub use outcome::{ExitCode, RunOutcome, RunStatus};
-pub use policy::{EffectivePolicy, Profile, UnknownProfile};
+pub use policy::{
+    AllowEntry, BaseCommit, DEFAULT_PROFILE, EffectivePolicy, Hostname, PROJECT_POLICY_FILE,
+    PolicyError, PolicyRequest, Profile, ProjectPolicy, profile_names,
+};
 pub use preflight::{KvmProbe, PINNED_RUNTIME_VERSION, PreflightError};
 pub use run::{RunRequest, run};
 pub use runtime::{

@@ -8,7 +8,7 @@ use crate::events::{Event, EventLog, RunId, RuntimeLogParser};
 use crate::lifecycle::{self, Ended, RunningBox, Slot};
 use crate::limits::Limits;
 use crate::outcome::{RunOutcome, RunStatus};
-use crate::policy::Profile;
+use crate::policy::{EffectivePolicy, PolicyRequest};
 use crate::preflight::{self, KvmProbe, PINNED_RUNTIME_VERSION};
 use crate::runtime::{AgentCommand, BoxId, BoxSpec, SandboxRuntime};
 
@@ -17,8 +17,8 @@ use crate::runtime::{AgentCommand, BoxId, BoxSpec, SandboxRuntime};
 pub struct RunRequest {
     /// What the agent runs inside the box.
     pub task: AgentCommand,
-    /// The profile the effective policy is built from.
-    pub profile: Profile,
+    /// Profiles and base commit the effective policy is built from.
+    pub policy: PolicyRequest,
     /// Directory that receives the run's JSONL event file (`<run_id>.jsonl`).
     pub events_dir: PathBuf,
     /// The KVM check. Always `/dev/kvm` in the CLI.
@@ -32,23 +32,25 @@ pub struct RunRequest {
 
 /// Executes one run against `runtime`.
 ///
-/// Order: open the event file and record `run_started`, preflight, destroy leftovers of earlier
-/// runs, wait for a parallel slot, start the box, run the agent under the wall-clock and idle
-/// limits, record egress events, destroy the box, record `run_finished`. A run that cannot
-/// record events starts no box. The box is destroyed on every exit path after its start, a
-/// panic included.
+/// Order: open the event file, load the effective policy, record `run_started`, preflight,
+/// destroy leftovers of earlier runs, wait for a parallel slot, start the box, run the agent
+/// under the wall-clock and idle limits, record egress events, destroy the box, record
+/// `run_finished`. A run that cannot record events or whose policy is rejected starts no box.
+/// The box is destroyed on every exit path after its start, a panic included.
 pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
     let started = Instant::now();
     let run_id = RunId::generate();
-    let policy = request.profile.effective_policy();
 
     let mut log = match EventLog::create(&request.events_dir, &run_id) {
         Ok(log) => log,
         Err(e) => return no_event_record(run_id, &request, e),
     };
+    let policy = match EffectivePolicy::resolve(&request.policy) {
+        Ok(policy) => policy,
+        Err(e) => return finish(log, run_id, started, RunStatus::PolicyRejected(e)),
+    };
     let run_started = Event::RunStarted {
-        profile: request.profile.name().to_owned(),
-        egress_allow: policy.egress_allow.clone(),
+        policy: policy.clone(),
         cli_version: env!("CARGO_PKG_VERSION"),
         pinned_runtime_version: PINNED_RUNTIME_VERSION,
     };
@@ -68,14 +70,18 @@ pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
         policy,
         limits: request.limits,
     };
-    let mut status = match preflight::check(&request.kvm, version) {
+    let status = match preflight::check(&request.kvm, version) {
         Err(e) => RunStatus::PreflightFailed(e),
         Ok(()) => match lifecycle::cleanup_leftovers(&request.state_dir, runtime) {
             Err(e) => RunStatus::InternalError(e.to_string()),
             Ok(_) => drive_box(&request, &run_id, spec, runtime, &mut log),
         },
     };
+    finish(log, run_id, started, status)
+}
 
+/// Records `run_finished` and builds the outcome.
+fn finish(mut log: EventLog, run_id: RunId, started: Instant, mut status: RunStatus) -> RunOutcome {
     let run_finished = Event::RunFinished {
         status: status.as_str(),
         exit_code: status.exit_code().code(),
