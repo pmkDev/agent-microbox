@@ -28,11 +28,13 @@ pub enum ExitCode {
     PatchRejected,
     /// The agent inside the box exited non-zero.
     AgentFailed,
+    /// A `pre-start` hook blocked the start, failed or timed out. No box was started.
+    HookBlocked,
 }
 
 impl ExitCode {
     /// Every exit code, in numeric order.
-    pub const ALL: [ExitCode; 8] = [
+    pub const ALL: [ExitCode; 9] = [
         ExitCode::Success,
         ExitCode::InternalError,
         ExitCode::Usage,
@@ -41,6 +43,7 @@ impl ExitCode {
         ExitCode::LimitReached,
         ExitCode::PatchRejected,
         ExitCode::AgentFailed,
+        ExitCode::HookBlocked,
     ];
 
     /// Stable machine-readable name, as documented.
@@ -54,6 +57,7 @@ impl ExitCode {
             ExitCode::LimitReached => "limit_reached",
             ExitCode::PatchRejected => "patch_rejected",
             ExitCode::AgentFailed => "agent_failed",
+            ExitCode::HookBlocked => "hook_blocked",
         }
     }
 
@@ -68,6 +72,7 @@ impl ExitCode {
             ExitCode::LimitReached => 5,
             ExitCode::PatchRejected => 6,
             ExitCode::AgentFailed => 7,
+            ExitCode::HookBlocked => 8,
         }
     }
 }
@@ -83,6 +88,14 @@ pub enum RunStatus {
     PreflightFailed(PreflightError),
     /// The agent exited with a non-zero code.
     AgentFailed { exit_code: i32 },
+    /// A `pre-start` hook blocked the start, or failed or timed out (fail closed, INV-13). No box
+    /// was started.
+    HookBlocked {
+        /// The hook's argv list.
+        command: Vec<String>,
+        /// The hook's reason (its stderr) or why it failed.
+        reason: String,
+    },
     /// The runtime or the CLI failed unexpectedly.
     InternalError(String),
 }
@@ -95,6 +108,7 @@ impl RunStatus {
             RunStatus::PolicyRejected(_) => "policy_rejected",
             RunStatus::PreflightFailed(_) => "preflight_failed",
             RunStatus::AgentFailed { .. } => "agent_failed",
+            RunStatus::HookBlocked { .. } => "hook_blocked",
             RunStatus::InternalError(_) => "internal_error",
         }
     }
@@ -106,6 +120,7 @@ impl RunStatus {
             RunStatus::PolicyRejected(_) => ExitCode::PolicyRejected,
             RunStatus::PreflightFailed(_) => ExitCode::PreflightFailed,
             RunStatus::AgentFailed { .. } => ExitCode::AgentFailed,
+            RunStatus::HookBlocked { .. } => ExitCode::HookBlocked,
             RunStatus::InternalError(_) => ExitCode::InternalError,
         }
     }
@@ -119,6 +134,10 @@ impl RunStatus {
             RunStatus::AgentFailed { exit_code } => {
                 Some(format!("agent exited with code {exit_code}"))
             }
+            RunStatus::HookBlocked { command, reason } => Some(format!(
+                "pre-start hook `{}` blocked the start: {reason}",
+                command.join(" ")
+            )),
             RunStatus::InternalError(e) => Some(e.clone()),
         }
     }

@@ -5,6 +5,7 @@
 //! shell over it.
 
 mod events;
+mod hooks;
 mod outcome;
 mod policy;
 mod preflight;
@@ -16,6 +17,7 @@ pub use events::{
     Denial, DenialGroup, DenialKind, EVENT_SCHEMA_VERSION, EgressAllowed, EgressEvent,
     EventsReport, EventsReportError, RunId, RuntimeLogParser,
 };
+pub use hooks::{DEFAULT_HOOK_TIMEOUT, HookCommand, HookKind};
 pub use outcome::{ExitCode, RunOutcome, RunStatus};
 pub use policy::{
     AllowEntry, BaseCommit, DEFAULT_PROFILE, EffectivePolicy, Hostname, PROJECT_POLICY_FILE,

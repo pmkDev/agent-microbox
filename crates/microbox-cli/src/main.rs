@@ -6,7 +6,7 @@ mod runtime;
 
 use std::process::ExitCode as ProcessExitCode;
 
-use microbox::{EventsReport, ExitCode, KvmProbe, RunRequest, run};
+use microbox::{DEFAULT_HOOK_TIMEOUT, EventsReport, ExitCode, KvmProbe, RunRequest, run};
 
 use crate::args::{Command, EventsArgs, RunArgs, USAGE};
 
@@ -33,6 +33,7 @@ fn run_command(args: RunArgs) -> ExitCode {
         events_dir: args.events_dir,
         // Always the real device: there is no way to run without KVM (INV-01).
         kvm: KvmProbe::default(),
+        hook_timeout: DEFAULT_HOOK_TIMEOUT,
     };
     let outcome = run(request, &runtime::HostRuntime);
     if args.json {

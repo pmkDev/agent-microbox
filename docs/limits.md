@@ -13,6 +13,7 @@ What agent-microbox does **not** protect against, and what the PoC deliberately 
 - **Event format depends on the runtime's debug output.** Upgrades are gated by the contract test; an unnoticed format change is possible only between tests.
 - **The guest can read the whole workspace.** Anything committed to the repository is visible to the agent.
 - **Copy-in costs time and disk.** The workspace is copied into the box on every run (M0: 150k files / 1.8 GB in about 40 s) and counts against the box disk limit. A zero-copy overlay workspace is a later optimization.
+- **Hooks run on the host with the CLI user's rights.** A hook is reviewed code from a profile or the base-commit project policy, not sandboxed. Its environment is cleared except `PATH` and `HOME`, but it can read whatever that user can. On timeout only the hook process itself is killed; processes it started may outlive it. Its stderr is recorded in `hook_result` events as is (capped at 1 KiB) until the redactor exists (secrets ticket).
 - **The host is trusted.** A compromised host, runtime or CLI defeats the model.
 
 ## Platform limits

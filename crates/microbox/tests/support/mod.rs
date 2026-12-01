@@ -150,6 +150,7 @@ pub fn request(dir: &TempDir, kvm: KvmProbe) -> RunRequest {
         policy: PolicyRequest::default(),
         events_dir: dir.path().join("events"),
         kvm,
+        hook_timeout: microbox::DEFAULT_HOOK_TIMEOUT,
     }
 }
 
@@ -160,4 +161,45 @@ pub fn read_events(path: &Path) -> Vec<serde_json::Value> {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
+}
+
+/// Writes an executable shell script `name` into `dir` and returns its absolute path.
+pub fn script(dir: &TempDir, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.path().join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// A git repository in `dir/repo` whose only commit holds `.microbox.toml` with `policy`.
+pub fn base_commit_with_policy(dir: &TempDir, policy: &str) -> microbox::BaseCommit {
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join(microbox::PROJECT_POLICY_FILE), policy).unwrap();
+    for args in [
+        &["init", "--quiet"][..],
+        &["add", "--all"],
+        &["commit", "--quiet", "-m", "base"],
+    ] {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args([
+                "-c",
+                "user.name=microbox-test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+    microbox::BaseCommit {
+        repo,
+        rev: "HEAD".to_owned(),
+    }
 }
