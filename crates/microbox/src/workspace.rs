@@ -43,9 +43,9 @@ fn io_err(action: &'static str) -> impl FnOnce(io::Error) -> WorkspaceError {
 
 /// The resolved base commit (full object id) a run starts from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BaseCommit(String);
+pub struct CommitId(String);
 
-impl BaseCommit {
+impl CommitId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -57,7 +57,7 @@ impl BaseCommit {
 pub struct Workspace {
     repo: PathBuf,
     path: PathBuf,
-    base: BaseCommit,
+    base: CommitId,
     removed: bool,
 }
 
@@ -75,7 +75,7 @@ impl Workspace {
         })
     }
 
-    pub fn base(&self) -> &BaseCommit {
+    pub fn base(&self) -> &CommitId {
         &self.base
     }
 
@@ -118,7 +118,7 @@ impl Drop for Workspace {
 /// On failure nothing is left at `dest`.
 pub fn apply_in_clean_checkout(
     repo: &Path,
-    base: &BaseCommit,
+    base: &CommitId,
     patch: &ValidatedPatch,
     dest: &Path,
 ) -> Result<(), WorkspaceError> {
@@ -139,7 +139,7 @@ pub fn apply_in_clean_checkout(
     Ok(())
 }
 
-fn resolve_base(repo: &Path, base: &str) -> Result<BaseCommit, WorkspaceError> {
+fn resolve_base(repo: &Path, base: &str) -> Result<CommitId, WorkspaceError> {
     let unknown = || WorkspaceError::UnknownBase {
         repo: repo.to_path_buf(),
         base: base.to_owned(),
@@ -165,10 +165,10 @@ fn resolve_base(repo: &Path, base: &str) -> Result<BaseCommit, WorkspaceError> {
     if id.len() < 40 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(unknown());
     }
-    Ok(BaseCommit(id))
+    Ok(CommitId(id))
 }
 
-fn add_worktree(repo: &Path, base: &BaseCommit, path: &Path) -> Result<(), WorkspaceError> {
+fn add_worktree(repo: &Path, base: &CommitId, path: &Path) -> Result<(), WorkspaceError> {
     if path.symlink_metadata().is_ok() {
         return Err(WorkspaceError::TargetExists(path.to_path_buf()));
     }

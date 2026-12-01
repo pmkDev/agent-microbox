@@ -1,0 +1,5 @@
+# offline: no egress at all. The default when neither the command line nor the project policy
+# selects a profile.
+
+[egress]
+allow = []

@@ -75,10 +75,18 @@ fn the_workspace_is_copied_in_after_start_and_the_patch_collected_before_destroy
                 Call::CopyIn => "copy_in",
                 Call::Exec(_) => "exec",
                 Call::CollectPatch { .. } => "collect_patch",
+                Call::RuntimeLog => "runtime_log",
                 Call::Destroy => "destroy",
             })
             .collect::<Vec<_>>(),
-        ["start", "copy_in", "exec", "collect_patch", "destroy"]
+        [
+            "start",
+            "copy_in",
+            "exec",
+            "collect_patch",
+            "runtime_log",
+            "destroy"
+        ]
     );
     assert!(runtime.calls().contains(&Call::CollectPatch {
         limit_bytes: DEFAULT_PATCH_LIMIT_BYTES
@@ -273,7 +281,7 @@ fn an_unknown_base_commit_starts_no_box() {
     let dir = TempDir::new("rw-badbase");
     let runtime = FakeRuntime::new(Script::default());
     let mut req = request(&dir, kvm_present(&dir));
-    req.workspace.base = "no-such-branch".to_owned();
+    req.workspace.base.rev = "no-such-branch".to_owned();
 
     let outcome = run(req, &runtime);
 

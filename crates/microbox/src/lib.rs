@@ -14,16 +14,22 @@ mod runtime;
 mod time;
 mod workspace;
 
-pub use events::{EVENT_SCHEMA_VERSION, RunId};
+pub use events::{
+    Denial, DenialGroup, DenialKind, EVENT_SCHEMA_VERSION, EgressAllowed, EgressEvent,
+    EventsReport, EventsReportError, RunId, RuntimeLogParser,
+};
 pub use outcome::{ExitCode, RunOutcome, RunStatus};
 pub use patch::{
     DEFAULT_PATCH_LIMIT_BYTES, PatchRejection, RejectReason, UntrustedPatch, ValidatedPatch,
     Violation, validate_patch,
 };
-pub use policy::{EffectivePolicy, Profile, UnknownProfile};
+pub use policy::{
+    AllowEntry, BaseCommit, DEFAULT_PROFILE, EffectivePolicy, Hostname, PROJECT_POLICY_FILE,
+    PolicyError, PolicyRequest, Profile, ProjectPolicy, profile_names,
+};
 pub use preflight::{KvmProbe, PINNED_RUNTIME_VERSION, PreflightError};
 pub use run::{RunRequest, WorkspaceRequest, run};
 pub use runtime::{AgentCommand, BoxId, BoxSpec, ExecResult, RuntimeError, SandboxRuntime};
 pub use workspace::{
-    BaseCommit, Workspace, WorkspaceArchive, WorkspaceError, apply_in_clean_checkout,
+    CommitId, Workspace, WorkspaceArchive, WorkspaceError, apply_in_clean_checkout,
 };

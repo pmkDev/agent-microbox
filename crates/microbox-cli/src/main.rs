@@ -6,9 +6,9 @@ mod runtime;
 
 use std::process::ExitCode as ProcessExitCode;
 
-use microbox::{ExitCode, KvmProbe, RunRequest, WorkspaceRequest, run};
+use microbox::{BaseCommit, EventsReport, ExitCode, KvmProbe, RunRequest, WorkspaceRequest, run};
 
-use crate::args::{Command, RunArgs, USAGE};
+use crate::args::{Command, EventsArgs, RunArgs, USAGE};
 
 fn main() -> ProcessExitCode {
     let code = match args::parse(std::env::args().skip(1)) {
@@ -17,6 +17,7 @@ fn main() -> ProcessExitCode {
             ExitCode::Success
         }
         Ok(Command::Run(run_args)) => run_command(run_args),
+        Ok(Command::Events(events_args)) => events_command(events_args),
         Err(e) => {
             eprintln!("microbox: {e}\n\n{USAGE}");
             ExitCode::Usage
@@ -26,15 +27,20 @@ fn main() -> ProcessExitCode {
 }
 
 fn run_command(args: RunArgs) -> ExitCode {
+    // The workspace comes from the same base commit as the project policy; without `--base`,
+    // from HEAD of the repository in the current directory.
+    let base = args.policy.base.clone().unwrap_or_else(|| BaseCommit {
+        repo: ".".into(),
+        rev: "HEAD".to_owned(),
+    });
     let request = RunRequest {
         task: args.task,
-        profile: args.profile,
+        policy: args.policy,
         events_dir: args.events_dir,
         // Always the real device: there is no way to run without KVM (INV-01).
         kvm: KvmProbe::default(),
         workspace: WorkspaceRequest {
-            repo: args.repo,
-            base: args.base,
+            base,
             worktrees_dir: std::env::temp_dir().join("microbox-worktrees"),
         },
     };
@@ -58,4 +64,32 @@ fn run_command(args: RunArgs) -> ExitCode {
         }
     }
     outcome.exit_code()
+}
+
+fn events_command(args: EventsArgs) -> ExitCode {
+    let file = args.event_file();
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!(
+                "microbox: no event file for run `{}` ({} not found)",
+                args.run,
+                file.display()
+            );
+            return ExitCode::Usage;
+        }
+        Err(e) => {
+            eprintln!("microbox: cannot read {}: {e}", file.display());
+            return ExitCode::InternalError;
+        }
+    };
+    match EventsReport::from_jsonl(&text, &args.types) {
+        Ok(report) if args.json => println!("{}", report.to_json()),
+        Ok(report) => print!("{}", report.to_human()),
+        Err(e) => {
+            eprintln!("microbox: cannot read {}: {e}", file.display());
+            return ExitCode::InternalError;
+        }
+    }
+    ExitCode::Success
 }

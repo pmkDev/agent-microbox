@@ -35,8 +35,15 @@ fn a_run_writes_run_started_and_run_finished_to_its_own_jsonl_file() {
     assert_eq!(events.len(), 2, "{events:?}");
     assert_envelope(&events[0], run_id, "run_started");
     assert_envelope(&events[1], run_id, "run_finished");
-    assert_eq!(events[0]["profile"], "offline");
-    assert_eq!(events[0]["egress_allow"], serde_json::json!([]));
+    assert_eq!(
+        events[0]["policy"],
+        serde_json::json!({
+            "profiles": ["offline"],
+            "project_policy": null,
+            "egress_allow": [],
+            "tls_interception": false,
+        })
+    );
     assert_eq!(events[1]["status"], "succeeded");
     assert_eq!(events[1]["exit_code"], 0);
 }

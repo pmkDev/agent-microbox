@@ -6,8 +6,8 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use microbox::{
-    AgentCommand, BoxId, BoxSpec, ExecResult, KvmProbe, PINNED_RUNTIME_VERSION, Profile,
-    RunRequest, RuntimeError, SandboxRuntime, UntrustedPatch, WorkspaceRequest,
+    AgentCommand, BaseCommit, BoxId, BoxSpec, ExecResult, KvmProbe, PINNED_RUNTIME_VERSION,
+    PolicyRequest, RunRequest, RuntimeError, SandboxRuntime, UntrustedPatch, WorkspaceRequest,
 };
 
 /// What the fake runtime does when the run reaches each step.
@@ -19,6 +19,9 @@ pub struct Script {
     pub exec_exit_code: Result<i32, String>,
     /// The patch the box hands back (untrusted bytes).
     pub patch: Result<Vec<u8>, String>,
+    /// Lines of the box's host-side runtime log, verbatim (see
+    /// `tests/fixtures/runtime-log/` for real ones), or the error reading it fails with.
+    pub runtime_log: Result<Vec<String>, String>,
     pub destroy: Result<(), String>,
 }
 
@@ -30,6 +33,7 @@ impl Default for Script {
             copy_in: Ok(()),
             exec_exit_code: Ok(0),
             patch: Ok(Vec::new()),
+            runtime_log: Ok(Vec::new()),
             destroy: Ok(()),
         }
     }
@@ -42,6 +46,7 @@ pub enum Call {
     CopyIn,
     Exec(AgentCommand),
     CollectPatch { limit_bytes: u64 },
+    RuntimeLog,
     Destroy,
 }
 
@@ -101,6 +106,11 @@ impl SandboxRuntime for FakeRuntime {
             .clone()
             .map(|exit_code| ExecResult { exit_code })
             .map_err(RuntimeError::new)
+    }
+
+    fn runtime_log(&self, _id: &BoxId) -> Result<Vec<String>, RuntimeError> {
+        self.calls.borrow_mut().push(Call::RuntimeLog);
+        self.script.runtime_log.clone().map_err(RuntimeError::new)
     }
 
     fn copy_in(&self, _id: &BoxId, archive: &mut dyn std::io::Read) -> Result<(), RuntimeError> {
@@ -171,12 +181,14 @@ pub fn kvm_missing(dir: &TempDir) -> KvmProbe {
 pub fn request(dir: &TempDir, kvm: KvmProbe) -> RunRequest {
     RunRequest {
         task: AgentCommand::new("echo hello"),
-        profile: Profile::default(),
+        policy: PolicyRequest::default(),
         events_dir: dir.path().join("events"),
         kvm,
         workspace: WorkspaceRequest {
-            repo: fixture_repo(dir),
-            base: "HEAD".to_owned(),
+            base: BaseCommit {
+                repo: fixture_repo(dir),
+                rev: "HEAD".to_owned(),
+            },
             worktrees_dir: dir.path().join("worktrees"),
         },
     }

@@ -12,6 +12,13 @@ use std::time::SystemTime;
 use serde::Serialize;
 
 use crate::patch::Violation;
+mod report;
+mod runtime_log;
+
+pub use report::{DenialGroup, EventsReport, EventsReportError};
+pub use runtime_log::{Denial, DenialKind, EgressAllowed, EgressEvent, RuntimeLogParser};
+
+use crate::policy::EffectivePolicy;
 
 /// Version of the event schema. A breaking change to any event bumps it (INV-51).
 pub const EVENT_SCHEMA_VERSION: u32 = 1;
@@ -47,13 +54,18 @@ impl fmt::Display for RunId {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum Event {
     RunStarted {
-        profile: String,
-        egress_allow: Vec<String>,
+        /// The effective policy of the run (profiles, project policy commit, allow entries,
+        /// TLS interception).
+        policy: EffectivePolicy,
         cli_version: &'static str,
         pinned_runtime_version: &'static str,
     },
     /// The patch from the box broke a patch rule; names every reason and path (INV-32).
     PatchRejected { violations: Vec<Violation> },
+    /// A request the runtime refused, parsed from its log (INV-50).
+    Denial(Denial),
+    /// A TLS connection the runtime allowed and intercepted (ADR-0010).
+    EgressAllowed(EgressAllowed),
     RunFinished {
         status: &'static str,
         exit_code: u8,
@@ -61,6 +73,15 @@ pub(crate) enum Event {
         error: Option<String>,
         duration_ms: u64,
     },
+}
+
+impl From<EgressEvent> for Event {
+    fn from(event: EgressEvent) -> Self {
+        match event {
+            EgressEvent::Denial(d) => Event::Denial(d),
+            EgressEvent::Allowed(a) => Event::EgressAllowed(a),
+        }
+    }
 }
 
 #[derive(Serialize)]

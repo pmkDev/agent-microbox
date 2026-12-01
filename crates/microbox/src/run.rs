@@ -1,12 +1,12 @@
-//! The run lifecycle: events, preflight, workspace, start, copy-in, exec, patch, destroy.
+//! The run lifecycle: events, policy, preflight, workspace, start, copy-in, exec, patch, destroy.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::events::{Event, EventLog, RunId};
+use crate::events::{Event, EventLog, RunId, RuntimeLogParser};
 use crate::outcome::{RunOutcome, RunStatus};
 use crate::patch::{DEFAULT_PATCH_LIMIT_BYTES, UntrustedPatch, validate_patch};
-use crate::policy::Profile;
+use crate::policy::{BaseCommit, EffectivePolicy, PolicyRequest};
 use crate::preflight::{self, KvmProbe, PINNED_RUNTIME_VERSION};
 use crate::runtime::{AgentCommand, BoxId, BoxSpec, SandboxRuntime};
 use crate::workspace::Workspace;
@@ -16,8 +16,8 @@ use crate::workspace::Workspace;
 pub struct RunRequest {
     /// What the agent runs inside the box.
     pub task: AgentCommand,
-    /// The profile the effective policy is built from.
-    pub profile: Profile,
+    /// Profiles and base commit the effective policy is built from.
+    pub policy: PolicyRequest,
     /// Directory that receives the run's JSONL event file (`<run_id>.jsonl`).
     pub events_dir: PathBuf,
     /// The KVM check. Always `/dev/kvm` in the CLI.
@@ -26,35 +26,38 @@ pub struct RunRequest {
     pub workspace: WorkspaceRequest,
 }
 
-/// The repository and base commit the workspace is built from.
+/// The base commit the workspace is built from, and where its worktree lives during the run.
 #[derive(Debug, Clone)]
 pub struct WorkspaceRequest {
-    /// The developer's repository. Only its base commit is used, never its working tree.
-    pub repo: PathBuf,
-    /// Revision of the base commit (resolved to a commit id before anything else uses it).
-    pub base: String,
+    /// Repository and revision of the base commit. Only the committed tree is used, never the
+    /// developer's working tree (INV-30).
+    pub base: BaseCommit,
     /// Directory that holds per-run worktrees (`<worktrees_dir>/<run_id>`), removed after the run.
     pub worktrees_dir: PathBuf,
 }
 
 /// Executes one run against `runtime`.
 ///
-/// Order: open the event file and record `run_started`, preflight, create the workspace, start
-/// the box, copy the workspace in, run the agent, collect the patch, destroy the box, remove the
-/// workspace, validate the patch, record `run_finished`. A run that cannot record events starts
-/// no box.
+/// Order: open the event file, load the effective policy, record `run_started`, preflight, create
+/// the workspace, start the box, copy the workspace in, run the agent, collect the patch, record
+/// egress events, destroy the box, remove the workspace, validate the patch, record
+/// `run_finished`. A run that cannot record events or whose policy is rejected starts no box.
 pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
     let started = Instant::now();
     let run_id = RunId::generate();
-    let policy = request.profile.effective_policy();
 
     let mut log = match EventLog::create(&request.events_dir, &run_id) {
         Ok(log) => log,
         Err(e) => return no_event_record(run_id, &request, e),
     };
+    let policy = match EffectivePolicy::resolve(&request.policy) {
+        Ok(policy) => policy,
+        Err(e) => {
+            return finish(log, run_id, started, RunStatus::PolicyRejected(e), None);
+        }
+    };
     let run_started = Event::RunStarted {
-        profile: request.profile.name().to_owned(),
-        egress_allow: policy.egress_allow.clone(),
+        policy: policy.clone(),
         cli_version: env!("CARGO_PKG_VERSION"),
         pinned_runtime_version: PINNED_RUNTIME_VERSION,
     };
@@ -72,9 +75,9 @@ pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
 
     let version = || runtime.version().map_err(|e| e.to_string());
     let mut patch_file = None;
-    let mut status = match preflight::check(&request.kvm, version) {
+    let status = match preflight::check(&request.kvm, version) {
         Err(e) => RunStatus::PreflightFailed(e),
-        Ok(()) => match with_workspace(&request, &run_id, BoxSpec { policy }, runtime) {
+        Ok(()) => match with_workspace(&request, &run_id, BoxSpec { policy }, runtime, &mut log) {
             Err(status) => status,
             Ok(patch) => {
                 let target = request.events_dir.join(format!("{run_id}.patch"));
@@ -88,7 +91,17 @@ pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
             }
         },
     };
+    finish(log, run_id, started, status, patch_file)
+}
 
+/// Records `run_finished` and builds the outcome.
+fn finish(
+    mut log: EventLog,
+    run_id: RunId,
+    started: Instant,
+    mut status: RunStatus,
+    patch_file: Option<PathBuf>,
+) -> RunOutcome {
     let run_finished = Event::RunFinished {
         status: status.as_str(),
         exit_code: status.exit_code().code(),
@@ -101,9 +114,7 @@ pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
             log.path().display()
         ));
     }
-    if status != RunStatus::Succeeded {
-        patch_file = None;
-    }
+    let patch_file = patch_file.filter(|_| matches!(status, RunStatus::Succeeded));
     RunOutcome {
         run_id,
         status,
@@ -131,12 +142,13 @@ fn with_workspace(
     run_id: &RunId,
     spec: BoxSpec,
     runtime: &dyn SandboxRuntime,
+    log: &mut EventLog,
 ) -> Result<UntrustedPatch, RunStatus> {
     let ws = &request.workspace;
     let path = ws.worktrees_dir.join(run_id.as_str());
-    let workspace = Workspace::create(&ws.repo, &ws.base, &path)
+    let workspace = Workspace::create(&ws.base.repo, &ws.base.rev, &path)
         .map_err(|e| RunStatus::InternalError(format!("cannot create the workspace: {e}")))?;
-    let result = drive_box(&request.task, spec, &workspace, runtime);
+    let result = drive_box(&request.task, spec, &workspace, runtime, log);
     match workspace.remove() {
         Ok(()) => result,
         // A worktree left behind is residue of the run (INV-42).
@@ -188,17 +200,23 @@ fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// Starts the box, copies the workspace in, runs the agent, collects the patch of a successful
-/// agent and destroys the box again, whatever happened in between.
+/// agent, records the egress events from the runtime log and destroys the box again, whatever
+/// happened in between.
 fn drive_box(
     task: &AgentCommand,
     spec: BoxSpec,
     workspace: &Workspace,
     runtime: &dyn SandboxRuntime,
+    log: &mut EventLog,
 ) -> Result<UntrustedPatch, RunStatus> {
     let id = runtime
         .start(&spec)
         .map_err(|e| RunStatus::InternalError(format!("runtime failed to start the box: {e}")))?;
     let result = in_box(task, workspace, &id, runtime);
+    let result = match record_egress_events(runtime, &id, log) {
+        Ok(()) => result,
+        Err(error) => Err(first_error(result.err(), error)),
+    };
     match runtime.destroy(&id) {
         Ok(()) => result,
         // A box that may still exist outweighs whatever the agent did (INV-23).
@@ -237,4 +255,31 @@ fn in_box(
     runtime
         .collect_patch(id, DEFAULT_PATCH_LIMIT_BYTES)
         .map_err(|e| RunStatus::InternalError(format!("runtime failed to collect the patch: {e}")))
+}
+
+/// Turns the denials and allowed connections in the box's runtime log into events of the run
+/// (INV-50). If they cannot all be recorded, the run's record is incomplete and the run is an
+/// internal error.
+fn record_egress_events(
+    runtime: &dyn SandboxRuntime,
+    id: &BoxId,
+    log: &mut EventLog,
+) -> Result<(), String> {
+    let lines = runtime
+        .runtime_log(id)
+        .map_err(|e| format!("cannot read the runtime log: {e}"))?;
+    let mut parser = RuntimeLogParser::new();
+    for event in parser.parse_lines(lines.iter().map(String::as_str)) {
+        log.write(&Event::from(event))
+            .map_err(|e| format!("cannot write event file {}: {e}", log.path().display()))?;
+    }
+    Ok(())
+}
+
+/// Keeps an earlier internal error; otherwise the run becomes one with `error`.
+fn first_error(earlier: Option<RunStatus>, error: String) -> RunStatus {
+    match earlier {
+        Some(status @ RunStatus::InternalError(_)) => status,
+        _ => RunStatus::InternalError(error),
+    }
 }
