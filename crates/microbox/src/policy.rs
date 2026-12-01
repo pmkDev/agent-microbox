@@ -5,17 +5,21 @@
 //! from the base commit object, never from a working tree (INV-11). Both are validated at load
 //! time: unknown keys, wildcards, IP and CIDR rules, `all` and `allow@dns` are rejected (INV-10,
 //! INV-14), every allow entry needs a `reason` (INV-12). The effective policy enables TLS
-//! interception whenever it allows a hostname (INV-15).
+//! interception whenever it allows a hostname (INV-15). Secret entries are references bound to
+//! hosts and headers; token-shaped strings anywhere in a policy file are rejected (INV-21).
 
 mod base_commit;
 mod host;
 mod schema;
+mod secret;
+mod token_shape;
 
 use std::path::PathBuf;
 
 use serde::Serialize;
 
 pub use host::Hostname;
+pub use secret::{SecretEntry, SecretSource};
 
 /// File name of the project policy in a consuming repository.
 pub const PROJECT_POLICY_FILE: &str = ".microbox.toml";
@@ -74,6 +78,7 @@ pub struct AllowEntry {
 pub struct Profile {
     name: String,
     egress_allow: Vec<AllowEntry>,
+    secrets: Vec<SecretEntry>,
 }
 
 impl Profile {
@@ -83,9 +88,11 @@ impl Profile {
         let file: schema::ProfileFile = schema::parse(&origin, text)?;
         let entry_origin = format!("profile:{name}");
         let egress_allow = schema::allow_entries(&origin, &entry_origin, file.egress.allow)?;
+        let secrets = schema::secret_entries(&origin, &entry_origin, file.secrets)?;
         Ok(Self {
             name: name.to_owned(),
             egress_allow,
+            secrets,
         })
     }
 
@@ -112,6 +119,7 @@ pub struct ProjectPolicy {
     profiles: Vec<String>,
     egress_allow: Vec<AllowEntry>,
     egress_exclude: Vec<Hostname>,
+    secrets: Vec<SecretEntry>,
     commit: Option<String>,
     /// Where the policy was read from, for error messages.
     origin: String,
@@ -138,6 +146,7 @@ impl ProjectPolicy {
     fn parse(origin: &str, text: &str, commit: Option<String>) -> Result<Self, PolicyError> {
         let file: schema::ProjectFile = schema::parse(origin, text)?;
         let egress_allow = schema::allow_entries(origin, "project", file.egress.allow)?;
+        let secrets = schema::secret_entries(origin, "project", file.secrets)?;
         let egress_exclude = file
             .egress
             .exclude
@@ -157,6 +166,7 @@ impl ProjectPolicy {
             profiles: file.profiles,
             egress_allow,
             egress_exclude,
+            secrets,
             commit,
             origin: origin.to_owned(),
         })
@@ -194,6 +204,7 @@ pub struct PolicyRequest {
 pub struct EffectivePolicy {
     profiles: Vec<String>,
     egress_allow: Vec<AllowEntry>,
+    secrets: Vec<SecretEntry>,
     project_policy: Option<ProjectPolicyRef>,
 }
 
@@ -232,11 +243,17 @@ impl EffectivePolicy {
         }
 
         let mut egress_allow: Vec<AllowEntry> = Vec::new();
+        let mut secrets: Vec<SecretEntry> = Vec::new();
         for name in &names {
             let profile = Profile::builtin(name)?;
             for entry in profile.egress_allow {
                 if !egress_allow.iter().any(|e| e.host == entry.host) {
                     egress_allow.push(entry);
+                }
+            }
+            for entry in profile.secrets {
+                if !secrets.iter().any(|s| s.name == entry.name) {
+                    secrets.push(entry);
                 }
             }
         }
@@ -259,11 +276,46 @@ impl EffectivePolicy {
                     egress_allow.push(entry.clone());
                 }
             }
+            // Narrowing egress narrows the profiles' secret bindings with it.
+            for secret in &mut secrets {
+                secret
+                    .hosts
+                    .retain(|h| egress_allow.iter().any(|e| &e.host == h));
+            }
+            secrets.retain(|s| !s.hosts.is_empty());
+            for entry in &project.secrets {
+                if let Some(existing) = secrets.iter().find(|s| s.name == entry.name) {
+                    return Err(invalid(
+                        &project.origin,
+                        format!(
+                            "secret `{}` is already defined by {}; a project policy cannot \
+                             redefine it",
+                            entry.name, existing.origin
+                        ),
+                    ));
+                }
+                if let Some(host) = entry
+                    .hosts
+                    .iter()
+                    .find(|h| !egress_allow.iter().any(|e| &e.host == *h))
+                {
+                    return Err(invalid(
+                        &project.origin,
+                        format!(
+                            "secret `{}` is bound to `{host}`, which the effective policy does \
+                             not allow",
+                            entry.name
+                        ),
+                    ));
+                }
+                secrets.push(entry.clone());
+            }
         }
 
         Ok(Self {
             profiles: names,
             egress_allow,
+            secrets,
             project_policy: project.map(|p| ProjectPolicyRef {
                 commit: p.commit.clone(),
             }),
@@ -278,6 +330,11 @@ impl EffectivePolicy {
     /// Allowed egress hostnames with their reasons. Empty means no egress.
     pub fn egress_allow(&self) -> &[AllowEntry] {
         &self.egress_allow
+    }
+
+    /// Secret entries of the run: references with their bound hosts and headers, no values.
+    pub fn secrets(&self) -> &[SecretEntry] {
+        &self.secrets
     }
 
     /// Whether the runtime intercepts TLS: always when a hostname is allowed (INV-15, ADR-0010).
@@ -299,12 +356,14 @@ impl Serialize for EffectivePolicy {
             project_policy: &'a Option<ProjectPolicyRef>,
             egress_allow: &'a [AllowEntry],
             tls_interception: bool,
+            secrets: &'a [SecretEntry],
         }
         View {
             profiles: &self.profiles,
             project_policy: &self.project_policy,
             egress_allow: &self.egress_allow,
             tls_interception: self.tls_interception(),
+            secrets: &self.secrets,
         }
         .serialize(serializer)
     }

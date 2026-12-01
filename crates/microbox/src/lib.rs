@@ -19,7 +19,7 @@ pub use events::{
 pub use outcome::{ExitCode, RunOutcome, RunStatus};
 pub use policy::{
     AllowEntry, BaseCommit, DEFAULT_PROFILE, EffectivePolicy, Hostname, PROJECT_POLICY_FILE,
-    PolicyError, PolicyRequest, Profile, ProjectPolicy, profile_names,
+    PolicyError, PolicyRequest, Profile, ProjectPolicy, SecretEntry, SecretSource, profile_names,
 };
 pub use preflight::{KvmProbe, PINNED_RUNTIME_VERSION, PreflightError};
 pub use run::{RunRequest, run};
