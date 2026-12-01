@@ -10,6 +10,7 @@ mod policy;
 mod preflight;
 mod run;
 mod runtime;
+mod secrets;
 mod time;
 
 pub use events::{
@@ -24,3 +25,7 @@ pub use policy::{
 pub use preflight::{KvmProbe, PINNED_RUNTIME_VERSION, PreflightError};
 pub use run::{RunRequest, run};
 pub use runtime::{AgentCommand, BoxId, BoxSpec, ExecResult, RuntimeError, SandboxRuntime};
+pub use secrets::{
+    HostEnv, Keepassxc, KeepassxcUnlock, Redactor, SecretBinding, SecretError, SecretProviders,
+    SecretValue, guest_env,
+};
