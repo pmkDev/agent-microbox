@@ -1,0 +1,275 @@
+# Agent images (ticket #12, ADR-0008): build microbox-base and microbox-claude,
+# check them (INV-24 login state, INV-15 CA trust), and on `main` publish them to
+# ghcr.io/pmkdev/, sign them keyless with cosign (GitHub OIDC) and attach SBOM
+# and provenance attestations.
+#
+# The CLI verifies the signature identity of this workflow on main:
+#   https://github.com/pmkDev/agent-microbox/.github/workflows/images.yml@refs/heads/main
+# issued by https://token.actions.githubusercontent.com (INV-02).
+name: images
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "images/**"
+      - ".github/workflows/images.yml"
+  pull_request:
+    paths:
+      - "images/**"
+      - ".github/workflows/images.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REGISTRY: ghcr.io/pmkdev
+
+jobs:
+  # Pull requests and runs outside main: build and check only. No push, no
+  # signing, no OIDC token.
+  build:
+    if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build microbox-base
+        run: docker build --provenance=false --sbom=false -t microbox-base:ci images/base
+
+      - name: Build microbox-claude
+        run: >
+          docker build --provenance=false --sbom=false
+          --build-arg BASE_IMAGE=microbox-base:ci
+          -t microbox-claude:ci images/claude
+
+      - name: "INV-24: no login state in the images"
+        run: |
+          images/check-no-login-state.sh microbox-base:ci
+          images/check-no-login-state.sh microbox-claude:ci
+
+      - name: "INV-15: images trust the runtime CA"
+        run: |
+          images/check-ca-trust.sh microbox-base:ci
+          images/check-ca-trust.sh microbox-claude:ci
+
+  # main only: build, check, push, attest, sign. The only job with id-token,
+  # packages and attestations write access.
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      base-digest: ${{ steps.base.outputs.digest }}
+      claude-digest: ${{ steps.claude.outputs.digest }}
+    env:
+      LABELS: >-
+        --label org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+        --label org.opencontainers.image.revision=${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build, check and push microbox-base
+        id: base
+        run: |
+          set -euo pipefail
+          repo="$REGISTRY/microbox-base"
+          # shellcheck disable=SC2086 # LABELS holds several flags
+          docker build --provenance=false --sbom=false $LABELS \
+            -t "$repo:sha-$GITHUB_SHA" -t "$repo:main" images/base
+          images/check-no-login-state.sh "$repo:sha-$GITHUB_SHA"
+          images/check-ca-trust.sh "$repo:sha-$GITHUB_SHA"
+          docker push "$repo:sha-$GITHUB_SHA"
+          docker push "$repo:main"
+          digest="$(docker buildx imagetools inspect "$repo:sha-$GITHUB_SHA" --format '{{.Manifest.Digest}}')"
+          echo "name=$repo" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Build, check and push microbox-claude
+        id: claude
+        run: |
+          set -euo pipefail
+          repo="$REGISTRY/microbox-claude"
+          # Layered on the exact base digest pushed above, never on a tag.
+          # shellcheck disable=SC2086 # LABELS holds several flags
+          docker build --provenance=false --sbom=false $LABELS \
+            --build-arg "BASE_IMAGE=${{ steps.base.outputs.name }}@${{ steps.base.outputs.digest }}" \
+            -t "$repo:sha-$GITHUB_SHA" -t "$repo:main" images/claude
+          images/check-no-login-state.sh "$repo:sha-$GITHUB_SHA"
+          images/check-ca-trust.sh "$repo:sha-$GITHUB_SHA"
+          docker push "$repo:sha-$GITHUB_SHA"
+          docker push "$repo:main"
+          digest="$(docker buildx imagetools inspect "$repo:sha-$GITHUB_SHA" --format '{{.Manifest.Digest}}')"
+          echo "name=$repo" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: SBOM microbox-base
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ steps.base.outputs.name }}@${{ steps.base.outputs.digest }}
+          format: spdx-json
+          output-file: sbom-base.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: SBOM microbox-claude
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ steps.claude.outputs.name }}@${{ steps.claude.outputs.digest }}
+          format: spdx-json
+          output-file: sbom-claude.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Attest provenance microbox-base
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.base.outputs.name }}
+          subject-digest: ${{ steps.base.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest SBOM microbox-base
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.base.outputs.name }}
+          subject-digest: ${{ steps.base.outputs.digest }}
+          sbom-path: sbom-base.spdx.json
+          push-to-registry: true
+
+      - name: Attest provenance microbox-claude
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.claude.outputs.name }}
+          subject-digest: ${{ steps.claude.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest SBOM microbox-claude
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.claude.outputs.name }}
+          subject-digest: ${{ steps.claude.outputs.digest }}
+          sbom-path: sbom-claude.spdx.json
+          push-to-registry: true
+
+      - name: Sign with cosign (keyless) and verify the identity
+        env:
+          BASE_REF: ${{ steps.base.outputs.name }}@${{ steps.base.outputs.digest }}
+          CLAUDE_REF: ${{ steps.claude.outputs.name }}@${{ steps.claude.outputs.digest }}
+          IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/images.yml@refs/heads/main
+        run: |
+          set -euo pipefail
+          for ref in "$BASE_REF" "$CLAUDE_REF"; do
+            cosign sign --yes "$ref"
+            cosign verify "$ref" \
+              --certificate-identity "$IDENTITY" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          done
+
+      - name: Record image digests
+        env:
+          BASE_NAME: ${{ steps.base.outputs.name }}
+          BASE_DIGEST: ${{ steps.base.outputs.digest }}
+          CLAUDE_NAME: ${{ steps.claude.outputs.name }}
+          CLAUDE_DIGEST: ${{ steps.claude.outputs.digest }}
+        run: |
+          set -euo pipefail
+          cat > image-digests.json <<EOF
+          {
+            "commit": "$GITHUB_SHA",
+            "images": {
+              "microbox-base": "$BASE_NAME@$BASE_DIGEST",
+              "microbox-claude": "$CLAUDE_NAME@$CLAUDE_DIGEST"
+            }
+          }
+          EOF
+          {
+            echo "## Published images"
+            echo
+            echo "Pin these digests in the CLI (INV-02)."
+            echo
+            echo "| Image | Digest reference |"
+            echo "|---|---|"
+            echo "| microbox-base | \`$BASE_NAME@$BASE_DIGEST\` |"
+            echo "| microbox-claude | \`$CLAUDE_NAME@$CLAUDE_DIGEST\` |"
+            echo
+            echo '```json'
+            cat image-digests.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # INV-15 against the real runtime: boot the published base image in a
+  # microsandbox box with TLS interception and an allowed hostname.
+  runtime-ca:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      MSB_VERSION: "0.8.4"
+      IMAGE: ghcr.io/pmkdev/microbox-base@${{ needs.publish.outputs.base-digest }}
+    steps:
+      - name: Enable KVM for the runner user
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm || { echo "::error::/dev/kvm missing (INV-01: no KVM, no box)"; exit 1; }
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sleep 1
+          test -r /dev/kvm -a -w /dev/kvm
+
+      - name: Install microsandbox
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.microsandbox.dev -o install.sh
+          echo "installer sha256: $(sha256sum install.sh | cut -d' ' -f1)"
+          sh install.sh --version "$MSB_VERSION"
+          for d in "$HOME/.local/bin" "$HOME/.microsandbox/bin"; do [ -d "$d" ] && echo "$d" >> "$GITHUB_PATH"; done
+          export PATH="$HOME/.local/bin:$HOME/.microsandbox/bin:$PATH"
+          msb --version | grep -F "$MSB_VERSION"
+
+      - name: Allowed HTTPS works, not-allowed HTTPS fails
+        run: |
+          set -euo pipefail
+          msb create "$IMAGE" --name ca-check \
+            --net-default deny \
+            --net-rule "allow@example.org" \
+            --tls-intercept
+          # Every command runs through the entrypoint, as the CLI does.
+          msb exec ca-check -- /usr/local/bin/microbox-entrypoint \
+            curl -fsS -o /dev/null https://example.org
+          if msb exec ca-check -- /usr/local/bin/microbox-entrypoint \
+            curl -fsS -m 15 -o /dev/null https://example.com; then
+            echo "::error::not-allowed hostname was reachable"
+            exit 1
+          fi
+
+      - name: Destroy the box
+        if: always()
+        run: |
+          msb stop ca-check > /dev/null 2>&1 || true
+          msb rm ca-check > /dev/null 2>&1 || true
