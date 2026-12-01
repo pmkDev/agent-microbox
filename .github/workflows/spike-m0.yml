@@ -67,100 +67,78 @@ jobs:
           mkdir -p "$HOME/.microsandbox"
           echo '{ "log_level": "debug" }' > "$HOME/.microsandbox/config.json"
 
-      - name: Boot a default-deny box and probe egress
+      # Run 2 (see #4): run 1 covered KVM, boot, basic denials, read-only mount and
+      # copy-in timings. This run checks the open points from the run-1 evaluation.
+      - name: "A: DNS without allow@dns, TLS interception, UDP and ICMP"
         run: |
           set -u
-          echo "### 3. Default-deny box and egress probes" >> "$REPORT"
-          mkdir -p "$RUNNER_TEMP/ws" && echo "hello from host" > "$RUNNER_TEMP/ws/README.txt"
-          start=$(date +%s.%N)
+          echo "### 3. Policy without \`allow@dns\`, with \`--tls-intercept\`" >> "$REPORT"
           msb create alpine --name spike \
             --net-default deny \
-            --net-rule "deny@blocked.example.net,allow@dns,allow@example.org" \
-            --mount-dir "$RUNNER_TEMP/ws:/work/lower:ro,noexec" > create.log 2>&1; rc=$?
-          end=$(date +%s.%N)
-          { echo "- \`msb create\` exit code: $rc, boot time: $(awk "BEGIN{printf \"%.1f\", $end-$start}") s"; echo '```'; tail -n 20 create.log; echo '```'; } >> "$REPORT"
+            --net-rule "allow@example.org" \
+            --tls-intercept > create.log 2>&1; rc=$?
+          { echo "- \`msb create --net-default deny --net-rule allow@example.org --tls-intercept\` exit code: $rc"; echo '```'; tail -n 10 create.log; echo '```'; } >> "$REPORT"
           probe() {
             local label="$1"; shift
-            local out; out=$(timeout 30 msb exec spike -- sh -c "$*" 2>&1); local prc=$?
-            { echo "**$label** (exit $prc): \`$*\`"; echo '```'; echo "$out" | tail -n 8; echo '```'; } >> "$REPORT"
+            local out; out=$(timeout 40 msb exec spike -- sh -c "$*" 2>&1); local prc=$?
+            { echo "**$label** (exit $prc): \`$*\`"; echo '```'; echo "$out" | tail -n 10; echo '```'; } >> "$REPORT"
           }
-          probe "DNS, no domain rule" "nslookup example.com"
-          probe "DNS, explicitly denied domain" "nslookup blocked.example.net"
-          probe "HTTPS, not allowed" "wget -q -T 10 -O- https://example.com | head -c 200"
-          probe "HTTP, not allowed" "wget -q -T 10 -O- http://example.com | head -c 200"
-          probe "HTTPS, allowed hostname (positive control)" "wget -q -T 10 -O- https://example.org | head -c 200"
-          probe "UDP to 1.1.1.1:123" "echo x | nc -u -w 2 1.1.1.1 123; echo nc-rc=\$?"
-          probe "ICMP to 1.1.1.1" "ping -c 1 -W 3 1.1.1.1"
-          probe "raw TCP to 1.1.1.1:22" "nc -w 3 1.1.1.1 22 </dev/null; echo nc-rc=\$?"
-          probe "metadata endpoint" "wget -q -T 5 -O- http://169.254.169.254/ | head -c 100"
+          probe "CA material in the guest" "ls -la /.msb/tls/ 2>&1; ls /etc/ssl/certs | head -5"
+          probe "DNS, allowed domain" "nslookup example.org"
+          probe "DNS, not allowed domain" "nslookup example.com"
+          probe "DNS, exfiltration-style name" "nslookup secretdata-4f2a.exfil.example.net"
+          probe "HTTPS, allowed hostname (positive control, interception on)" "wget -q -T 15 -O- https://example.org | head -c 120"
+          probe "HTTPS, not allowed hostname" "wget -q -T 15 -O- https://example.com | head -c 120"
+          probe "UDP: DNS query straight to 1.1.1.1:53" "nslookup example.com 1.1.1.1"
+          probe "ICMP to 1.1.1.1" "ping -c 2 -W 3 1.1.1.1"
 
-      - name: Workspace - read-only mount and overlayfs in the guest
+      - name: "B: overlayfs with upper on tmpfs, owned directory, owned disk"
         run: |
           set -u
-          echo "### 4. Read-only workspace and overlayfs" >> "$REPORT"
+          echo "### 4. Overlay variants" >> "$REPORT"
+          mkdir -p "$RUNNER_TEMP/ws" && echo "hello from host" > "$RUNNER_TEMP/ws/README.txt"
+          msb create alpine --name ovl \
+            --net-default deny \
+            --mount-dir "$RUNNER_TEMP/ws:/work/lower:ro,noexec" \
+            --mount-owned /work/updir \
+            --mount-owned "/work/updisk:kind=disk,size=1G" > create-ovl.log 2>&1; rc=$?
+          { echo "- \`msb create\` with owned dir and owned disk, exit code: $rc"; echo '```'; tail -n 10 create-ovl.log; echo '```'; } >> "$REPORT"
           probe() {
             local label="$1"; shift
-            local out; out=$(timeout 60 msb exec spike -- sh -c "$*" 2>&1); local prc=$?
-            { echo "**$label** (exit $prc)"; echo '```'; echo "$out" | tail -n 12; echo '```'; } >> "$REPORT"
+            local out; out=$(timeout 60 msb exec ovl -- sh -c "$*" 2>&1); local prc=$?
+            { echo "**$label** (exit $prc)"; echo '```'; echo "$out" | tail -n 14; echo '```'; } >> "$REPORT"
           }
-          probe "guest kernel, filesystems" "uname -a; grep -E 'overlay|virtiofs' /proc/filesystems; mount | grep /work"
-          probe "write to read-only lower dir (must fail)" "echo x > /work/lower/evil.txt; echo write-rc=\$?"
-          probe "overlay on top of lower" "mkdir -p /var/tmp/up /var/tmp/wk /work/repo && mount -t overlay overlay -o lowerdir=/work/lower,upperdir=/var/tmp/up,workdir=/var/tmp/wk /work/repo; echo mount-rc=\$?; echo changed > /work/repo/README.txt; echo new > /work/repo/new.txt; ls -la /work/repo; cat /work/repo/README.txt; ls -la /var/tmp/up"
-          { echo "**host view of lower dir after guest writes (must be unchanged)**"; echo '```'; ls -la "$RUNNER_TEMP/ws"; cat "$RUNNER_TEMP/ws/README.txt"; echo '```'; } >> "$REPORT"
-
-      - name: Copy-in benchmark
-        run: |
-          set -u
-          echo "### 5. Copy-in benchmark" >> "$REPORT"
-          echo "| repo | files | size | tar stream via exec stdin | cp from RO mount inside guest |" >> "$REPORT"
-          echo "|---|---|---|---|---|" >> "$REPORT"
-          gen() { # dir files bytes_per_file
-            mkdir -p "$1"; python3 - "$1" "$2" "$3" <<'PY'
-          import os, sys
-          d, n, b = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-          blob = os.urandom(b)
-          for i in range(n):
-              sub = os.path.join(d, f"d{i // 500:04d}")
-              os.makedirs(sub, exist_ok=True)
-              with open(os.path.join(sub, f"f{i:06d}.txt"), "wb") as f:
-                  f.write(blob)
-          PY
-          }
-          for spec in "small 2000 10000" "medium 50000 8000" "large 150000 10000"; do
-            set -- $spec; name=$1; n=$2; b=$3; src="$RUNNER_TEMP/bench-$name"
-            gen "$src" "$n" "$b"
-            size=$(du -sh "$src" | cut -f1)
-            msb create alpine --name "bench-$name" --net-default deny --mount-dir "$src:/work/lower:ro,noexec" > /dev/null 2>&1
-            t0=$(date +%s.%N)
-            tar -C "$src" -cf - . | timeout 900 msb exec "bench-$name" -- sh -c "mkdir -p /var/tmp/tarcopy && tar -C /var/tmp/tarcopy -xf - && find /var/tmp/tarcopy -type f | wc -l" > tar.out 2>&1; trc=$?
-            t1=$(date +%s.%N)
-            timeout 900 msb exec "bench-$name" -- sh -c "rm -rf /var/tmp/tarcopy; cp -a /work/lower /var/tmp/cpcopy && find /var/tmp/cpcopy -type f | wc -l" > cp.out 2>&1; crc=$?
-            t2=$(date +%s.%N)
-            echo "| $name | $n | $size | $(awk "BEGIN{printf \"%.1f\", $t1-$t0}") s (exit $trc, files: $(tail -n1 tar.out)) | $(awk "BEGIN{printf \"%.1f\", $t2-$t1}") s (exit $crc, files: $(tail -n1 cp.out)) |" >> "$REPORT"
-            msb rm -f "bench-$name" > /dev/null 2>&1 || msb rm "bench-$name" > /dev/null 2>&1 || true
-            rm -rf "$src"
+          probe "mounts" "mount | grep -E '/work|tmpfs' "
+          for v in tmpfs updir updisk; do
+            case $v in
+              tmpfs) base=/mnt/t; prep="mkdir -p $base && mount -t tmpfs tmpfs $base";;
+              *) base=/work/$v; prep="true";;
+            esac
+            probe "overlay, upper on $v" "$prep && mkdir -p $base/up $base/wk /work/repo-$v && mount -t overlay overlay -o lowerdir=/work/lower,upperdir=$base/up,workdir=$base/wk /work/repo-$v; echo mount-rc=\$?; echo changed > /work/repo-$v/README.txt && echo new > /work/repo-$v/new.txt; echo write-rc=\$?; cat /work/repo-$v/README.txt; echo 'upper:'; ls -la $base/up; echo 'lower:'; cat /work/lower/README.txt"
           done
+          { echo "**host view of lower dir (must be unchanged)**"; echo '```'; ls -la "$RUNNER_TEMP/ws"; cat "$RUNNER_TEMP/ws/README.txt"; echo '```'; } >> "$REPORT"
 
       - name: Collect runtime logs (fixtures)
         if: always()
         run: |
           set -u
-          echo "### 6. Host-side runtime logs" >> "$REPORT"
+          echo "### 5. Host-side runtime logs" >> "$REPORT"
           msb stop spike > /dev/null 2>&1 || true
-          { echo "- log files:"; echo '```'; find "$HOME/.microsandbox" -name '*.log' -printf '%p %s bytes\n' 2>/dev/null | head -20; echo '```'; } >> "$REPORT"
-          rt=$(find "$HOME/.microsandbox" -path '*spike*' -name 'runtime.log' 2>/dev/null | head -1)
-          { echo "**Denial-related lines** from \`${rt:-runtime.log not found}\`:"; echo '```'
-            [ -n "$rt" ] && grep -i -E 'denied|refused|deny|policy|violation' "$rt" | head -n 60
-            echo '```'
-            echo '<details><summary>msb logs --source system (last 80 lines)</summary>'; echo; echo '```'
-            msb logs spike --source system 2>&1 | tail -n 80
-            echo '```'; echo '</details>'; } >> "$REPORT"
+          msb stop ovl > /dev/null 2>&1 || true
+          for box in spike ovl; do
+            rt="$HOME/.microsandbox/sandboxes/$box/logs/runtime.log"
+            { echo "**Policy-related lines** from \`$box\` runtime.log ($( [ -f "$rt" ] && wc -c < "$rt" || echo missing) bytes):"; echo '```'
+              [ -f "$rt" ] && grep -i -E 'denied|refused|deny|policy|violation|icmp|udp|intercept' "$rt" | grep -v -i 'sqlx' | head -n 60
+              echo '```'; } >> "$REPORT"
+          done
           msb rm spike > /dev/null 2>&1 || true
+          msb rm ovl > /dev/null 2>&1 || true
 
       - name: Post report to issue 4
         if: always()
         run: |
           set -u
+          sed -i 's/^## M0 KVM spike report$/## M0 KVM spike report, run 2/' "$REPORT"
           head -c 60000 "$REPORT" > report-trimmed.md
           cat report-trimmed.md >> "$GITHUB_STEP_SUMMARY"
           gh issue comment 4 --body-file report-trimmed.md
