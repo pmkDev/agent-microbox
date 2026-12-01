@@ -3,11 +3,11 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crate::events::{Event, EventLog, RunId};
+use crate::events::{Event, EventLog, RunId, RuntimeLogParser};
 use crate::outcome::{RunOutcome, RunStatus};
 use crate::policy::Profile;
 use crate::preflight::{self, KvmProbe, PINNED_RUNTIME_VERSION};
-use crate::runtime::{AgentCommand, BoxSpec, SandboxRuntime};
+use crate::runtime::{AgentCommand, BoxId, BoxSpec, SandboxRuntime};
 
 /// Everything one run needs from its caller.
 #[derive(Debug, Clone)]
@@ -55,7 +55,7 @@ pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
     let version = || runtime.version().map_err(|e| e.to_string());
     let mut status = match preflight::check(&request.kvm, version) {
         Err(e) => RunStatus::PreflightFailed(e),
-        Ok(()) => drive_box(&request.task, BoxSpec { policy }, runtime),
+        Ok(()) => drive_box(&request.task, BoxSpec { policy }, runtime, &mut log),
     };
 
     let run_finished = Event::RunFinished {
@@ -88,8 +88,14 @@ fn no_event_record(run_id: RunId, request: &RunRequest, e: std::io::Error) -> Ru
     }
 }
 
-/// Starts the box, runs the agent and destroys the box again, whatever happened in between.
-fn drive_box(task: &AgentCommand, spec: BoxSpec, runtime: &dyn SandboxRuntime) -> RunStatus {
+/// Starts the box, runs the agent, records the egress events from the runtime log and destroys
+/// the box again, whatever happened in between.
+fn drive_box(
+    task: &AgentCommand,
+    spec: BoxSpec,
+    runtime: &dyn SandboxRuntime,
+    log: &mut EventLog,
+) -> RunStatus {
     let id = match runtime.start(&spec) {
         Ok(id) => id,
         Err(e) => return RunStatus::InternalError(format!("runtime failed to start the box: {e}")),
@@ -101,6 +107,7 @@ fn drive_box(task: &AgentCommand, spec: BoxSpec, runtime: &dyn SandboxRuntime) -
         },
         Err(e) => RunStatus::InternalError(format!("runtime failed to run the agent: {e}")),
     };
+    let status = record_egress_events(runtime, &id, log, status);
     match runtime.destroy(&id) {
         Ok(()) => status,
         // A box that may still exist outweighs whatever the agent did (INV-23).
@@ -108,5 +115,38 @@ fn drive_box(task: &AgentCommand, spec: BoxSpec, runtime: &dyn SandboxRuntime) -
             "runtime failed to destroy box {}: {e}",
             id.as_str()
         )),
+    }
+}
+
+/// Turns the denials and allowed connections in the box's runtime log into events of the run
+/// (INV-50). If they cannot all be recorded, the run's record is incomplete and the run is an
+/// internal error.
+fn record_egress_events(
+    runtime: &dyn SandboxRuntime,
+    id: &BoxId,
+    log: &mut EventLog,
+    status: RunStatus,
+) -> RunStatus {
+    let lines = match runtime.runtime_log(id) {
+        Ok(lines) => lines,
+        Err(e) => return first_error(status, format!("cannot read the runtime log: {e}")),
+    };
+    let mut parser = RuntimeLogParser::new();
+    for event in parser.parse_lines(lines.iter().map(String::as_str)) {
+        if let Err(e) = log.write(&Event::from(event)) {
+            return first_error(
+                status,
+                format!("cannot write event file {}: {e}", log.path().display()),
+            );
+        }
+    }
+    status
+}
+
+/// Keeps an earlier internal error; otherwise the run becomes one with `error`.
+fn first_error(status: RunStatus, error: String) -> RunStatus {
+    match status {
+        RunStatus::InternalError(_) => status,
+        _ => RunStatus::InternalError(error),
     }
 }

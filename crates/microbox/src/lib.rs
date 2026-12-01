@@ -12,7 +12,9 @@ mod run;
 mod runtime;
 mod time;
 
-pub use events::{EVENT_SCHEMA_VERSION, RunId};
+pub use events::{
+    Denial, DenialKind, EVENT_SCHEMA_VERSION, EgressAllowed, EgressEvent, RunId, RuntimeLogParser,
+};
 pub use outcome::{ExitCode, RunOutcome, RunStatus};
 pub use policy::{EffectivePolicy, Profile, UnknownProfile};
 pub use preflight::{KvmProbe, PINNED_RUNTIME_VERSION, PreflightError};

@@ -23,6 +23,10 @@ impl SandboxRuntime for HostRuntime {
         Err(RuntimeError::new(NOT_AVAILABLE))
     }
 
+    fn runtime_log(&self, _id: &BoxId) -> Result<Vec<String>, RuntimeError> {
+        Err(RuntimeError::new(NOT_AVAILABLE))
+    }
+
     fn destroy(&self, _id: &BoxId) -> Result<(), RuntimeError> {
         Err(RuntimeError::new(NOT_AVAILABLE))
     }
