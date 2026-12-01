@@ -3,6 +3,7 @@
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+pub(super) use super::limits::RawLimits;
 use super::{AllowEntry, Hostname, PolicyError, invalid};
 
 #[derive(Debug, Deserialize)]
@@ -10,6 +11,8 @@ use super::{AllowEntry, Hostname, PolicyError, invalid};
 pub(super) struct ProfileFile {
     #[serde(default)]
     pub(super) egress: ProfileEgress,
+    #[serde(default)]
+    pub(super) limits: RawLimits,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -26,6 +29,8 @@ pub(super) struct ProjectFile {
     pub(super) profiles: Vec<String>,
     #[serde(default)]
     pub(super) egress: ProjectEgress,
+    #[serde(default)]
+    pub(super) limits: RawLimits,
 }
 
 #[derive(Debug, Default, Deserialize)]

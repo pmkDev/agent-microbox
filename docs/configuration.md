@@ -36,6 +36,10 @@ allow = [
   { host = "index.crates.io", reason = "cargo fetch for tests" },
 ]
 exclude = []                   # hostnames to remove from the selected profiles
+
+[limits]
+wall_clock = { value = "60m", reason = "full integration suite" }   # raise: reason required
+idle = "2m"                                                         # narrow: no reason needed
 ```
 
 | Key | Type | Meaning |
@@ -43,15 +47,17 @@ exclude = []                   # hostnames to remove from the selected profiles
 | `profiles` | array of profile names | Profiles to merge, after those given with `--profile`. |
 | `egress.allow` | array of `{ host, reason }` | Additional hostnames. `reason` is required and non-empty. |
 | `egress.exclude` | array of hostnames | Narrows the selected profiles: removes these hostnames. Each must be allowed by a selected profile and must not also be in `egress.allow`. |
+| `limits.<name>` | value, or `{ value, reason }` | Sets one limit (also accepted in profiles). Names: `vcpus`, `memory_mib`, `disk_mib`, `wall_clock`, `idle` (durations `90s`, `30m`, `2h`), `egress_bytes_per_sec`, `patch_bytes`. Values must be positive. `parallel_boxes` is a host setting and is rejected. |
 
-Planned keys (not accepted yet, rejected as unknown): `[secrets.<NAME>] source = "env"` (secrets ticket), `[limits]` with a `reason` for every increase (limits ticket), `[hooks] pre_start`, `on_violation` (hooks ticket).
+Planned keys (not accepted yet, rejected as unknown): `[secrets.<NAME>] source = "env"` (secrets ticket), `[hooks] pre_start`, `on_violation` (hooks ticket).
 
 ### Merging
 
 1. Profiles: those from `--profile` (repeatable), then those from the project policy's `profiles`, without duplicates. If none is selected, `offline` applies.
 2. The allow entries of all selected profiles are combined (union).
 3. The project policy's `egress.exclude` removes hostnames; its `egress.allow` adds entries. A hostname already allowed keeps its first entry.
-4. TLS interception is enabled whenever the result allows at least one hostname (INV-15, ADR-0010). There is no key to turn it off.
+4. Limits start from the defaults; each profile's `[limits]`, then the project policy's, replaces the value in force. Raising a value above the one in force (the default, or what a profile set) needs a non-empty `reason`, so a project policy cannot undo a profile's narrowing without one (INV-12). `run_started` lists the resulting settings under `policy.limits` (`limit`, `value` with durations in ms, `reason` if given, `origin`); the key is absent when no policy sets a limit.
+5. TLS interception is enabled whenever the result allows at least one hostname (INV-15, ADR-0010). There is no key to turn it off.
 
 A project policy can only select profiles, narrow them and add entries with a `reason` (INV-12). It has no key that removes a profile's restrictions or changes TLS interception or DNS behaviour.
 
@@ -62,6 +68,7 @@ A violation rejects the run with `policy_rejected` (exit 4); no box is started.
 - Unknown keys are errors, in profiles and project policies (INV-10).
 - Hostname rules only: a fully qualified, lowercase hostname such as `api.example.com`, without scheme, port, path or trailing dot. Wildcards (`*.example.com`), IP addresses, CIDR ranges, `all` and runtime rule strings such as `allow@dns` are rejected (INV-10, INV-14).
 - Every allow entry needs a non-empty `reason` (INV-12).
+- Every limit increase needs a non-empty `reason` (INV-12); a blank `reason` is rejected even on a narrowing.
 - Unknown profile names are rejected. On the command line this is a usage error (exit 2).
 
 ## Default limits
@@ -76,7 +83,7 @@ A violation rejects the run with `policy_rejected` (exit 4); no box is started.
 | Patch size | 1 MB |
 | Parallel boxes per host | 2 |
 
-Implemented so far: these defaults are the typed `Limits` struct (MB/GB read as MiB/GiB) handed to the runtime with every box; raising them through the project policy follows with the policy loader. The host enforces two of them itself:
+Implemented so far: these defaults are the typed `Limits` struct (MB/GB read as MiB/GiB) handed to the runtime with every box, after the profiles' and project policy's `[limits]` are applied (see Merging). The host enforces two of them itself:
 
 - **Wall clock** counts from the agent's start; **idle** from the last activity the runtime reports (output, network). Hitting either destroys the box at once, writes `limit_reached` and ends the run with exit code 5 and no patch. If the box cannot be destroyed the run is `internal_error` instead.
 - **Parallel boxes**: a run waits for a free slot before it starts its box; the slot is released when the box is gone.

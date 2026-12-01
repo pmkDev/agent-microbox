@@ -26,7 +26,8 @@ pub struct RunRequest {
     /// Host-wide state directory: running boxes and parallel slots. Every run on a host, and
     /// `stop --all`, must use the same one.
     pub state_dir: PathBuf,
-    /// Limits of this run.
+    /// Base limits of this run (the spec defaults in the CLI); the effective policy may narrow
+    /// them, or raise them with a `reason`.
     pub limits: Limits,
 }
 
@@ -67,8 +68,8 @@ pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
 
     let version = || runtime.version().map_err(|e| e.to_string());
     let spec = BoxSpec {
+        limits: policy.limits_over(request.limits),
         policy,
-        limits: request.limits,
     };
     let status = match preflight::check(&request.kvm, version) {
         Err(e) => RunStatus::PreflightFailed(e),
@@ -121,8 +122,9 @@ fn drive_box(
     runtime: &dyn SandboxRuntime,
     log: &mut EventLog,
 ) -> RunStatus {
+    let limits = spec.limits;
     // Held until the box is gone: declared first, dropped last.
-    let _slot = match Slot::acquire(&request.state_dir, request.limits.parallel_boxes) {
+    let _slot = match Slot::acquire(&request.state_dir, limits.parallel_boxes) {
         Ok(slot) => slot,
         Err(e) => return RunStatus::InternalError(e.to_string()),
     };
@@ -137,7 +139,7 @@ fn drive_box(
 
     // On a limit the host destroys the box while the agent still runs: read its log first.
     let mut egress = None;
-    let ended = running.supervise(&request.task, &request.limits, || {
+    let ended = running.supervise(&request.task, &limits, || {
         egress = Some(record_egress_events(runtime, &id, log));
     });
     let egress = match (egress, &ended) {
@@ -164,7 +166,7 @@ fn drive_box(
         Ended::Limit(kind) => {
             let event = Event::LimitReached {
                 limit: kind.as_str(),
-                limit_ms: u64::try_from(kind.of(&request.limits).as_millis()).unwrap_or(u64::MAX),
+                limit_ms: u64::try_from(kind.of(&limits).as_millis()).unwrap_or(u64::MAX),
             };
             match log.write(&event) {
                 Ok(()) => RunStatus::LimitReached(kind),
