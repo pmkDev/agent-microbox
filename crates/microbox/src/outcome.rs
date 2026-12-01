@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::events::{EVENT_SCHEMA_VERSION, RunId};
+use crate::policy::PolicyError;
 use crate::preflight::PreflightError;
 
 /// The process exit codes of `microbox`. Part of the public interface: stable and documented in
@@ -19,7 +20,7 @@ pub enum ExitCode {
     Usage,
     /// The host is not fit to run a box (no KVM, wrong runtime version). No box was started.
     PreflightFailed,
-    /// The policy was rejected at load time. Reserved, produced from ticket 03.
+    /// The policy was rejected at load time. No box was started.
     PolicyRejected,
     /// A wall-clock or idle limit was hit. Reserved, produced from ticket 06.
     LimitReached,
@@ -76,6 +77,8 @@ impl ExitCode {
 pub enum RunStatus {
     /// The agent ran to completion and exited 0.
     Succeeded,
+    /// The policy was rejected at load time; no box was started.
+    PolicyRejected(PolicyError),
     /// The host failed preflight; no box was started.
     PreflightFailed(PreflightError),
     /// The agent exited with a non-zero code.
@@ -89,6 +92,7 @@ impl RunStatus {
     pub fn as_str(&self) -> &'static str {
         match self {
             RunStatus::Succeeded => "succeeded",
+            RunStatus::PolicyRejected(_) => "policy_rejected",
             RunStatus::PreflightFailed(_) => "preflight_failed",
             RunStatus::AgentFailed { .. } => "agent_failed",
             RunStatus::InternalError(_) => "internal_error",
@@ -99,6 +103,7 @@ impl RunStatus {
     pub fn exit_code(&self) -> ExitCode {
         match self {
             RunStatus::Succeeded => ExitCode::Success,
+            RunStatus::PolicyRejected(_) => ExitCode::PolicyRejected,
             RunStatus::PreflightFailed(_) => ExitCode::PreflightFailed,
             RunStatus::AgentFailed { .. } => ExitCode::AgentFailed,
             RunStatus::InternalError(_) => ExitCode::InternalError,
@@ -109,6 +114,7 @@ impl RunStatus {
     pub fn error(&self) -> Option<String> {
         match self {
             RunStatus::Succeeded => None,
+            RunStatus::PolicyRejected(e) => Some(e.to_string()),
             RunStatus::PreflightFailed(e) => Some(e.to_string()),
             RunStatus::AgentFailed { exit_code } => {
                 Some(format!("agent exited with code {exit_code}"))

@@ -4,7 +4,7 @@
 
 mod support;
 
-use microbox::{AgentCommand, BoxSpec, ExitCode, Profile, RunStatus, run};
+use microbox::{AgentCommand, BoxSpec, ExitCode, RunStatus, run};
 use support::{Call, FakeRuntime, Script, TempDir, kvm_present, request};
 
 #[test]
@@ -25,11 +25,8 @@ fn a_run_against_a_healthy_runtime_succeeds_and_destroys_the_box() {
 fn the_default_profile_is_offline_and_the_box_gets_no_egress() {
     let dir = TempDir::new("offline");
     let runtime = FakeRuntime::new(Script::default());
-    let req = request(&dir, kvm_present(&dir));
-    assert_eq!(req.profile, Profile::Offline);
-    assert_eq!("offline".parse::<Profile>(), Ok(Profile::Offline));
 
-    run(req, &runtime);
+    run(request(&dir, kvm_present(&dir)), &runtime);
 
     let specs: Vec<BoxSpec> = runtime
         .calls()
@@ -40,7 +37,9 @@ fn the_default_profile_is_offline_and_the_box_gets_no_egress() {
         })
         .collect();
     assert_eq!(specs.len(), 1);
-    assert!(specs[0].policy.egress_allow.is_empty());
+    assert_eq!(specs[0].policy.profiles(), ["offline"]);
+    assert!(specs[0].policy.egress_allow().is_empty());
+    assert!(!specs[0].policy.tls_interception());
 }
 
 #[test]

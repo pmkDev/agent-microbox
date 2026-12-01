@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use microbox::{
-    AgentCommand, BoxId, BoxSpec, ExecResult, KvmProbe, PINNED_RUNTIME_VERSION, Profile,
+    AgentCommand, BoxId, BoxSpec, ExecResult, KvmProbe, PINNED_RUNTIME_VERSION, PolicyRequest,
     RunRequest, RuntimeError, SandboxRuntime,
 };
 
@@ -137,7 +137,7 @@ pub fn kvm_missing(dir: &TempDir) -> KvmProbe {
 pub fn request(dir: &TempDir, kvm: KvmProbe) -> RunRequest {
     RunRequest {
         task: AgentCommand::new("echo hello"),
-        profile: Profile::default(),
+        policy: PolicyRequest::default(),
         events_dir: dir.path().join("events"),
         kvm,
     }

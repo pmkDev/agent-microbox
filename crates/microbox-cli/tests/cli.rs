@@ -91,6 +91,29 @@ fn an_unknown_profile_is_a_usage_error() {
 }
 
 #[test]
+fn a_base_that_is_not_a_commit_is_a_policy_rejection() {
+    let dir = temp_dir("policy-rejected");
+
+    let out = microbox(&[
+        "run",
+        "--task",
+        "x",
+        "--profile",
+        "llm-anthropic",
+        "--base",
+        "no-such-branch-for-microbox-tests",
+        "--events-dir",
+        dir.to_str().unwrap(),
+        "--json",
+    ]);
+
+    assert_eq!(out.status.code(), Some(4), "{out:?}");
+    let summary: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(summary["status"], "policy_rejected");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn run_without_a_task_is_a_usage_error() {
     let out = microbox(&["run"]);
     assert_eq!(out.status.code(), Some(2));

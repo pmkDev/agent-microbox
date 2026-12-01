@@ -11,6 +11,8 @@ use std::time::SystemTime;
 
 use serde::Serialize;
 
+use crate::policy::EffectivePolicy;
+
 /// Version of the event schema. A breaking change to any event bumps it (INV-51).
 pub const EVENT_SCHEMA_VERSION: u32 = 1;
 
@@ -45,8 +47,9 @@ impl fmt::Display for RunId {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum Event {
     RunStarted {
-        profile: String,
-        egress_allow: Vec<String>,
+        /// The effective policy of the run (profiles, project policy commit, allow entries,
+        /// TLS interception).
+        policy: EffectivePolicy,
         cli_version: &'static str,
         pinned_runtime_version: &'static str,
     },

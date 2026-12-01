@@ -28,7 +28,7 @@ fn main() -> ProcessExitCode {
 fn run_command(args: RunArgs) -> ExitCode {
     let request = RunRequest {
         task: args.task,
-        profile: args.profile,
+        policy: args.policy,
         events_dir: args.events_dir,
         // Always the real device: there is no way to run without KVM (INV-01).
         kvm: KvmProbe::default(),

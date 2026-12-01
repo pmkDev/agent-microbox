@@ -14,7 +14,10 @@ mod time;
 
 pub use events::{EVENT_SCHEMA_VERSION, RunId};
 pub use outcome::{ExitCode, RunOutcome, RunStatus};
-pub use policy::{EffectivePolicy, Profile, UnknownProfile};
+pub use policy::{
+    AllowEntry, BaseCommit, DEFAULT_PROFILE, EffectivePolicy, Hostname, PROJECT_POLICY_FILE,
+    PolicyError, PolicyRequest, Profile, ProjectPolicy, profile_names,
+};
 pub use preflight::{KvmProbe, PINNED_RUNTIME_VERSION, PreflightError};
 pub use run::{RunRequest, run};
 pub use runtime::{AgentCommand, BoxId, BoxSpec, ExecResult, RuntimeError, SandboxRuntime};

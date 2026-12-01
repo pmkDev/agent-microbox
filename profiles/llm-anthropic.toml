@@ -1,0 +1,7 @@
+# llm-anthropic: the Anthropic model API for Claude Code.
+# The secret binding for the API token follows with the secrets ticket.
+
+[egress]
+allow = [
+  { host = "api.anthropic.com", reason = "Claude Code model API" },
+]
