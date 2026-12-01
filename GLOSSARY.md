@@ -1,0 +1,25 @@
+# Glossary
+
+| Term | Meaning | Avoid |
+|---|---|---|
+| **Box** | One microVM running one agent for one task. Created per run, destroyed after it. | container, sandbox (when meaning ours) |
+| **Runtime** | The microVM layer underneath (today: microsandbox). Reached only through the `SandboxRuntime` interface. | |
+| **Agent** | A coding agent running inside the box (Claude Code first). Untrusted. | |
+| **Agent image** | Signed OCI image with exactly one agent, built on the base image (`microbox-base` → `microbox-claude`). | |
+| **Profile** | Reusable, reviewed policy building block in this repo (`profiles/*.toml`), e.g. `offline`, `llm-anthropic`. | |
+| **Project policy** | `.microbox.toml` in a consuming repo. Selects and narrows profiles, adds entries with a `reason`. Read from the base commit only. | config (ambiguous) |
+| **Effective policy** | Profiles merged with the project policy for one run. | |
+| **Allow entry** | One opened hostname (or limit increase) with its `reason`. | whitelist |
+| **Denial** | A request the runtime refused (DNS, TLS, UDP, ICMP, secret violation). | block (as a noun) |
+| **Event** | One structured JSONL record produced on the host (denial, lifecycle, hook result, summary). | log line |
+| **Placeholder** | What the guest sees instead of a secret value. | fake secret |
+| **Secret reference** | Where the host fetches a real value from (`env`, `keepassxc`, …). Never the value itself. | |
+| **Secret violation** | A placeholder sent to a destination it is not bound to. | |
+| **Base commit** | The reviewed commit a run starts from. Workspace and project policy come from it. | |
+| **Workspace** | Clean worktree of the base commit, mounted read-only into the box. | working dir |
+| **Overlay** | The guest's writable layer on top of the workspace. | |
+| **Patch** | The only artefact leaving the box: a diff against the base commit, validated before use. | output, result |
+| **Hook** | External host command run on a lifecycle event (`pre-start`, `on-violation`). | plugin |
+| **Contract test** | L2 test that provokes each denial type and checks the resulting event, so runtime log format changes fail CI. | |
+| **L1 / L2 / L3** | Test layers: unit (no KVM), integration (real VM), end-to-end (real agent). | |
+| **Factory** | Future: trigger + profile + agent + task + evals, running many boxes. Out of scope for the PoC. | |
