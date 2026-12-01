@@ -55,9 +55,10 @@ Committing, pushing and opening a PR happen **outside** the box, on a trusted pa
 Walking skeleton (ticket 02):
 
 - `crates/microbox` (library): `run(RunRequest, &dyn SandboxRuntime) -> RunOutcome` drives steps 1 (KVM and runtime-version preflight, no cleanup yet), 7 (start), 8 (exec of the task), 11 (destroy, also after a failed exec) and 12 (events). Profile `offline` (no egress) is built in and the default.
-- `SandboxRuntime` (in `runtime.rs`): `version`, `start(&BoxSpec)`, `exec(&BoxId, &AgentCommand)`, `destroy(&BoxId)`. `BoxSpec` carries the effective policy and has no field for host mounts. Copy-in, event stream and patch collection are added with the tickets that need them.
+- `SandboxRuntime` (in `runtime.rs`): `version`, `start(&BoxSpec)`, `exec(&BoxId, &AgentCommand)`, `runtime_log(&BoxId)` (host-side log lines, read after exec and before destroy), `destroy(&BoxId)`. `BoxSpec` carries the effective policy and has no field for host mounts. Copy-in, event stream and patch collection are added with the tickets that need them.
 - Event file: created before preflight; a run that cannot record events starts no box.
 - Policy (ticket 03, module `policy`): step 2 runs right after the event file is created and before preflight. Profiles `offline` and `llm-anthropic` are TOML files in `profiles/`, compiled into the binary; the project policy is read with git plumbing (`rev-parse`, `ls-tree`, `cat-file`) from the base commit object only. A rejected policy ends the run with `policy_rejected` (exit 4) and starts no box.
+- Egress events: `RuntimeLogParser` (in `events/runtime_log.rs`) turns the runtime-log lines of microsandbox 0.8.4 into `denial` and `egress_allowed` events after the agent ran; a runtime log that cannot be read makes the run an `internal_error`. `microbox events` reads an event file back (`events/report.rs`).
 - `crates/microbox-cli` (binary `microbox`): argument parsing, `--json` summary, exit codes. It has no runtime adapter yet, so every run stops at preflight (exit 3) until the microsandbox adapter lands (ticket 11).
 
 ## Trust model

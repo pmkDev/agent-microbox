@@ -119,6 +119,134 @@ fn run_without_a_task_is_a_usage_error() {
     assert_eq!(out.status.code(), Some(2));
 }
 
+const EVENTS_RUN: &str = "20261201T221500Z-3f9a0c1d2e4b5a69";
+
+/// An event file as a run writes it: two DNS denials of one name, one TCP denial, an allowed
+/// connection.
+fn write_event_file(dir: &std::path::Path) -> PathBuf {
+    let envelope =
+        format!(r#""schema_version":1,"run_id":"{EVENTS_RUN}","ts":"2026-12-01T22:15:00.123Z""#);
+    let lines = [
+        r#""type":"run_started","policy":{"profiles":["offline"],"project_policy":null,"egress_allow":[],"tls_interception":false}"#,
+        r#""type":"denial","kind":"dns","destination":"example.com","observed_at":"2026-12-01T22:06:12.993331Z""#,
+        r#""type":"denial","kind":"tcp","destination":"1.1.1.1","ip":"1.1.1.1","port":22,"observed_at":"2026-12-01T21:56:41.555609Z""#,
+        r#""type":"denial","kind":"dns","destination":"example.com","observed_at":"2026-12-01T22:06:13.309610Z""#,
+        r#""type":"egress_allowed","destination":"example.org","ip":"104.20.26.136","port":443,"observed_at":"2026-12-01T22:06:13.121607Z""#,
+        r#""type":"run_finished","status":"succeeded","exit_code":0,"duration_ms":2"#,
+    ];
+    let text: String = lines
+        .iter()
+        .map(|body| format!("{{{envelope},{body}}}\n"))
+        .collect();
+    let file = dir.join(format!("{EVENTS_RUN}.jsonl"));
+    std::fs::write(&file, text).unwrap();
+    file
+}
+
+#[test]
+fn events_with_json_filters_by_type_and_groups_denials_by_destination() {
+    let dir = temp_dir("events-json");
+    write_event_file(&dir);
+
+    let out = microbox(&[
+        "events",
+        EVENTS_RUN,
+        "--events-dir",
+        dir.to_str().unwrap(),
+        "--type",
+        "denial",
+        "--json",
+    ]);
+
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["run_id"], EVENTS_RUN);
+    assert_eq!(report["events"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        report["denials_by_destination"],
+        serde_json::json!([
+            {"destination": "example.com", "kinds": ["dns"], "count": 2},
+            {"destination": "1.1.1.1", "kinds": ["tcp"], "count": 1},
+        ])
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn events_accepts_the_path_of_an_event_file_and_several_types() {
+    let dir = temp_dir("events-path");
+    let file = write_event_file(&dir);
+
+    let out = microbox(&[
+        "events",
+        file.to_str().unwrap(),
+        "--type",
+        "egress_allowed",
+        "--type",
+        "run_finished",
+        "--json",
+    ]);
+
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let types: Vec<&str> = report["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(types, ["egress_allowed", "run_finished"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn events_without_json_prints_the_denial_table() {
+    let dir = temp_dir("events-human");
+    write_event_file(&dir);
+
+    let out = microbox(&["events", EVENTS_RUN, "--events-dir", dir.to_str().unwrap()]);
+
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("denials by destination"), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn events_of_an_unknown_run_is_a_usage_error() {
+    let dir = temp_dir("events-unknown");
+
+    let out = microbox(&[
+        "events",
+        "no-such-run",
+        "--events-dir",
+        dir.to_str().unwrap(),
+    ]);
+
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn events_of_a_corrupt_event_file_is_an_internal_error() {
+    let dir = temp_dir("events-corrupt");
+    std::fs::write(dir.join(format!("{EVENTS_RUN}.jsonl")), "not json\n").unwrap();
+
+    let out = microbox(&["events", EVENTS_RUN, "--events-dir", dir.to_str().unwrap()]);
+
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn events_without_a_run_is_a_usage_error() {
+    let out = microbox(&["events"]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
 #[test]
 fn help_exits_successfully() {
     let out = microbox(&["--help"]);

@@ -12,7 +12,10 @@ mod run;
 mod runtime;
 mod time;
 
-pub use events::{EVENT_SCHEMA_VERSION, RunId};
+pub use events::{
+    Denial, DenialGroup, DenialKind, EVENT_SCHEMA_VERSION, EgressAllowed, EgressEvent,
+    EventsReport, EventsReportError, RunId, RuntimeLogParser,
+};
 pub use outcome::{ExitCode, RunOutcome, RunStatus};
 pub use policy::{
     AllowEntry, BaseCommit, DEFAULT_PROFILE, EffectivePolicy, Hostname, PROJECT_POLICY_FILE,

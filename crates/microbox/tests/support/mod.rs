@@ -16,6 +16,9 @@ pub struct Script {
     pub version: Result<String, String>,
     pub start: Result<(), String>,
     pub exec_exit_code: Result<i32, String>,
+    /// Lines of the box's host-side runtime log, verbatim (see
+    /// `tests/fixtures/runtime-log/` for real ones), or the error reading it fails with.
+    pub runtime_log: Result<Vec<String>, String>,
     pub destroy: Result<(), String>,
 }
 
@@ -25,6 +28,7 @@ impl Default for Script {
             version: Ok(PINNED_RUNTIME_VERSION.to_owned()),
             start: Ok(()),
             exec_exit_code: Ok(0),
+            runtime_log: Ok(Vec::new()),
             destroy: Ok(()),
         }
     }
@@ -35,6 +39,7 @@ impl Default for Script {
 pub enum Call {
     Start(BoxSpec),
     Exec(AgentCommand),
+    RuntimeLog,
     Destroy,
 }
 
@@ -87,6 +92,11 @@ impl SandboxRuntime for FakeRuntime {
             .clone()
             .map(|exit_code| ExecResult { exit_code })
             .map_err(RuntimeError::new)
+    }
+
+    fn runtime_log(&self, _id: &BoxId) -> Result<Vec<String>, RuntimeError> {
+        self.calls.borrow_mut().push(Call::RuntimeLog);
+        self.script.runtime_log.clone().map_err(RuntimeError::new)
     }
 
     fn destroy(&self, _id: &BoxId) -> Result<(), RuntimeError> {
