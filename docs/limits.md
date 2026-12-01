@@ -4,7 +4,7 @@ What agent-microbox does **not** protect against, and what the PoC deliberately 
 
 ## Security limits
 
-- **Malicious but valid patches.** The patch validator rejects dangerous paths and symlinks, but a patch that is valid code with harmful intent is caught only by human PR review. Branch protection with a required human approval is the last line.
+- **Malicious but valid patches.** The patch validator rejects dangerous paths and symlinks, but a patch that is valid code with harmful intent is caught only by human PR review. Branch protection with a required human approval is the last line. This includes changes to files that steer tools on the host later, such as `.gitattributes`, `.gitmodules`, build scripts or CI configuration outside `.github/workflows/`.
 - **UDP (other than DNS) and ICMP are not logged.** M0 showed: DNS denials and TCP/TLS denials (including raw TCP to an IP) are logged; non-DNS UDP produces no log line, and ICMP never leaves the box on GitHub-hosted runners (the runtime's ICMP relay is disabled there) without a per-packet log. That non-DNS UDP is blocked is proven by an L2 test, not by events. ([ADR-0003](adr/0003-egress-events-from-runtime-log.md))
 - **Some TCP/TLS denials carry only an IP.** The event pipeline maps the IP to a name from preceding DNS answers; when there is none (direct IP connection), the event names the IP only.
 - **TLS interception sees allowed traffic.** For allowed hostnames the runtime terminates TLS with its own CA. That is required for hostname policy and secret substitution, and it means the runtime host can read that traffic.

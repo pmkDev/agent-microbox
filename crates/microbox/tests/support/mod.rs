@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use microbox::{
     AgentCommand, BoxId, BoxSpec, ExecResult, KvmProbe, PINNED_RUNTIME_VERSION, Profile,
-    RunRequest, RuntimeError, SandboxRuntime,
+    RunRequest, RuntimeError, SandboxRuntime, UntrustedPatch, WorkspaceRequest,
 };
 
 /// What the fake runtime does when the run reaches each step.
@@ -15,7 +15,10 @@ use microbox::{
 pub struct Script {
     pub version: Result<String, String>,
     pub start: Result<(), String>,
+    pub copy_in: Result<(), String>,
     pub exec_exit_code: Result<i32, String>,
+    /// The patch the box hands back (untrusted bytes).
+    pub patch: Result<Vec<u8>, String>,
     pub destroy: Result<(), String>,
 }
 
@@ -24,7 +27,9 @@ impl Default for Script {
         Self {
             version: Ok(PINNED_RUNTIME_VERSION.to_owned()),
             start: Ok(()),
+            copy_in: Ok(()),
             exec_exit_code: Ok(0),
+            patch: Ok(Vec::new()),
             destroy: Ok(()),
         }
     }
@@ -34,7 +39,9 @@ impl Default for Script {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
     Start(BoxSpec),
+    CopyIn,
     Exec(AgentCommand),
+    CollectPatch { limit_bytes: u64 },
     Destroy,
 }
 
@@ -43,6 +50,7 @@ pub enum Call {
 pub struct FakeRuntime {
     script: Script,
     calls: RefCell<Vec<Call>>,
+    archive: RefCell<Vec<u8>>,
 }
 
 impl FakeRuntime {
@@ -50,6 +58,7 @@ impl FakeRuntime {
         Self {
             script,
             calls: RefCell::new(Vec::new()),
+            archive: RefCell::new(Vec::new()),
         }
     }
 
@@ -63,6 +72,11 @@ impl FakeRuntime {
 
     pub fn destroyed(&self) -> bool {
         self.calls().contains(&Call::Destroy)
+    }
+
+    /// The workspace archive the run streamed into the box.
+    pub fn archive(&self) -> Vec<u8> {
+        self.archive.borrow().clone()
     }
 }
 
@@ -87,6 +101,26 @@ impl SandboxRuntime for FakeRuntime {
             .clone()
             .map(|exit_code| ExecResult { exit_code })
             .map_err(RuntimeError::new)
+    }
+
+    fn copy_in(&self, _id: &BoxId, archive: &mut dyn std::io::Read) -> Result<(), RuntimeError> {
+        self.calls.borrow_mut().push(Call::CopyIn);
+        let mut bytes = Vec::new();
+        archive
+            .read_to_end(&mut bytes)
+            .map_err(|e| RuntimeError::new(e.to_string()))?;
+        *self.archive.borrow_mut() = bytes;
+        self.script.copy_in.clone().map_err(RuntimeError::new)
+    }
+
+    fn collect_patch(&self, _id: &BoxId, limit_bytes: u64) -> Result<UntrustedPatch, RuntimeError> {
+        self.calls
+            .borrow_mut()
+            .push(Call::CollectPatch { limit_bytes });
+        let mut bytes = self.script.patch.clone().map_err(RuntimeError::new)?;
+        // Like a real adapter: never read more than one byte past the limit.
+        bytes.truncate(usize::try_from(limit_bytes.saturating_add(1)).unwrap());
+        Ok(UntrustedPatch::new(bytes))
     }
 
     fn destroy(&self, _id: &BoxId) -> Result<(), RuntimeError> {
@@ -140,6 +174,11 @@ pub fn request(dir: &TempDir, kvm: KvmProbe) -> RunRequest {
         profile: Profile::default(),
         events_dir: dir.path().join("events"),
         kvm,
+        workspace: WorkspaceRequest {
+            repo: fixture_repo(dir),
+            base: "HEAD".to_owned(),
+            worktrees_dir: dir.path().join("worktrees"),
+        },
     }
 }
 
@@ -183,6 +222,9 @@ pub const LONG_PATH: &str = "deep/directory/with/a/rather/long/name/that/keeps/g
 /// developer's checkout typically has. Returns the repository path.
 pub fn fixture_repo(dir: &TempDir) -> PathBuf {
     let repo = dir.path().join("repo");
+    if repo.exists() {
+        return repo;
+    }
     std::fs::create_dir_all(repo.join("src")).unwrap();
     git(&repo, &["init", "-q"]);
     std::fs::write(repo.join("README.md"), "base readme\n").unwrap();

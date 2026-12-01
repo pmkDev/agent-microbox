@@ -5,7 +5,9 @@
 //! [`crate::run`] with a scripted fake implementation.
 
 use std::fmt;
+use std::io::Read;
 
+use crate::patch::UntrustedPatch;
 use crate::policy::EffectivePolicy;
 
 /// Everything the runtime needs to start one box.
@@ -80,8 +82,18 @@ pub trait SandboxRuntime {
     /// Boots a box for `spec`.
     fn start(&self, spec: &BoxSpec) -> Result<BoxId, RuntimeError>;
 
+    /// Copies the workspace into the box: unpacks the tar `archive` (regular files, directories,
+    /// symlinks) into the guest's workspace directory on the VM disk (ADR-0009, INV-30). This is
+    /// the only way host files reach a box; there is no host mount.
+    fn copy_in(&self, id: &BoxId, archive: &mut dyn Read) -> Result<(), RuntimeError>;
+
     /// Runs the agent command inside the box and waits for it to finish.
     fn exec(&self, id: &BoxId, command: &AgentCommand) -> Result<ExecResult, RuntimeError>;
+
+    /// Collects the patch: `git diff --binary` of the guest workspace against the base commit,
+    /// produced inside the box (INV-31). The bytes are untrusted. Implementations read at most
+    /// `limit_bytes + 1` bytes, so an oversize patch is detectable without unbounded memory.
+    fn collect_patch(&self, id: &BoxId, limit_bytes: u64) -> Result<UntrustedPatch, RuntimeError>;
 
     /// Destroys the box and its host-side state. Called on every exit path after a start.
     fn destroy(&self, id: &BoxId) -> Result<(), RuntimeError>;

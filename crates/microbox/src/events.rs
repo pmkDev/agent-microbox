@@ -11,6 +11,8 @@ use std::time::SystemTime;
 
 use serde::Serialize;
 
+use crate::patch::Violation;
+
 /// Version of the event schema. A breaking change to any event bumps it (INV-51).
 pub const EVENT_SCHEMA_VERSION: u32 = 1;
 
@@ -50,6 +52,8 @@ pub(crate) enum Event {
         cli_version: &'static str,
         pinned_runtime_version: &'static str,
     },
+    /// The patch from the box broke a patch rule; names every reason and path (INV-32).
+    PatchRejected { violations: Vec<Violation> },
     RunFinished {
         status: &'static str,
         exit_code: u8,

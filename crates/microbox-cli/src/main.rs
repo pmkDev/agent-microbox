@@ -6,7 +6,7 @@ mod runtime;
 
 use std::process::ExitCode as ProcessExitCode;
 
-use microbox::{ExitCode, KvmProbe, RunRequest, run};
+use microbox::{ExitCode, KvmProbe, RunRequest, WorkspaceRequest, run};
 
 use crate::args::{Command, RunArgs, USAGE};
 
@@ -32,6 +32,11 @@ fn run_command(args: RunArgs) -> ExitCode {
         events_dir: args.events_dir,
         // Always the real device: there is no way to run without KVM (INV-01).
         kvm: KvmProbe::default(),
+        workspace: WorkspaceRequest {
+            repo: args.repo,
+            base: args.base,
+            worktrees_dir: std::env::temp_dir().join("microbox-worktrees"),
+        },
     };
     let outcome = run(request, &runtime::HostRuntime);
     if args.json {
@@ -47,6 +52,9 @@ fn run_command(args: RunArgs) -> ExitCode {
         }
         if let Some(file) = &outcome.events_file {
             eprintln!("microbox: events in {}", file.display());
+        }
+        if let Some(file) = &outcome.patch_file {
+            eprintln!("microbox: patch in {}", file.display());
         }
     }
     outcome.exit_code()

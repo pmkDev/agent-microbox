@@ -7,10 +7,12 @@ use microbox::{AgentCommand, Profile};
 
 pub const USAGE: &str = "\
 Usage:
-  microbox run --task <command> [--profile offline] [--events-dir <dir>] [--json]
+  microbox run --task <command> [--profile offline] [--repo <dir>] [--base <rev>]
+               [--events-dir <dir>] [--json]
   microbox --help
 
-Runs a coding agent inside a box (microVM). Exit codes: docs/configuration.md.
+Runs a coding agent inside a box (microVM) on a clean copy of the base commit (default: HEAD
+of the repository in the current directory). Exit codes: docs/configuration.md.
 ";
 
 const DEFAULT_EVENTS_DIR: &str = ".microbox-runs";
@@ -26,6 +28,8 @@ pub struct RunArgs {
     pub task: AgentCommand,
     pub profile: Profile,
     pub events_dir: PathBuf,
+    pub repo: PathBuf,
+    pub base: String,
     pub json: bool,
 }
 
@@ -41,6 +45,8 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
     let mut task = None;
     let mut profile = Profile::default();
     let mut events_dir = PathBuf::from(DEFAULT_EVENTS_DIR);
+    let mut repo = PathBuf::from(".");
+    let mut base = "HEAD".to_owned();
     let mut json = false;
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or(format!("`{name}` needs a value"));
@@ -48,6 +54,8 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
             "--task" => task = Some(AgentCommand::new(value("--task")?)),
             "--profile" => profile = value("--profile")?.parse().map_err(|e| format!("{e}"))?,
             "--events-dir" => events_dir = PathBuf::from(value("--events-dir")?),
+            "--repo" => repo = PathBuf::from(value("--repo")?),
+            "--base" => base = value("--base")?,
             "--json" => json = true,
             other => return Err(format!("unknown option `{other}` for `run`")),
         }
@@ -57,6 +65,8 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
         task,
         profile,
         events_dir,
+        repo,
+        base,
         json,
     })
 }

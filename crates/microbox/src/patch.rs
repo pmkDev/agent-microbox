@@ -173,9 +173,8 @@ pub fn validate_patch(
     Ok(ValidatedPatch { bytes, files })
 }
 
-/// Checks one changed path, as a `git diff --raw` style (path, new mode) pair would describe it.
-/// Shared with the post-apply check in [`crate::workspace`].
-pub(crate) fn path_violations(path: &[u8]) -> Vec<RejectReason> {
+/// Checks one path the patch names (old or new name), as raw bytes.
+fn path_violations(path: &[u8]) -> Vec<RejectReason> {
     let mut found = Vec::new();
     let unsafe_path = path.is_empty()
         || path[0] == b'/'
@@ -214,7 +213,7 @@ fn is_git_dir_name(component: &[u8]) -> bool {
 }
 
 /// Checks a mode the patch gives to a file it creates or changes.
-pub(crate) fn mode_violation(mode: u32) -> Option<RejectReason> {
+fn mode_violation(mode: u32) -> Option<RejectReason> {
     match mode {
         0o100644 | 0o100755 => None,
         0o120000 => Some(RejectReason::Symlink),

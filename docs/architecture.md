@@ -55,7 +55,14 @@ Committing, pushing and opening a PR happen **outside** the box, on a trusted pa
 Walking skeleton (ticket 02):
 
 - `crates/microbox` (library): `run(RunRequest, &dyn SandboxRuntime) -> RunOutcome` drives steps 1 (KVM and runtime-version preflight, no cleanup yet), 7 (start), 8 (exec of the task), 11 (destroy, also after a failed exec) and 12 (events). Profile `offline` (no egress) is built in and the default.
-- `SandboxRuntime` (in `runtime.rs`): `version`, `start(&BoxSpec)`, `exec(&BoxId, &AgentCommand)`, `destroy(&BoxId)`. `BoxSpec` carries the effective policy and has no field for host mounts. Copy-in, event stream and patch collection are added with the tickets that need them.
+- `SandboxRuntime` (in `runtime.rs`): `version`, `start(&BoxSpec)`, `copy_in(&BoxId, &mut dyn Read)` (tar stream of the workspace), `exec(&BoxId, &AgentCommand)`, `collect_patch(&BoxId, limit_bytes) -> UntrustedPatch` (reads at most `limit_bytes + 1`), `destroy(&BoxId)`. `BoxSpec` carries the effective policy and has no field for host mounts. The event stream is added with the ticket that needs it.
+
+Workspace and patch (ticket #8):
+
+- `workspace.rs`: `Workspace::create` resolves the base revision to a commit id and adds a detached worktree at `<worktrees_dir>/<run_id>` (git CLI, hooks and fsmonitor disabled, `GIT_DIR`-style variables ignored). `archive()` streams it as a ustar/pax tar without `.git`, owner `0:0`, mtime 0. The worktree is removed after every run (also when the box fails to start; drop is the fallback). `apply_in_clean_checkout` is the trusted apply path (INV-33).
+- `patch.rs`: `validate_patch` is a strict parser for `git diff --binary` output; it rejects anything it does not fully account for, so `git apply` never sees an unchecked section.
+- `run()` order: preflight, workspace, start, copy-in, exec, collect patch (only after the agent exited 0), destroy, remove workspace, validate patch. A rejected patch yields a `patch_rejected` event and exit 6; a valid non-empty patch is written to `<events_dir>/<run_id>.patch`; an empty diff is a successful empty result.
+- The guest side (unpacking into `/work/repo`, recording a baseline commit, producing the diff) belongs to the microsandbox adapter (ticket 11).
 - Event file: created before preflight; a run that cannot record events starts no box.
 - `crates/microbox-cli` (binary `microbox`): argument parsing, `--json` summary, exit codes. It has no runtime adapter yet, so every run stops at preflight (exit 3) until the microsandbox adapter lands (ticket 11).
 
