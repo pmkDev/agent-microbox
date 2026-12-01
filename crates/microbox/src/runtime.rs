@@ -123,6 +123,12 @@ pub trait SandboxRuntime: Sync {
         activity: &Activity,
     ) -> Result<ExecResult, RuntimeError>;
 
+    /// The lines of the box's host-side runtime log so far, verbatim (ADR-0003). The run turns
+    /// the denials in it into events; the guest has no way to write to it. Called after the
+    /// agent ran, or when a limit was hit while `exec` still runs, and before the box is
+    /// destroyed.
+    fn runtime_log(&self, id: &BoxId) -> Result<Vec<String>, RuntimeError>;
+
     /// Destroys the box and its host-side state. Called on every exit path after a start, also
     /// while `exec` is still running (limit, `stop --all`) and for leftovers of earlier runs.
     /// Idempotent: destroying a box that no longer exists succeeds.

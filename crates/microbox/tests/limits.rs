@@ -128,6 +128,29 @@ fn hitting_a_limit_writes_limit_reached_before_run_finished() {
 }
 
 #[test]
+fn on_a_limit_the_runtime_log_is_read_before_the_box_is_destroyed() {
+    let dir = TempDir::new("limits-log");
+    let runtime = FakeRuntime::new(Script {
+        exec_mode: ExecMode::HangUntilDestroyed,
+        ..Script::default()
+    });
+    let mut req = request(&dir, kvm_present(&dir));
+    req.limits.wall_clock = Duration::from_millis(50);
+
+    let outcome = run(req, &runtime);
+
+    assert_eq!(outcome.exit_code(), ExitCode::LimitReached);
+    let calls = runtime.calls();
+    let log = calls.iter().position(|c| *c == Call::RuntimeLog).unwrap();
+    let destroy = calls
+        .iter()
+        .position(|c| matches!(c, Call::Destroy(_)))
+        .unwrap();
+    assert!(log < destroy, "{calls:?}");
+    assert_eq!(calls.iter().filter(|c| **c == Call::RuntimeLog).count(), 1);
+}
+
+#[test]
 fn a_limit_hit_whose_box_cannot_be_destroyed_is_an_internal_error() {
     let dir = TempDir::new("limits-nodestroy");
     let runtime = FakeRuntime::new(Script {

@@ -332,8 +332,14 @@ impl<'r> RunningBox<'r> {
     }
 
     /// Runs `task` in the box and watches it: hitting the wall-clock or idle limit tears the box
-    /// down at once (INV-40), and a `stop --all` ends the supervision.
-    pub(crate) fn supervise(&mut self, task: &AgentCommand, limits: &Limits) -> Ended {
+    /// down at once (INV-40), and a `stop --all` ends the supervision. `before_limit_teardown`
+    /// runs only when a limit was hit, while the box still exists.
+    pub(crate) fn supervise(
+        &mut self,
+        task: &AgentCommand,
+        limits: &Limits,
+        before_limit_teardown: impl FnOnce(),
+    ) -> Ended {
         let runtime = self.runtime;
         let id = self.id.clone();
         let activity = Activity::new();
@@ -372,6 +378,7 @@ impl<'r> RunningBox<'r> {
                 }
             };
             if matches!(ended, Ended::Limit(_)) {
+                before_limit_teardown();
                 // Destroying the box makes `exec` return; the thread is joined below.
                 self.tear_down();
             }
@@ -442,6 +449,9 @@ mod tests {
             _activity: &Activity,
         ) -> Result<ExecResult, RuntimeError> {
             Ok(ExecResult { exit_code: 0 })
+        }
+        fn runtime_log(&self, _id: &BoxId) -> Result<Vec<String>, RuntimeError> {
+            Ok(Vec::new())
         }
         fn destroy(&self, id: &BoxId) -> Result<(), RuntimeError> {
             self.0.lock().unwrap().push(id.clone());

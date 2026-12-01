@@ -14,7 +14,10 @@ mod run;
 mod runtime;
 mod time;
 
-pub use events::{EVENT_SCHEMA_VERSION, RunId};
+pub use events::{
+    Denial, DenialGroup, DenialKind, EVENT_SCHEMA_VERSION, EgressAllowed, EgressEvent,
+    EventsReport, EventsReportError, RunId, RuntimeLogParser,
+};
 pub use lifecycle::{LifecycleError, StopReport, cleanup_leftovers, running_boxes, stop_all};
 pub use limits::{LimitKind, Limits};
 pub use outcome::{ExitCode, RunOutcome, RunStatus};

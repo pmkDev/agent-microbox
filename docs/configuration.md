@@ -88,8 +88,18 @@ Implemented so far:
 | Type | Fields besides the envelope |
 |---|---|
 | `run_started` | `profile`, `egress_allow` (list of hostnames), `cli_version`, `pinned_runtime_version` |
-| `limit_reached` | `limit` (`wall_clock` or `idle`), `limit_ms` (the configured limit) |
+| `denial` | `kind` (`dns` or `tcp`), `destination` (hostname, or the IP when no name is known), `ip` and `port` (`tcp` only), `observed_at` (the runtime's own timestamp, RFC 3339 UTC with microseconds) |
+| `egress_allowed` | `destination` (the allowed hostname, from the SNI), `ip`, `port`, `observed_at`: a TLS connection the runtime allowed and intercepted (ADR-0010) |
+| `limit_reached` | `limit` (`wall_clock` or `idle`), `limit_ms` (the configured limit). Written after the egress events of the box, which are read before the box is destroyed |
 | `run_finished` | `status`, `exit_code`, `error` (only when not successful), `duration_ms` |
+
+`denial` and `egress_allowed` events are parsed on the host from the runtime's own log after the agent ran (ADR-0003, INV-50); nothing the guest writes becomes an event. Each denied DNS query yields one event although the runtime logs it twice. `kind` `tcp` covers raw TCP and TLS; a TCP denial whose log line has only an IP is named from known DNS answers where possible (gaps: [limits](limits.md)). Lines the parser does not recognise exactly produce no event. The envelope `ts` is when the host wrote the record. Adding these types did not change the schema version.
+
+```json
+{"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:01.002Z","type":"denial","kind":"dns","destination":"blocked.example.net","observed_at":"2026-12-01T21:55:44.317628Z"}
+{"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:01.002Z","type":"denial","kind":"tcp","destination":"169.254.169.254","ip":"169.254.169.254","port":80,"observed_at":"2026-12-01T21:56:41.590679Z"}
+{"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:01.003Z","type":"egress_allowed","destination":"example.org","ip":"104.20.26.136","port":443,"observed_at":"2026-12-01T22:06:13.121607Z"}
+```
 
 The event file is created before preflight; a run whose event file cannot be created or written starts no box and exits `internal_error`. Preflight failures are recorded too.
 
@@ -105,8 +115,8 @@ Part of the public interface: numbers never change, new codes are only added. `-
 | Code | Name | Meaning |
 |---|---|---|
 | 0 | `success` | The run finished and the agent exited 0. |
-| 1 | `internal_error` | Unexpected failure of the CLI or the runtime (box failed to start, exec failed, box could not be destroyed, event file not writable). Nothing about the result can be trusted. |
-| 2 | `usage` | The command line could not be parsed (unknown command or option, missing value, unknown profile). No run happened. |
+| 1 | `internal_error` | Unexpected failure of the CLI or the runtime (box failed to start, exec failed, runtime log not readable, box could not be destroyed, event file not writable or, for `events`, not readable). Nothing about the result can be trusted. |
+| 2 | `usage` | The command line could not be parsed (unknown command or option, missing value, unknown profile), or `events` names a run without an event file. No run happened. |
 | 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03). No box was started. |
 | 4 | `policy_rejected` | Reserved: the policy was rejected at load time (ticket 03). |
 | 5 | `limit_reached` | A wall-clock or idle limit was hit. The box was destroyed; there is no patch. |
@@ -138,3 +148,21 @@ microbox stop --all [--state-dir <dir>] [--json]
 Before a run starts its box it destroys leftovers of earlier runs: boxes whose run ended without destroying them (crash, kill, failed destroy) (INV-42). A leftover that cannot be destroyed fails the run with `internal_error` before any box starts.
 
 There is no option to skip preflight or to run without KVM (INV-01).
+
+### `microbox events`
+
+```
+microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
+```
+
+Reads a run's event file back: `<events-dir>/<run-id>.jsonl`, or the given path if it is a file.
+
+- `--type`: keep only events of this type; repeatable. Without it, all events are kept.
+- `--events-dir`: where to look for the run. Default `.microbox-runs/`.
+- `--json`: one line of JSON on stdout: the kept events and the denials among them grouped by destination, most frequent first:
+
+```json
+{"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","events":[...],"denials_by_destination":[{"destination":"example.com","kinds":["dns"],"count":3},{"destination":"example.org","kinds":["dns","tcp"],"count":2}]}
+```
+
+Without `--json`, the events and the grouped denials are printed as text for humans. A record of another schema version or a line that is not an event record makes the command exit `internal_error`; a run without an event file exits `usage`.

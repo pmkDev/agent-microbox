@@ -11,6 +11,12 @@ use std::time::SystemTime;
 
 use serde::Serialize;
 
+mod report;
+mod runtime_log;
+
+pub use report::{DenialGroup, EventsReport, EventsReportError};
+pub use runtime_log::{Denial, DenialKind, EgressAllowed, EgressEvent, RuntimeLogParser};
+
 /// Version of the event schema. A breaking change to any event bumps it (INV-51).
 pub const EVENT_SCHEMA_VERSION: u32 = 1;
 
@@ -50,6 +56,10 @@ pub(crate) enum Event {
         cli_version: &'static str,
         pinned_runtime_version: &'static str,
     },
+    /// A request the runtime refused, parsed from its log (INV-50).
+    Denial(Denial),
+    /// A TLS connection the runtime allowed and intercepted (ADR-0010).
+    EgressAllowed(EgressAllowed),
     /// A host-enforced limit ended the run (INV-40).
     LimitReached { limit: &'static str, limit_ms: u64 },
     RunFinished {
@@ -59,6 +69,15 @@ pub(crate) enum Event {
         error: Option<String>,
         duration_ms: u64,
     },
+}
+
+impl From<EgressEvent> for Event {
+    fn from(event: EgressEvent) -> Self {
+        match event {
+            EgressEvent::Denial(d) => Event::Denial(d),
+            EgressEvent::Allowed(a) => Event::EgressAllowed(a),
+        }
+    }
 }
 
 #[derive(Serialize)]
