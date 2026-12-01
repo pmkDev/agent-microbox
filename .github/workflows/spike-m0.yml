@@ -1,0 +1,144 @@
+# M0 KVM spike (ticket #4). Exploratory: every probe records its result instead of
+# failing the job, and the report is posted as a comment on issue #4.
+# To be removed or replaced by the real L2 workflow (ticket #14).
+name: spike-m0
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/spike-m0.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: spike-m0
+  cancel-in-progress: true
+
+jobs:
+  spike:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: write
+    defaults:
+      run:
+        # Exploratory: probes are expected to fail and must be recorded, not abort the step.
+        # The GitHub default (bash -e) stopped the first run at the first denied probe.
+        shell: bash --noprofile --norc {0}
+    env:
+      MSB_VERSION: "0.8.4"
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Enable KVM for the runner user
+        run: |
+          set -u
+          # The runner context is not available in job-level env, so the report path is set here.
+          REPORT="$RUNNER_TEMP/report.md"
+          echo "REPORT=$REPORT" >> "$GITHUB_ENV"
+          {
+            echo "## M0 KVM spike report"
+            echo
+            echo "- Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo "- Commit: \`${{ github.sha }}\`"
+            echo "- Runner: \`$(uname -srm)\`, \`$(. /etc/os-release && echo "$PRETTY_NAME")\`, $(nproc) vCPU, $(free -g | awk '/Mem:/{print $2}') GiB RAM"
+            echo
+            echo "### 1. KVM"
+          } >> "$REPORT"
+          ls -l /dev/kvm >> "$REPORT" 2>&1 || echo "**/dev/kvm missing**" >> "$REPORT"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sleep 1
+          { echo '```'; ls -l /dev/kvm 2>&1; test -r /dev/kvm -a -w /dev/kvm && echo "kvm: read/write OK for $(id -un)" || echo "kvm: NOT accessible"; echo '```'; } >> "$REPORT"
+
+      - name: Install microsandbox
+        run: |
+          set -u
+          echo "### 2. Install microsandbox ${MSB_VERSION}" >> "$REPORT"
+          curl -fsSL https://install.microsandbox.dev -o install.sh
+          echo "- installer sha256: \`$(sha256sum install.sh | cut -d' ' -f1)\`" >> "$REPORT"
+          sh install.sh --version "${MSB_VERSION}" > install.log 2>&1; rc=$?
+          for d in "$HOME/.local/bin" "$HOME/.microsandbox/bin" /usr/local/bin; do [ -d "$d" ] && echo "$d" >> "$GITHUB_PATH"; done
+          export PATH="$HOME/.local/bin:$HOME/.microsandbox/bin:$PATH"
+          { echo "- installer exit code: $rc"; echo "- msb: \`$(command -v msb || echo missing)\` \`$(msb --version 2>&1 | head -1)\`"; echo; echo '<details><summary>install log</summary>'; echo; echo '```'; tail -n 40 install.log; echo '```'; echo '</details>'; echo; } >> "$REPORT"
+          mkdir -p "$HOME/.microsandbox"
+          echo '{ "log_level": "debug" }' > "$HOME/.microsandbox/config.json"
+
+      # Run 2 (see #4): run 1 covered KVM, boot, basic denials, read-only mount and
+      # copy-in timings. This run checks the open points from the run-1 evaluation.
+      - name: "A: DNS without allow@dns, TLS interception, UDP and ICMP"
+        run: |
+          set -u
+          echo "### 3. Policy without \`allow@dns\`, with \`--tls-intercept\`" >> "$REPORT"
+          msb create alpine --name spike \
+            --net-default deny \
+            --net-rule "allow@example.org" \
+            --tls-intercept > create.log 2>&1; rc=$?
+          { echo "- \`msb create --net-default deny --net-rule allow@example.org --tls-intercept\` exit code: $rc"; echo '```'; tail -n 10 create.log; echo '```'; } >> "$REPORT"
+          probe() {
+            local label="$1"; shift
+            local out; out=$(timeout 40 msb exec spike -- sh -c "$*" 2>&1); local prc=$?
+            { echo "**$label** (exit $prc): \`$*\`"; echo '```'; echo "$out" | tail -n 10; echo '```'; } >> "$REPORT"
+          }
+          probe "CA material in the guest" "ls -la /.msb/tls/ 2>&1; ls /etc/ssl/certs | head -5"
+          probe "DNS, allowed domain" "nslookup example.org"
+          probe "DNS, not allowed domain" "nslookup example.com"
+          probe "DNS, exfiltration-style name" "nslookup secretdata-4f2a.exfil.example.net"
+          probe "HTTPS, allowed hostname (positive control, interception on)" "wget -q -T 15 -O- https://example.org | head -c 120"
+          probe "HTTPS, not allowed hostname" "wget -q -T 15 -O- https://example.com | head -c 120"
+          probe "UDP: DNS query straight to 1.1.1.1:53" "nslookup example.com 1.1.1.1"
+          probe "ICMP to 1.1.1.1" "ping -c 2 -W 3 1.1.1.1"
+
+      - name: "B: overlayfs with upper on tmpfs, owned directory, owned disk"
+        run: |
+          set -u
+          echo "### 4. Overlay variants" >> "$REPORT"
+          mkdir -p "$RUNNER_TEMP/ws" && echo "hello from host" > "$RUNNER_TEMP/ws/README.txt"
+          msb create alpine --name ovl \
+            --net-default deny \
+            --mount-dir "$RUNNER_TEMP/ws:/work/lower:ro,noexec" \
+            --mount-owned /work/updir \
+            --mount-owned "/work/updisk:kind=disk,size=1G" > create-ovl.log 2>&1; rc=$?
+          { echo "- \`msb create\` with owned dir and owned disk, exit code: $rc"; echo '```'; tail -n 10 create-ovl.log; echo '```'; } >> "$REPORT"
+          probe() {
+            local label="$1"; shift
+            local out; out=$(timeout 60 msb exec ovl -- sh -c "$*" 2>&1); local prc=$?
+            { echo "**$label** (exit $prc)"; echo '```'; echo "$out" | tail -n 14; echo '```'; } >> "$REPORT"
+          }
+          probe "mounts" "mount | grep -E '/work|tmpfs' "
+          for v in tmpfs updir updisk; do
+            case $v in
+              tmpfs) base=/mnt/t; prep="mkdir -p $base && mount -t tmpfs tmpfs $base";;
+              *) base=/work/$v; prep="true";;
+            esac
+            probe "overlay, upper on $v" "$prep && mkdir -p $base/up $base/wk /work/repo-$v && mount -t overlay overlay -o lowerdir=/work/lower,upperdir=$base/up,workdir=$base/wk /work/repo-$v; echo mount-rc=\$?; echo changed > /work/repo-$v/README.txt && echo new > /work/repo-$v/new.txt; echo write-rc=\$?; cat /work/repo-$v/README.txt; echo 'upper:'; ls -la $base/up; echo 'lower:'; cat /work/lower/README.txt"
+          done
+          { echo "**host view of lower dir (must be unchanged)**"; echo '```'; ls -la "$RUNNER_TEMP/ws"; cat "$RUNNER_TEMP/ws/README.txt"; echo '```'; } >> "$REPORT"
+
+      - name: Collect runtime logs (fixtures)
+        if: always()
+        run: |
+          set -u
+          echo "### 5. Host-side runtime logs" >> "$REPORT"
+          msb stop spike > /dev/null 2>&1 || true
+          msb stop ovl > /dev/null 2>&1 || true
+          for box in spike ovl; do
+            rt="$HOME/.microsandbox/sandboxes/$box/logs/runtime.log"
+            { echo "**Policy-related lines** from \`$box\` runtime.log ($( [ -f "$rt" ] && wc -c < "$rt" || echo missing) bytes):"; echo '```'
+              [ -f "$rt" ] && grep -i -E 'denied|refused|deny|policy|violation|icmp|udp|intercept' "$rt" | grep -v -i 'sqlx' | head -n 60
+              echo '```'; } >> "$REPORT"
+          done
+          msb rm spike > /dev/null 2>&1 || true
+          msb rm ovl > /dev/null 2>&1 || true
+
+      - name: Post report to issue 4
+        if: always()
+        run: |
+          set -u
+          sed -i 's/^## M0 KVM spike report$/## M0 KVM spike report, run 2/' "$REPORT"
+          head -c 60000 "$REPORT" > report-trimmed.md
+          cat report-trimmed.md >> "$GITHUB_STEP_SUMMARY"
+          gh issue comment 4 --body-file report-trimmed.md
