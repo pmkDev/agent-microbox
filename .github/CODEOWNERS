@@ -1,0 +1,6 @@
+# Code owners: changes to policy, profiles, security docs and workflows need review by the owner.
+*                        @pmkDev
+/profiles/               @pmkDev
+/SECURITY_INVARIANTS.md  @pmkDev
+/docs/adr/               @pmkDev
+/.github/                @pmkDev

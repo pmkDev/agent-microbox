@@ -1,0 +1,62 @@
+# Security invariants
+
+These rules are **hard standards**. `/code-review` treats a breach as a violation, not a judgement call. Each rule names the test that proves it; a rule without a passing test is not yet delivered.
+
+The trust model behind them: [docs/adr/0001-the-box-is-the-boundary.md](docs/adr/0001-the-box-is-the-boundary.md).
+
+Test layers: **L1** unit (no KVM), **L2** integration (real VM, KVM required), **L3** end-to-end (real agent).
+
+## Boot and runtime
+
+| ID | Invariant | Proven by |
+|---|---|---|
+| INV-01 | Without `/dev/kvm` the CLI aborts with a clear error. There is no flag, environment variable or config option that starts a box without hardware virtualization. | L1: startup check; L2 job fails (never skips) when KVM is missing |
+| INV-02 | The CLI only boots images whose digest is pinned and whose cosign signature identity is this repository's release workflow on `main`. `--dev-image` is the only exception, prints a warning, is tagged in every event, and is refused when `CI` is set. | L1: verification logic; L2: unsigned and wrongly signed images are refused |
+| INV-03 | The runtime version on the host must equal the pinned microsandbox version; otherwise the CLI aborts. | L1 |
+
+## Policy
+
+| ID | Invariant | Proven by |
+|---|---|---|
+| INV-10 | Egress is default-deny. Only hostname rules are allowed; wildcards, IP and CIDR rules and `all` are rejected at load time. | L1: policy loader; L2: blocked HTTPS, DNS, UDP probes |
+| INV-11 | The project policy is read from the reviewed base commit (`origin/main` or the run's base commit), **never** from the working tree the agent can see. | L1: loader ignores working-tree changes; L2: agent edits `.microbox.toml`, next run unaffected |
+| INV-12 | A project policy can only select profiles, narrow them, or add entries that carry a non-empty `reason`. | L1 |
+| INV-13 | Hooks are loaded only from profiles or the base-commit project policy. A hook failure or timeout blocks the start (fail closed). | L1 |
+
+## Secrets
+
+| ID | Invariant | Proven by |
+|---|---|---|
+| INV-20 | The guest only ever sees placeholders. Real values are substituted on the host, only in the configured header(s), only for the bound host(s). | L2: guest reads its environment and `/proc/1/environ`, finds placeholders only |
+| INV-21 | Config files hold secret references, never values. Token-shaped strings in config are rejected at load time. | L1 |
+| INV-22 | No secret value appears in any log, event, error message or metric. Every event passes the redactor. | L1: redactor; L2: run with a known dummy secret, grep all outputs |
+| INV-23 | No secret value survives a run on disk. Every sandbox is destroyed after the run, including after timeout, OOM or a CLI crash. | L2: grep the microsandbox data directory after each exit path |
+| INV-24 | No interactive login state (e.g. agent OAuth credential files) enters an image or a mount. | L2: image and mount scan |
+
+## Workspace and output
+
+| ID | Invariant | Proven by |
+|---|---|---|
+| INV-30 | The workspace is a clean worktree of the base commit, mounted read-only and `noexec`. The guest writes only to its overlay. | L2: guest write to the lower dir fails |
+| INV-31 | The only artefact leaving the box is a patch against the base commit. | L2 |
+| INV-32 | Patches touching `.git/` or `.github/workflows/`, creating symlinks, or exceeding the size limit are rejected. | L1: patch validator; L2: agent plants a git hook, edits `.git/config`, creates a symlink to `/etc`; none reaches the host |
+| INV-33 | A patch is applied only in a separate clean checkout with hooks disabled, never in the directory the box saw. | L1 |
+
+## Limits and lifecycle
+
+| ID | Invariant | Proven by |
+|---|---|---|
+| INV-40 | Every run has a wall-clock and an idle limit. Hitting either destroys the box and yields no patch. | L2 |
+| INV-41 | `microbox stop --all` destroys every running box immediately. | L2 |
+| INV-42 | On start, the CLI cleans up leftovers of earlier runs (VMs, worktrees, secret residue). | L2 |
+
+## Events
+
+| ID | Invariant | Proven by |
+|---|---|---|
+| INV-50 | Every denial the runtime reports (DNS, TLS, UDP, ICMP, secret violation) becomes a structured event on the host. Events are produced on the host only; nothing the guest writes is trusted as an event. | L2: contract test provokes each denial type |
+| INV-51 | The event schema carries a version field. A breaking change bumps the version. | L1 |
+
+## Not covered (documented limits)
+
+See [docs/limits.md](docs/limits.md): malicious but valid patches (caught only by human PR review), raw TCP denials without TLS/SNI (not logged by the runtime), and anything an allowed destination does with the requests it legitimately receives.
