@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+pub(super) use super::limits::RawLimits;
 use super::secret::{SecretEntry, SecretSource, is_env_name, is_header_name};
 use super::token_shape::find_token;
 use super::{AllowEntry, Hostname, PolicyError, invalid};
@@ -19,6 +20,8 @@ pub(super) struct ProfileFile {
     pub(super) egress: ProfileEgress,
     #[serde(default)]
     pub(super) secrets: BTreeMap<String, RawSecretEntry>,
+    #[serde(default)]
+    pub(super) limits: RawLimits,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -37,6 +40,8 @@ pub(super) struct ProjectFile {
     pub(super) egress: ProjectEgress,
     #[serde(default)]
     pub(super) secrets: BTreeMap<String, RawSecretEntry>,
+    #[serde(default)]
+    pub(super) limits: RawLimits,
 }
 
 #[derive(Debug, Default, Deserialize)]

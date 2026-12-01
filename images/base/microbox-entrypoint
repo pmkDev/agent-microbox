@@ -1,0 +1,27 @@
+#!/bin/sh
+# Entrypoint of every microbox image.
+#
+# 1. As root: trust the runtime CA (microbox-trust-ca). A failure aborts the
+#    start, so an allowed hostname never runs without working TLS trust.
+# 2. Drop to the unprivileged user `agent` (no capabilities) and exec the command.
+#
+# The CLI runs every command in the box through this script, also for
+# exec-style calls that bypass the image ENTRYPOINT.
+set -eu
+
+if [ "$#" -eq 0 ]; then
+    set -- /bin/bash
+fi
+
+if [ "$(id -u)" -eq 0 ]; then
+    /usr/local/bin/microbox-trust-ca
+    export HOME=/home/agent USER=agent LOGNAME=agent
+    exec setpriv --reuid=agent --regid=agent --init-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- "$@"
+fi
+
+# Already unprivileged: the CA is trusted only if a root start installed it before.
+if [ -e /.msb/tls/ca.pem ] && ! cmp -s /.msb/tls/ca.pem /usr/local/share/ca-certificates/microbox-runtime-ca.crt; then
+    echo "microbox-entrypoint: runtime CA present but not trusted; start the box as root" >&2
+    exit 1
+fi
+exec "$@"
