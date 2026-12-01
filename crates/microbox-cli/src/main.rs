@@ -6,7 +6,10 @@ mod runtime;
 
 use std::process::ExitCode as ProcessExitCode;
 
-use microbox::{DEFAULT_HOOK_TIMEOUT, EventsReport, ExitCode, KvmProbe, RunRequest, run};
+use microbox::{
+    BaseCommit, DEFAULT_HOOK_TIMEOUT, EventsReport, ExitCode, KvmProbe, RunRequest,
+    WorkspaceRequest, run,
+};
 
 use crate::args::{Command, EventsArgs, RunArgs, USAGE};
 
@@ -27,6 +30,12 @@ fn main() -> ProcessExitCode {
 }
 
 fn run_command(args: RunArgs) -> ExitCode {
+    // The workspace comes from the same base commit as the project policy; without `--base`,
+    // from HEAD of the repository in the current directory.
+    let base = args.policy.base.clone().unwrap_or_else(|| BaseCommit {
+        repo: ".".into(),
+        rev: "HEAD".to_owned(),
+    });
     let request = RunRequest {
         task: args.task,
         policy: args.policy,
@@ -34,6 +43,10 @@ fn run_command(args: RunArgs) -> ExitCode {
         // Always the real device: there is no way to run without KVM (INV-01).
         kvm: KvmProbe::default(),
         hook_timeout: DEFAULT_HOOK_TIMEOUT,
+        workspace: WorkspaceRequest {
+            base,
+            worktrees_dir: std::env::temp_dir().join("microbox-worktrees"),
+        },
     };
     let outcome = run(request, &runtime::HostRuntime);
     if args.json {
@@ -49,6 +62,9 @@ fn run_command(args: RunArgs) -> ExitCode {
         }
         if let Some(file) = &outcome.events_file {
             eprintln!("microbox: events in {}", file.display());
+        }
+        if let Some(file) = &outcome.patch_file {
+            eprintln!("microbox: patch in {}", file.display());
         }
     }
     outcome.exit_code()
