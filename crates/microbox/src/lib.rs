@@ -5,6 +5,7 @@
 //! shell over it.
 
 mod events;
+mod hooks;
 mod lifecycle;
 mod limits;
 mod outcome;
@@ -21,6 +22,7 @@ pub use events::{
     Denial, DenialGroup, DenialKind, EVENT_SCHEMA_VERSION, EgressAllowed, EgressEvent,
     EventsReport, EventsReportError, RunId, RuntimeLogParser,
 };
+pub use hooks::{DEFAULT_HOOK_TIMEOUT, HookCommand, HookKind};
 pub use lifecycle::{LifecycleError, StopReport, cleanup_leftovers, running_boxes, stop_all};
 pub use limits::{LimitKind, Limits};
 pub use outcome::{ExitCode, RunOutcome, RunStatus};

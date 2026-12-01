@@ -9,6 +9,7 @@ pub(super) use super::limits::RawLimits;
 use super::secret::{SecretEntry, SecretSource, is_env_name, is_header_name};
 use super::token_shape::find_token;
 use super::{AllowEntry, Hostname, PolicyError, invalid};
+use crate::hooks::{HookCommand, Hooks};
 
 /// The keys a `[secrets.<NAME>]` entry may have.
 const SECRET_KEYS: [&str; 4] = ["source", "hosts", "headers", "reason"];
@@ -20,6 +21,8 @@ pub(super) struct ProfileFile {
     pub(super) egress: ProfileEgress,
     #[serde(default)]
     pub(super) secrets: BTreeMap<String, RawSecretEntry>,
+    #[serde(default)]
+    pub(super) hooks: RawHooks,
     #[serde(default)]
     pub(super) limits: RawLimits,
 }
@@ -40,6 +43,8 @@ pub(super) struct ProjectFile {
     pub(super) egress: ProjectEgress,
     #[serde(default)]
     pub(super) secrets: BTreeMap<String, RawSecretEntry>,
+    #[serde(default)]
+    pub(super) hooks: RawHooks,
     #[serde(default)]
     pub(super) limits: RawLimits,
 }
@@ -71,6 +76,23 @@ pub(super) struct RawSecretEntry {
 
 /// Parses a policy file. Token-shaped strings and secret values are rejected before the typed
 /// schema runs, so no parser error can quote them (INV-21).
+/// `[hooks]`: one list of hooks per lifecycle event (INV-13).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawHooks {
+    #[serde(default)]
+    pre_start: Vec<RawHook>,
+    #[serde(default)]
+    on_violation: Vec<RawHook>,
+}
+
+/// One hook: an argv list, never a shell string.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHook {
+    command: Vec<String>,
+}
+
 pub(super) fn parse<T: DeserializeOwned>(origin: &str, text: &str) -> Result<T, PolicyError> {
     let table: toml::Table =
         toml::from_str(text).map_err(|e| invalid(origin, e.to_string().trim_end().to_owned()))?;
@@ -180,4 +202,17 @@ pub(super) fn allow_entries(
             })
         })
         .collect()
+}
+
+/// Validates the configured hooks; `entry_origin` is recorded with each of them.
+pub(super) fn hooks(origin: &str, entry_origin: &str, raw: RawHooks) -> Result<Hooks, PolicyError> {
+    let validate = |list: Vec<RawHook>| {
+        list.into_iter()
+            .map(|h| HookCommand::new(h.command, entry_origin).map_err(|m| invalid(origin, m)))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    Ok(Hooks::new(
+        validate(raw.pre_start)?,
+        validate(raw.on_violation)?,
+    ))
 }

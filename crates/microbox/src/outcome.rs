@@ -31,11 +31,13 @@ pub enum ExitCode {
     PatchRejected,
     /// The agent inside the box exited non-zero.
     AgentFailed,
+    /// A `pre-start` hook blocked the start, failed or timed out. No box was started.
+    HookBlocked,
 }
 
 impl ExitCode {
     /// Every exit code, in numeric order.
-    pub const ALL: [ExitCode; 8] = [
+    pub const ALL: [ExitCode; 9] = [
         ExitCode::Success,
         ExitCode::InternalError,
         ExitCode::Usage,
@@ -44,6 +46,7 @@ impl ExitCode {
         ExitCode::LimitReached,
         ExitCode::PatchRejected,
         ExitCode::AgentFailed,
+        ExitCode::HookBlocked,
     ];
 
     /// Stable machine-readable name, as documented.
@@ -57,6 +60,7 @@ impl ExitCode {
             ExitCode::LimitReached => "limit_reached",
             ExitCode::PatchRejected => "patch_rejected",
             ExitCode::AgentFailed => "agent_failed",
+            ExitCode::HookBlocked => "hook_blocked",
         }
     }
 
@@ -71,6 +75,7 @@ impl ExitCode {
             ExitCode::LimitReached => 5,
             ExitCode::PatchRejected => 6,
             ExitCode::AgentFailed => 7,
+            ExitCode::HookBlocked => 8,
         }
     }
 }
@@ -86,6 +91,14 @@ pub enum RunStatus {
     PreflightFailed(PreflightError),
     /// The agent exited with a non-zero code.
     AgentFailed { exit_code: i32 },
+    /// A `pre-start` hook blocked the start, or failed or timed out (fail closed, INV-13). No box
+    /// was started.
+    HookBlocked {
+        /// The hook's argv list.
+        command: Vec<String>,
+        /// The hook's reason (its stderr) or why it failed.
+        reason: String,
+    },
     /// A wall-clock or idle limit was hit. The box was destroyed; the run yields no patch.
     LimitReached(LimitKind),
     /// The patch from the box was rejected by validation.
@@ -102,6 +115,7 @@ impl RunStatus {
             RunStatus::PolicyRejected(_) => "policy_rejected",
             RunStatus::PreflightFailed(_) => "preflight_failed",
             RunStatus::AgentFailed { .. } => "agent_failed",
+            RunStatus::HookBlocked { .. } => "hook_blocked",
             RunStatus::LimitReached(_) => "limit_reached",
             RunStatus::PatchRejected(_) => "patch_rejected",
             RunStatus::InternalError(_) => "internal_error",
@@ -115,6 +129,7 @@ impl RunStatus {
             RunStatus::PolicyRejected(_) => ExitCode::PolicyRejected,
             RunStatus::PreflightFailed(_) => ExitCode::PreflightFailed,
             RunStatus::AgentFailed { .. } => ExitCode::AgentFailed,
+            RunStatus::HookBlocked { .. } => ExitCode::HookBlocked,
             RunStatus::LimitReached(_) => ExitCode::LimitReached,
             RunStatus::PatchRejected(_) => ExitCode::PatchRejected,
             RunStatus::InternalError(_) => ExitCode::InternalError,
@@ -122,11 +137,16 @@ impl RunStatus {
     }
 
     /// The status with every known secret value removed from its message (INV-22). Only
-    /// internal errors can carry one: policy and preflight failures happen before any value is
-    /// loaded, and secret load errors never include a value.
+    /// internal errors and hook results can carry one: policy and preflight failures happen
+    /// before any value is loaded, secret load errors never include a value, and the guest never
+    /// sees a value it could put into a patch path.
     pub(crate) fn redacted(self, redactor: &Redactor) -> Self {
         match self {
             RunStatus::InternalError(e) => RunStatus::InternalError(redactor.redact(&e)),
+            RunStatus::HookBlocked { command, reason } => RunStatus::HookBlocked {
+                command: command.iter().map(|c| redactor.redact(c)).collect(),
+                reason: redactor.redact(&reason),
+            },
             other => other,
         }
     }
@@ -140,6 +160,10 @@ impl RunStatus {
             RunStatus::AgentFailed { exit_code } => {
                 Some(format!("agent exited with code {exit_code}"))
             }
+            RunStatus::HookBlocked { command, reason } => Some(format!(
+                "pre-start hook `{}` blocked the start: {reason}",
+                command.join(" ")
+            )),
             RunStatus::LimitReached(kind) => {
                 Some(format!("{kind} limit reached; the box was destroyed"))
             }

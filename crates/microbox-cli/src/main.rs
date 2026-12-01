@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::process::ExitCode as ProcessExitCode;
 
 use microbox::{
-    BaseCommit, EventsReport, ExitCode, HostEnv, Keepassxc, KvmProbe, Limits, RunRequest,
-    SecretProviders, WorkspaceRequest, run, stop_all,
+    BaseCommit, DEFAULT_HOOK_TIMEOUT, EventsReport, ExitCode, HostEnv, Keepassxc, KvmProbe, Limits,
+    RunRequest, SecretProviders, WorkspaceRequest, run, stop_all,
 };
 
 use crate::args::{Command, EventsArgs, RunArgs, StopArgs, USAGE};
@@ -74,6 +74,7 @@ fn run_command(args: RunArgs) -> ExitCode {
             keepassxc: args.keepassxc_db.map(Keepassxc::new),
             source_overrides: args.secret_sources,
         },
+        hook_timeout: DEFAULT_HOOK_TIMEOUT,
         state_dir,
         limits: Limits::default(),
         workspace: WorkspaceRequest {
