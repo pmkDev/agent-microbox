@@ -76,7 +76,7 @@ fn the_workspace_is_copied_in_after_start_and_the_patch_collected_before_destroy
                 Call::Exec(_) => "exec",
                 Call::CollectPatch { .. } => "collect_patch",
                 Call::RuntimeLog => "runtime_log",
-                Call::Destroy => "destroy",
+                Call::Destroy(_) => "destroy",
             })
             .collect::<Vec<_>>(),
         [

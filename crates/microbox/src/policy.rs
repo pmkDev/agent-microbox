@@ -9,6 +9,7 @@
 
 mod base_commit;
 mod host;
+mod limits;
 mod schema;
 
 use std::path::PathBuf;
@@ -18,6 +19,8 @@ use serde::Serialize;
 pub use host::Hostname;
 
 use crate::hooks::{HookCommand, HookKind, Hooks};
+use crate::limits::Limits;
+use limits::LimitSetting;
 
 /// File name of the project policy in a consuming repository.
 pub const PROJECT_POLICY_FILE: &str = ".microbox.toml";
@@ -77,20 +80,25 @@ pub struct Profile {
     name: String,
     egress_allow: Vec<AllowEntry>,
     hooks: Hooks,
+    limits: Vec<LimitSetting>,
 }
 
 impl Profile {
-    /// Parses and validates a profile.
+    /// Parses and validates a profile. A limit it raises above the spec default needs a
+    /// `reason`.
     pub fn from_toml(name: &str, text: &str) -> Result<Self, PolicyError> {
         let origin = format!("profile `{name}`");
         let file: schema::ProfileFile = schema::parse(&origin, text)?;
         let entry_origin = format!("profile:{name}");
         let egress_allow = schema::allow_entries(&origin, &entry_origin, file.egress.allow)?;
         let hooks = schema::hooks(&origin, &entry_origin, file.hooks)?;
+        let limits = limits::settings(&origin, &entry_origin, file.limits)?;
+        limits::merge_layer(&origin, &mut Limits::default(), &mut Vec::new(), &limits)?;
         Ok(Self {
             name: name.to_owned(),
             egress_allow,
             hooks,
+            limits,
         })
     }
 
@@ -123,6 +131,7 @@ pub struct ProjectPolicy {
     egress_allow: Vec<AllowEntry>,
     egress_exclude: Vec<Hostname>,
     hooks: Hooks,
+    limits: Vec<LimitSetting>,
     commit: Option<String>,
     /// Where the policy was read from, for error messages.
     origin: String,
@@ -165,11 +174,13 @@ impl ProjectPolicy {
                 format!("`{host}` is both allowed and excluded"),
             ));
         }
+        let limits = limits::settings(origin, "project", file.limits)?;
         Ok(Self {
             profiles: file.profiles,
             egress_allow,
             egress_exclude,
             hooks,
+            limits,
             commit,
             origin: origin.to_owned(),
         })
@@ -208,6 +219,8 @@ pub struct EffectivePolicy {
     profiles: Vec<String>,
     egress_allow: Vec<AllowEntry>,
     hooks: Hooks,
+    /// Limits set by the profiles and the project policy, the last setting of each limit.
+    limits: Vec<LimitSetting>,
     project_policy: Option<ProjectPolicyRef>,
 }
 
@@ -247,9 +260,17 @@ impl EffectivePolicy {
 
         let mut egress_allow: Vec<AllowEntry> = Vec::new();
         let mut hooks = Hooks::default();
+        let mut current_limits = Limits::default();
+        let mut limit_settings = Vec::new();
         for name in &names {
             let profile = Profile::builtin(name)?;
             hooks.merge(&profile.hooks);
+            limits::merge_layer(
+                &format!("profile `{name}`"),
+                &mut current_limits,
+                &mut limit_settings,
+                &profile.limits,
+            )?;
             for entry in profile.egress_allow {
                 if !egress_allow.iter().any(|e| e.host == entry.host) {
                     egress_allow.push(entry);
@@ -258,6 +279,12 @@ impl EffectivePolicy {
         }
 
         if let Some(project) = project {
+            limits::merge_layer(
+                &project.origin,
+                &mut current_limits,
+                &mut limit_settings,
+                &project.limits,
+            )?;
             for host in &project.egress_exclude {
                 let before = egress_allow.len();
                 egress_allow.retain(|e| &e.host != host);
@@ -282,6 +309,7 @@ impl EffectivePolicy {
             profiles: names,
             egress_allow,
             hooks,
+            limits: limit_settings,
             project_policy: project.map(|p| ProjectPolicyRef {
                 commit: p.commit.clone(),
             }),
@@ -309,6 +337,12 @@ impl EffectivePolicy {
         self.hooks.get(kind)
     }
 
+    /// The limits of a run: `base` (the spec defaults in the CLI) with every limit the profiles
+    /// and the project policy set. Raises were checked against the spec defaults at load time.
+    pub fn limits_over(&self, base: Limits) -> Limits {
+        limits::apply(&self.limits, base)
+    }
+
     /// The commit the project policy was read from, if a project policy applies.
     pub fn project_policy_commit(&self) -> Option<&str> {
         self.project_policy.as_ref()?.commit.as_deref()
@@ -325,6 +359,8 @@ impl Serialize for EffectivePolicy {
             tls_interception: bool,
             #[serde(skip_serializing_if = "Hooks::is_empty")]
             hooks: &'a Hooks,
+            #[serde(skip_serializing_if = "<[LimitSetting]>::is_empty")]
+            limits: &'a [LimitSetting],
         }
         View {
             profiles: &self.profiles,
@@ -332,6 +368,7 @@ impl Serialize for EffectivePolicy {
             egress_allow: &self.egress_allow,
             tls_interception: self.tls_interception(),
             hooks: &self.hooks,
+            limits: &self.limits,
         }
         .serialize(serializer)
     }

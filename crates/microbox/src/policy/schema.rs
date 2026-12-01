@@ -3,6 +3,7 @@
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+pub(super) use super::limits::RawLimits;
 use super::{AllowEntry, Hostname, PolicyError, invalid};
 use crate::hooks::{HookCommand, Hooks};
 
@@ -13,6 +14,8 @@ pub(super) struct ProfileFile {
     pub(super) egress: ProfileEgress,
     #[serde(default)]
     pub(super) hooks: RawHooks,
+    #[serde(default)]
+    pub(super) limits: RawLimits,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -31,6 +34,8 @@ pub(super) struct ProjectFile {
     pub(super) egress: ProjectEgress,
     #[serde(default)]
     pub(super) hooks: RawHooks,
+    #[serde(default)]
+    pub(super) limits: RawLimits,
 }
 
 #[derive(Debug, Default, Deserialize)]

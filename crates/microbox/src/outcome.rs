@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::events::{EVENT_SCHEMA_VERSION, RunId};
+use crate::limits::LimitKind;
 use crate::patch::PatchRejection;
 use crate::policy::PolicyError;
 use crate::preflight::PreflightError;
@@ -23,7 +24,7 @@ pub enum ExitCode {
     PreflightFailed,
     /// The policy was rejected at load time. No box was started.
     PolicyRejected,
-    /// A wall-clock or idle limit was hit. Reserved, produced from ticket 06.
+    /// A wall-clock or idle limit was hit; the box was destroyed and there is no patch.
     LimitReached,
     /// The patch from the box broke a patch rule (INV-32). Nothing of it is kept.
     PatchRejected,
@@ -97,6 +98,8 @@ pub enum RunStatus {
         /// The hook's reason (its stderr) or why it failed.
         reason: String,
     },
+    /// A wall-clock or idle limit was hit. The box was destroyed; the run yields no patch.
+    LimitReached(LimitKind),
     /// The patch from the box was rejected by validation.
     PatchRejected(PatchRejection),
     /// The runtime or the CLI failed unexpectedly.
@@ -112,6 +115,7 @@ impl RunStatus {
             RunStatus::PreflightFailed(_) => "preflight_failed",
             RunStatus::AgentFailed { .. } => "agent_failed",
             RunStatus::HookBlocked { .. } => "hook_blocked",
+            RunStatus::LimitReached(_) => "limit_reached",
             RunStatus::PatchRejected(_) => "patch_rejected",
             RunStatus::InternalError(_) => "internal_error",
         }
@@ -125,6 +129,7 @@ impl RunStatus {
             RunStatus::PreflightFailed(_) => ExitCode::PreflightFailed,
             RunStatus::AgentFailed { .. } => ExitCode::AgentFailed,
             RunStatus::HookBlocked { .. } => ExitCode::HookBlocked,
+            RunStatus::LimitReached(_) => ExitCode::LimitReached,
             RunStatus::PatchRejected(_) => ExitCode::PatchRejected,
             RunStatus::InternalError(_) => ExitCode::InternalError,
         }
@@ -143,6 +148,9 @@ impl RunStatus {
                 "pre-start hook `{}` blocked the start: {reason}",
                 command.join(" ")
             )),
+            RunStatus::LimitReached(kind) => {
+                Some(format!("{kind} limit reached; the box was destroyed"))
+            }
             RunStatus::PatchRejected(r) => Some(r.to_string()),
             RunStatus::InternalError(e) => Some(e.clone()),
         }

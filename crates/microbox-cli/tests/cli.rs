@@ -248,6 +248,32 @@ fn events_without_a_run_is_a_usage_error() {
 }
 
 #[test]
+fn stop_all_on_a_host_without_boxes_succeeds_and_reports_nothing_stopped() {
+    let dir = temp_dir("stop-empty");
+
+    let out = microbox(&[
+        "stop",
+        "--all",
+        "--state-dir",
+        dir.join("state").to_str().unwrap(),
+        "--json",
+    ]);
+
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let summary: serde_json::Value =
+        serde_json::from_str(&String::from_utf8(out.stdout).unwrap()).unwrap();
+    assert_eq!(summary["stopped"], serde_json::json!([]));
+    assert_eq!(summary["failed"], serde_json::json!([]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stop_without_all_is_a_usage_error() {
+    let out = microbox(&["stop"]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
 fn help_exits_successfully() {
     let out = microbox(&["--help"]);
     assert_eq!(out.status.code(), Some(0));

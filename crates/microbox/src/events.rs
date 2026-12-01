@@ -84,6 +84,8 @@ pub(crate) enum Event {
         reason: Option<String>,
         duration_ms: u64,
     },
+    /// A host-enforced limit ended the run (INV-40).
+    LimitReached { limit: &'static str, limit_ms: u64 },
     RunFinished {
         status: &'static str,
         exit_code: u8,
@@ -102,6 +104,7 @@ impl Event {
             Event::EgressAllowed(_) => "egress_allowed",
             Event::PatchRejected { .. } => "patch_rejected",
             Event::HookResult { .. } => "hook_result",
+            Event::LimitReached { .. } => "limit_reached",
             Event::RunFinished { .. } => "run_finished",
         }
     }

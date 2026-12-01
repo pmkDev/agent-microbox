@@ -6,7 +6,8 @@
 use std::io::Read;
 
 use microbox::{
-    AgentCommand, BoxId, BoxSpec, ExecResult, RuntimeError, SandboxRuntime, UntrustedPatch,
+    Activity, AgentCommand, BoxId, BoxSpec, ExecResult, RuntimeError, SandboxRuntime,
+    UntrustedPatch,
 };
 
 pub struct HostRuntime;
@@ -23,7 +24,12 @@ impl SandboxRuntime for HostRuntime {
         Err(RuntimeError::new(NOT_AVAILABLE))
     }
 
-    fn exec(&self, _id: &BoxId, _command: &AgentCommand) -> Result<ExecResult, RuntimeError> {
+    fn exec(
+        &self,
+        _id: &BoxId,
+        _command: &AgentCommand,
+        _activity: &Activity,
+    ) -> Result<ExecResult, RuntimeError> {
         Err(RuntimeError::new(NOT_AVAILABLE))
     }
 

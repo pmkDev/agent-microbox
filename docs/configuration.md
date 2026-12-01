@@ -37,6 +37,10 @@ allow = [
   { host = "index.crates.io", reason = "cargo fetch for tests" },
 ]
 exclude = []                   # hostnames to remove from the selected profiles
+
+[limits]
+wall_clock = { value = "60m", reason = "full integration suite" }   # raise: reason required
+idle = "2m"                                                         # narrow: no reason needed
 ```
 
 | Key | Type | Meaning |
@@ -45,8 +49,9 @@ exclude = []                   # hostnames to remove from the selected profiles
 | `egress.allow` | array of `{ host, reason }` | Additional hostnames. `reason` is required and non-empty. |
 | `egress.exclude` | array of hostnames | Narrows the selected profiles: removes these hostnames. Each must be allowed by a selected profile and must not also be in `egress.allow`. |
 | `hooks.pre_start`, `hooks.on_violation` | array of `{ command }` | Hooks, see [Hooks](#hooks). |
+| `limits.<name>` | value, or `{ value, reason }` | Sets one limit (also accepted in profiles). Names: `vcpus`, `memory_mib`, `disk_mib`, `wall_clock`, `idle` (durations `90s`, `30m`, `2h`), `egress_bytes_per_sec`, `patch_bytes`. Values must be positive. `parallel_boxes` is a host setting and is rejected. |
 
-Planned keys (not accepted yet, rejected as unknown): `[secrets.<NAME>] source = "env"` (secrets ticket), `[limits]` with a `reason` for every increase (limits ticket).
+Planned keys (not accepted yet, rejected as unknown): `[secrets.<NAME>] source = "env"` (secrets ticket).
 
 ### Merging
 
@@ -54,7 +59,8 @@ Planned keys (not accepted yet, rejected as unknown): `[secrets.<NAME>] source =
 2. The allow entries of all selected profiles are combined (union).
 3. The project policy's `egress.exclude` removes hostnames; its `egress.allow` adds entries. A hostname already allowed keeps its first entry.
 4. Hooks: those of the selected profiles in selection order, then the project policy's. A hook whose `command` is already listed for the same event is kept once.
-5. TLS interception is enabled whenever the result allows at least one hostname (INV-15, ADR-0010). There is no key to turn it off.
+5. Limits start from the defaults; each profile's `[limits]`, then the project policy's, replaces the value in force. Raising a value above the one in force (the default, or what a profile set) needs a non-empty `reason`, so a project policy cannot undo a profile's narrowing without one (INV-12). `run_started` lists the resulting settings under `policy.limits` (`limit`, `value` with durations in ms, `reason` if given, `origin`); the key is absent when no policy sets a limit.
+6. TLS interception is enabled whenever the result allows at least one hostname (INV-15, ADR-0010). There is no key to turn it off.
 
 A project policy can only select profiles, narrow them and add entries with a `reason` (INV-12). It has no key that removes a profile's restrictions or changes TLS interception or DNS behaviour.
 
@@ -65,6 +71,7 @@ A violation rejects the run with `policy_rejected` (exit 4); no box is started.
 - Unknown keys are errors, in profiles and project policies (INV-10).
 - Hostname rules only: a fully qualified, lowercase hostname such as `api.example.com`, without scheme, port, path or trailing dot. Wildcards (`*.example.com`), IP addresses, CIDR ranges, `all` and runtime rule strings such as `allow@dns` are rejected (INV-10, INV-14).
 - Every allow entry needs a non-empty `reason` (INV-12).
+- Every limit increase needs a non-empty `reason` (INV-12); a blank `reason` is rejected even on a narrowing.
 - Unknown profile names are rejected. On the command line this is a usage error (exit 2).
 
 ## Hooks
@@ -83,15 +90,15 @@ on_violation = [
 
 | Event | Runs | Receives on stdin | Effect |
 |---|---|---|---|
-| `pre_start` | after preflight, before the box starts | the `run_started` record | may block the start |
-| `on_violation` | after each `denial` (and, with the secrets ticket, `secret_violation`) record | that record | notify only |
+| `pre_start` | after preflight, cleanup of leftovers, the parallel slot and workspace creation; before the box starts | the `run_started` record | may block the start |
+| `on_violation` | once per `denial` record (and, with the secrets ticket, `secret_violation`), after the box is destroyed so a hook never delays its teardown | that record | notify only |
 
 - `command` is an argv list: the program, then its arguments. It is spawned directly, **never through a shell**, so there is no quoting, globbing or variable expansion. The program must be an absolute path or a bare command name looked up in `PATH`; a relative path such as `./check.sh` is rejected at load time, as are an empty list, a string instead of a list and unknown keys.
 - The triggering event is written to stdin as one line of JSON (the record exactly as in the event file) and stdin is closed. stdout is discarded.
 - The hook's environment is cleared except for `PATH` and `HOME`, so nothing the CLI holds in its environment reaches it.
 - Protocol: exit `0` continues; exit `2` blocks, with the reason on stderr (first 1 KiB kept). Any other exit code, death by a signal, a spawn failure (missing or not executable) or a timeout counts as a failure. The timeout is 10 s per hook; on timeout the hook process is killed (processes it started itself are not).
 - `pre_start` hooks run in order. The first one that does not exit `0` (block, failure or timeout) stops the run before a box exists: the run ends `hook_blocked` (exit 8) and later hooks do not run (fail closed, INV-13).
-- `on_violation` hooks can never block or fail the run: whatever they do is only recorded.
+- `on_violation` hooks can never block or fail the run: whatever they do is only recorded. A `pre_start` block ends the run like every other exit path: the workspace is removed and the parallel slot released.
 - Every invocation writes a `hook_result` event.
 
 ## Default limits
@@ -105,6 +112,11 @@ on_violation = [
 | Egress bandwidth | 10 MB/s |
 | Patch size | 1 MB |
 | Parallel boxes per host | 2 |
+
+Implemented so far: these defaults are the typed `Limits` struct (MB/GB read as MiB/GiB) handed to the runtime with every box, after the profiles' and project policy's `[limits]` are applied (see Merging). The host enforces two of them itself:
+
+- **Wall clock** counts from the agent's start; **idle** from the last activity the runtime reports (output, network). Hitting either destroys the box at once, writes `limit_reached` and ends the run with exit code 5 and no patch. If the box cannot be destroyed the run is `internal_error` instead.
+- **Parallel boxes**: a run waits for a free slot before it starts its box; the slot is released when the box is gone.
 
 ## Secret providers
 
@@ -125,6 +137,7 @@ Implemented so far:
 | `denial` | `kind` (`dns` or `tcp`), `destination` (hostname, or the IP when no name is known), `ip` and `port` (`tcp` only), `observed_at` (the runtime's own timestamp, RFC 3339 UTC with microseconds) |
 | `egress_allowed` | `destination` (the allowed hostname, from the SNI), `ip`, `port`, `observed_at`: a TLS connection the runtime allowed and intercepted (ADR-0010) |
 | `hook_result` | `hook` (`pre-start` or `on-violation`), `command` (argv), `origin` (`profile:<name>` or `project`), `trigger` (type of the event on stdin), `result` (`continue`, `block`, `failed` or `timeout`), `exit_code` (only when the hook exited normally), `reason` (stderr for `block`, a description otherwise; absent for `continue`), `duration_ms` |
+| `limit_reached` | `limit` (`wall_clock` or `idle`), `limit_ms` (the configured limit). Written after the egress events of the box, which are read before the box is destroyed |
 | `patch_rejected` | `violations`: list of `{reason, path?, detail?}`, each (reason, path) once. `reason` is one of `too_large`, `git_dir`, `workflow`, `symlink`, `unsupported_mode`, `unsafe_path`, `malformed` (see "Patch rules") |
 | `run_finished` | `status`, `exit_code`, `error` (only when not successful), `duration_ms` |
 
@@ -156,7 +169,7 @@ Part of the public interface: numbers never change, new codes are only added. `-
 | 2 | `usage` | The command line could not be parsed (unknown command or option, missing value, unknown profile), or `events` names a run without an event file. No run happened. |
 | 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03). No box was started. |
 | 4 | `policy_rejected` | A profile or the project policy was rejected at load time, or the project policy could not be read from the base commit. No box was started. |
-| 5 | `limit_reached` | Reserved: a wall-clock or idle limit was hit (ticket 06). |
+| 5 | `limit_reached` | A wall-clock or idle limit was hit. The box was destroyed; there is no patch. |
 | 6 | `patch_rejected` | The patch from the box broke a patch rule (INV-32). A `patch_rejected` event names reason and paths; no patch file is written. |
 | 7 | `agent_failed` | The agent inside the box exited non-zero. |
 | 8 | `hook_blocked` | A `pre-start` hook blocked the start (exit 2), failed (any other exit, signal, spawn failure) or timed out (INV-13). No box was started. |
@@ -164,7 +177,8 @@ Part of the public interface: numbers never change, new codes are only added. `-
 ## Command line (walking skeleton)
 
 ```
-microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>] [--json]
+microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>] [--state-dir <dir>] [--json]
+microbox stop --all [--state-dir <dir>] [--json]
 ```
 
 - `--task`: the command the agent runs inside the box.
@@ -177,7 +191,13 @@ microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir
 {"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","status":"preflight_failed","exit_code":3,"events_file":".microbox-runs/20261201T221500Z-3f9a0c1d2e4b5a69.jsonl","patch_file":null,"error":"KVM is not available: ..."}
 ```
 
-`status` is one of `succeeded`, `policy_rejected`, `preflight_failed`, `hook_blocked`, `agent_failed`, `patch_rejected`, `internal_error` (more follow with the reserved exit codes). `error` is `null` on success. `patch_file` is the validated patch, or `null` for an empty diff (a successful, empty result) and for every unsuccessful run.
+`status` is one of `succeeded`, `policy_rejected`, `preflight_failed`, `hook_blocked`, `agent_failed`, `limit_reached`, `patch_rejected`, `internal_error`. `error` is `null` on success. `patch_file` is the validated patch, or `null` for an empty diff (a successful, empty result) and for every unsuccessful run. The patch is validated against the effective `patch_bytes` limit (default 1 MiB, narrowable or raisable with a `reason` in `[limits]`).
+
+- `--state-dir`: host-wide state (running boxes, parallel slots). Default `$XDG_STATE_HOME/microbox`, else `~/.local/state/microbox`. Every run on a host and `stop --all` must use the same one.
+
+`stop --all` destroys every box the state directory knows, running or left over (INV-41). A run whose box is stopped ends with `internal_error` ("stopped by `microbox stop --all`"). Exit code 0 when every box is gone, 1 when one could not be destroyed (it stays tracked). `--json` prints `{"schema_version":1,"stopped":["<box id>",…],"failed":[{"box_id":…,"error":…}]}`.
+
+Before a run starts its box it destroys leftovers of earlier runs: boxes whose run ended without destroying them (crash, kill, failed destroy) (INV-42). A leftover that cannot be destroyed fails the run with `internal_error` before any box starts. The run's workspace worktree is removed on every exit path in the process (success, agent failure, limit, error, panic).
 
 There is no option to skip preflight or to run without KVM (INV-01).
 

@@ -6,6 +6,8 @@
 
 mod events;
 mod hooks;
+mod lifecycle;
+mod limits;
 mod outcome;
 mod patch;
 mod policy;
@@ -20,6 +22,8 @@ pub use events::{
     EventsReport, EventsReportError, RunId, RuntimeLogParser,
 };
 pub use hooks::{DEFAULT_HOOK_TIMEOUT, HookCommand, HookKind};
+pub use lifecycle::{LifecycleError, StopReport, cleanup_leftovers, running_boxes, stop_all};
+pub use limits::{LimitKind, Limits};
 pub use outcome::{ExitCode, RunOutcome, RunStatus};
 pub use patch::{
     DEFAULT_PATCH_LIMIT_BYTES, PatchRejection, RejectReason, UntrustedPatch, ValidatedPatch,
@@ -31,7 +35,9 @@ pub use policy::{
 };
 pub use preflight::{KvmProbe, PINNED_RUNTIME_VERSION, PreflightError};
 pub use run::{RunRequest, WorkspaceRequest, run};
-pub use runtime::{AgentCommand, BoxId, BoxSpec, ExecResult, RuntimeError, SandboxRuntime};
+pub use runtime::{
+    Activity, AgentCommand, BoxId, BoxSpec, ExecResult, RuntimeError, SandboxRuntime,
+};
 pub use workspace::{
     CommitId, Workspace, WorkspaceArchive, WorkspaceError, apply_in_clean_checkout,
 };

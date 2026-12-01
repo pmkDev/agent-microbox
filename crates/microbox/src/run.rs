@@ -1,29 +1,38 @@
-//! The run lifecycle: events, policy, preflight, workspace, `pre-start` hooks, start, copy-in,
-//! exec, patch, destroy.
+//! The run lifecycle: events, policy, preflight, cleanup of leftovers, a parallel slot, workspace,
+//! `pre-start` hooks, start, copy-in, supervised exec, patch, egress events, destroy,
+//! `on-violation` hooks.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::events::{Event, EventLog, RunId, RuntimeLogParser};
 use crate::hooks::{self, HookCommand, HookKind, Verdict};
+use crate::lifecycle::{self, Ended, RunningBox, Slot};
+use crate::limits::Limits;
 use crate::outcome::{RunOutcome, RunStatus};
-use crate::patch::{DEFAULT_PATCH_LIMIT_BYTES, UntrustedPatch, validate_patch};
+use crate::patch::{UntrustedPatch, validate_patch};
 use crate::policy::{BaseCommit, EffectivePolicy, PolicyRequest};
 use crate::preflight::{self, KvmProbe, PINNED_RUNTIME_VERSION};
-use crate::runtime::{AgentCommand, BoxId, BoxSpec, SandboxRuntime};
+use crate::runtime::{BoxId, BoxSpec, SandboxRuntime};
 use crate::workspace::Workspace;
 
 /// Everything one run needs from its caller.
 #[derive(Debug, Clone)]
 pub struct RunRequest {
     /// What the agent runs inside the box.
-    pub task: AgentCommand,
+    pub task: crate::runtime::AgentCommand,
     /// Profiles and base commit the effective policy is built from.
     pub policy: PolicyRequest,
     /// Directory that receives the run's JSONL event file (`<run_id>.jsonl`).
     pub events_dir: PathBuf,
     /// The KVM check. Always `/dev/kvm` in the CLI.
     pub kvm: KvmProbe,
+    /// Host-wide state directory: running boxes and parallel slots. Every run on a host, and
+    /// `stop --all`, must use the same one.
+    pub state_dir: PathBuf,
+    /// Base limits of this run (the spec defaults in the CLI); the effective policy may narrow
+    /// them, or raise them with a `reason`.
+    pub limits: Limits,
     /// Where the workspace comes from.
     pub workspace: WorkspaceRequest,
     /// How long each hook may run before it is killed and counts as failed. The CLI uses
@@ -43,11 +52,17 @@ pub struct WorkspaceRequest {
 
 /// Executes one run against `runtime`.
 ///
-/// Order: open the event file, load the effective policy, record `run_started`, preflight, create
-/// the workspace, run the `pre-start` hooks, start the box, copy the workspace in, run the agent,
-/// collect the patch, record egress events (notifying the `on-violation` hooks), destroy the box,
-/// remove the workspace, validate the patch, record `run_finished`. A run that cannot record
-/// events, whose policy is rejected or whose `pre-start` hook does not continue starts no box.
+/// Order: open the event file, load the effective policy, record `run_started`, preflight,
+/// destroy leftovers of earlier runs, wait for a parallel slot, create the workspace, run the
+/// `pre-start` hooks, start the box, copy the workspace in, run the agent under the wall-clock and
+/// idle limits, collect the patch of a successful agent, record egress events, destroy the box,
+/// notify the `on-violation` hooks, remove the workspace, validate the patch against the patch
+/// size limit, record `run_finished`.
+///
+/// A run that cannot record events, whose policy is rejected or whose `pre-start` hook does not
+/// continue starts no box. The box and the
+/// workspace are removed on every exit path after their creation, a panic included. A run that
+/// hits a limit collects no patch.
 pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
     let started = Instant::now();
     let run_id = RunId::generate();
@@ -89,28 +104,29 @@ pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
     };
 
     let version = || runtime.version().map_err(|e| e.to_string());
+    let spec = BoxSpec {
+        limits: policy.limits_over(request.limits),
+        policy,
+    };
+    let patch_limit = spec.limits.patch_bytes;
     let mut patch_file = None;
     let status = match preflight::check(&request.kvm, version) {
         Err(e) => RunStatus::PreflightFailed(e),
-        Ok(()) => match with_workspace(
-            &request,
-            &run_id,
-            BoxSpec { policy },
-            runtime,
-            &hooks,
-            &mut log,
-        ) {
-            Err(status) => status,
-            Ok(patch) => {
-                let target = request.events_dir.join(format!("{run_id}.patch"));
-                match accept_patch(patch, &target, &mut log) {
-                    Ok(file) => {
-                        patch_file = file;
-                        RunStatus::Succeeded
+        Ok(()) => match lifecycle::cleanup_leftovers(&request.state_dir, runtime) {
+            Err(e) => RunStatus::InternalError(e.to_string()),
+            Ok(_) => match with_workspace(&request, &run_id, spec, runtime, &hooks, &mut log) {
+                Err(status) => status,
+                Ok(patch) => {
+                    let target = request.events_dir.join(format!("{run_id}.patch"));
+                    match accept_patch(patch, patch_limit, &target, &mut log) {
+                        Ok(file) => {
+                            patch_file = file;
+                            RunStatus::Succeeded
+                        }
+                        Err(status) => status,
                     }
-                    Err(status) => status,
                 }
-            }
+            },
         },
     };
     finish(log, run_id, started, status, patch_file)
@@ -188,6 +204,31 @@ fn pre_start(hooks: &RunHooks, log: &mut EventLog) -> Result<(), RunStatus> {
     Ok(())
 }
 
+/// Notifies the `on-violation` hooks of each violation record. Their results are only recorded
+/// and never change the run; only a `hook_result` event that cannot be written is an error.
+fn notify_violations(
+    hooks: &RunHooks,
+    violations: &[Violation],
+    log: &mut EventLog,
+) -> Result<(), String> {
+    for violation in violations {
+        for hook in &hooks.on_violation {
+            let notified = run_hook(
+                HookKind::OnViolation,
+                hook,
+                violation.trigger,
+                &violation.record,
+                hooks.timeout,
+                log,
+            );
+            if let Err(RunStatus::InternalError(e)) = notified {
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Invokes one hook with `record` on stdin and records its `hook_result` event. An event that
 /// cannot be written makes the run an internal error.
 fn run_hook(
@@ -220,9 +261,10 @@ fn run_hook(
     }
 }
 
-/// Creates the workspace, runs the `pre-start` hooks, drives the box with the workspace and
-/// removes the workspace again, whatever happened in between. Returns the collected (still
-/// untrusted) patch of a successful agent.
+/// Waits for a parallel slot, creates the workspace, runs the `pre-start` hooks, drives the box
+/// with the workspace and removes the workspace again, whatever happened in between (a panic is
+/// covered by the workspace's drop). Returns the collected (still untrusted) patch of a
+/// successful agent.
 fn with_workspace(
     request: &RunRequest,
     run_id: &RunId,
@@ -231,12 +273,15 @@ fn with_workspace(
     hooks: &RunHooks,
     log: &mut EventLog,
 ) -> Result<UntrustedPatch, RunStatus> {
+    // Held until box and workspace are gone: declared first, dropped last.
+    let _slot = Slot::acquire(&request.state_dir, spec.limits.parallel_boxes)
+        .map_err(|e| RunStatus::InternalError(e.to_string()))?;
     let ws = &request.workspace;
     let path = ws.worktrees_dir.join(run_id.as_str());
     let workspace = Workspace::create(&ws.base.repo, &ws.base.rev, &path)
         .map_err(|e| RunStatus::InternalError(format!("cannot create the workspace: {e}")))?;
     let result = pre_start(hooks, log)
-        .and_then(|()| drive_box(&request.task, spec, &workspace, runtime, hooks, log));
+        .and_then(|()| drive_box(request, run_id, spec, &workspace, runtime, hooks, log));
     match workspace.remove() {
         Ok(()) => result,
         // A worktree left behind is residue of the run (INV-42).
@@ -247,14 +292,15 @@ fn with_workspace(
     }
 }
 
-/// Validates the patch from the box. A valid non-empty patch is written to `target`; a rejected
-/// one is recorded as a `patch_rejected` event and dropped.
+/// Validates the patch from the box against `limit_bytes`. A valid non-empty patch is written
+/// to `target`; a rejected one is recorded as a `patch_rejected` event and dropped.
 fn accept_patch(
     patch: UntrustedPatch,
+    limit_bytes: u64,
     target: &Path,
     log: &mut EventLog,
 ) -> Result<Option<PathBuf>, RunStatus> {
-    match validate_patch(patch, DEFAULT_PATCH_LIMIT_BYTES) {
+    match validate_patch(patch, limit_bytes) {
         Ok(valid) if valid.is_empty() => Ok(None),
         Ok(valid) => {
             write_new(target, valid.as_bytes()).map_err(|e| {
@@ -287,102 +333,140 @@ fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.flush()
 }
 
-/// Starts the box, copies the workspace in, runs the agent, collects the patch of a successful
-/// agent, records the egress events from the runtime log and destroys the box again, whatever
-/// happened in between.
+/// Starts and tracks the box, copies the workspace in, runs the agent under the limits, collects
+/// the patch of a successful agent, records the egress events from the runtime log and destroys
+/// the box again, whatever happened in between. The `on-violation` hooks are notified once the
+/// box is gone, so they never delay its teardown.
 fn drive_box(
-    task: &AgentCommand,
+    request: &RunRequest,
+    run_id: &RunId,
     spec: BoxSpec,
     workspace: &Workspace,
     runtime: &dyn SandboxRuntime,
     hooks: &RunHooks,
     log: &mut EventLog,
 ) -> Result<UntrustedPatch, RunStatus> {
+    let limits = spec.limits;
     let id = runtime
         .start(&spec)
         .map_err(|e| RunStatus::InternalError(format!("runtime failed to start the box: {e}")))?;
-    let result = in_box(task, workspace, &id, runtime);
-    let result = match record_egress_events(runtime, &id, hooks, log) {
-        Ok(()) => result,
-        Err(error) => Err(first_error(result.err(), error)),
+    let mut running = RunningBox::track(&request.state_dir, run_id, id.clone(), runtime)
+        .map_err(|e| RunStatus::InternalError(format!("cannot track the box: {e}")))?;
+
+    // On a limit the host destroys the box while the agent still runs: read its log first.
+    let mut egress: Option<Result<Vec<Violation>, String>> = None;
+    let mut stopped = false;
+    let result: Result<UntrustedPatch, RunStatus> = 'run: {
+        let mut archive = match workspace.archive() {
+            Ok(archive) => archive,
+            Err(e) => {
+                break 'run Err(RunStatus::InternalError(format!(
+                    "cannot archive the workspace: {e}"
+                )));
+            }
+        };
+        if let Err(e) = runtime.copy_in(&id, &mut archive) {
+            break 'run Err(RunStatus::InternalError(format!(
+                "runtime failed to copy the workspace in: {e}"
+            )));
+        }
+        let ended = running.supervise(&request.task, &limits, || {
+            egress = Some(record_egress_events(runtime, &id, log));
+        });
+        match ended {
+            Ended::Exited(Ok(r)) if r.exit_code == 0 => {
+                runtime.collect_patch(&id, limits.patch_bytes).map_err(|e| {
+                    RunStatus::InternalError(format!("runtime failed to collect the patch: {e}"))
+                })
+            }
+            Ended::Exited(Ok(r)) => Err(RunStatus::AgentFailed {
+                exit_code: r.exit_code,
+            }),
+            Ended::Exited(Err(e)) => Err(RunStatus::InternalError(format!(
+                "runtime failed to run the agent: {e}"
+            ))),
+            Ended::Panicked(message) => Err(RunStatus::InternalError(format!(
+                "runtime panicked while running the agent: {message}"
+            ))),
+            Ended::Stopped => {
+                stopped = true;
+                Err(RunStatus::InternalError(
+                    "the box was stopped by `microbox stop --all`".to_owned(),
+                ))
+            }
+            // No patch: the box is gone and partial work is never a result (INV-40).
+            Ended::Limit(kind) => {
+                let event = Event::LimitReached {
+                    limit: kind.as_str(),
+                    limit_ms: u64::try_from(kind.of(&limits).as_millis()).unwrap_or(u64::MAX),
+                };
+                Err(match log.write(&event) {
+                    Ok(_) => RunStatus::LimitReached(kind),
+                    Err(e) => RunStatus::InternalError(format!(
+                        "cannot write event file {}: {e}",
+                        log.path().display()
+                    )),
+                })
+            }
+        }
     };
-    match runtime.destroy(&id) {
+
+    let egress = match egress {
+        Some(recorded) => recorded,
+        // `stop --all` destroyed the box; its log is gone with it.
+        None if stopped => Ok(Vec::new()),
+        None => record_egress_events(runtime, &id, log),
+    };
+    let (result, violations) = match egress {
+        Ok(violations) => (result, violations),
+        Err(error) => (Err(first_error(result.err(), error)), Vec::new()),
+    };
+    let result = match running.finish() {
         Ok(()) => result,
         // A box that may still exist outweighs whatever the agent did (INV-23).
         Err(e) => Err(RunStatus::InternalError(format!(
             "runtime failed to destroy box {}: {e}",
             id.as_str()
         ))),
+    };
+    match notify_violations(hooks, &violations, log) {
+        Ok(()) => result,
+        Err(error) => Err(first_error(result.err(), error)),
     }
 }
 
-fn in_box(
-    task: &AgentCommand,
-    workspace: &Workspace,
-    id: &BoxId,
-    runtime: &dyn SandboxRuntime,
-) -> Result<UntrustedPatch, RunStatus> {
-    let mut archive = workspace
-        .archive()
-        .map_err(|e| RunStatus::InternalError(format!("cannot archive the workspace: {e}")))?;
-    runtime.copy_in(id, &mut archive).map_err(|e| {
-        RunStatus::InternalError(format!("runtime failed to copy the workspace in: {e}"))
-    })?;
-    match runtime.exec(id, task) {
-        Ok(r) if r.exit_code == 0 => {}
-        Ok(r) => {
-            return Err(RunStatus::AgentFailed {
-                exit_code: r.exit_code,
-            });
-        }
-        Err(e) => {
-            return Err(RunStatus::InternalError(format!(
-                "runtime failed to run the agent: {e}"
-            )));
-        }
-    }
-    runtime
-        .collect_patch(id, DEFAULT_PATCH_LIMIT_BYTES)
-        .map_err(|e| RunStatus::InternalError(format!("runtime failed to collect the patch: {e}")))
+/// A violation event as written to the event file, for the `on-violation` hooks.
+struct Violation {
+    trigger: &'static str,
+    record: String,
 }
 
 /// Turns the denials and allowed connections in the box's runtime log into events of the run
-/// (INV-50), and notifies the `on-violation` hooks of each violation. A hook never changes the
-/// run's status; its result is only recorded. If the events cannot all be recorded, the run's
+/// (INV-50) and returns the violations among them. If they cannot all be recorded, the run's
 /// record is incomplete and the run is an internal error.
 fn record_egress_events(
     runtime: &dyn SandboxRuntime,
     id: &BoxId,
-    hooks: &RunHooks,
     log: &mut EventLog,
-) -> Result<(), String> {
+) -> Result<Vec<Violation>, String> {
     let lines = runtime
         .runtime_log(id)
         .map_err(|e| format!("cannot read the runtime log: {e}"))?;
     let mut parser = RuntimeLogParser::new();
+    let mut violations = Vec::new();
     for event in parser.parse_lines(lines.iter().map(String::as_str)) {
         let event = Event::from(event);
         let record = log
             .write(&event)
             .map_err(|e| format!("cannot write event file {}: {e}", log.path().display()))?;
-        if !event.is_violation() {
-            continue;
-        }
-        for hook in &hooks.on_violation {
-            let trigger = event.type_name();
-            if let Err(RunStatus::InternalError(e)) = run_hook(
-                HookKind::OnViolation,
-                hook,
-                trigger,
-                &record,
-                hooks.timeout,
-                log,
-            ) {
-                return Err(e);
-            }
+        if event.is_violation() {
+            violations.push(Violation {
+                trigger: event.type_name(),
+                record,
+            });
         }
     }
-    Ok(())
+    Ok(violations)
 }
 
 /// Keeps an earlier internal error; otherwise the run becomes one with `error`.

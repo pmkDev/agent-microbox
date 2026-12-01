@@ -6,7 +6,10 @@
 
 use std::fmt;
 use std::io::Read;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
+use crate::limits::Limits;
 use crate::patch::UntrustedPatch;
 use crate::policy::EffectivePolicy;
 
@@ -17,6 +20,8 @@ use crate::policy::EffectivePolicy;
 pub struct BoxSpec {
     /// Egress and related rules the runtime enforces for this box.
     pub policy: EffectivePolicy,
+    /// Resource limits of the box. The host enforces wall-clock and idle limits itself too.
+    pub limits: Limits,
 }
 
 /// Opaque handle of a started box, issued by the runtime.
@@ -53,6 +58,34 @@ pub struct ExecResult {
     pub exit_code: i32,
 }
 
+/// Where the runtime reports that the agent is alive (output, network traffic). The host
+/// destroys the box when nothing is reported for longer than the idle limit.
+#[derive(Debug, Clone)]
+pub struct Activity(Arc<Mutex<Instant>>);
+
+impl Activity {
+    /// A new monitor; the agent counts as active now.
+    pub fn new() -> Self {
+        Self(Arc::new(Mutex::new(Instant::now())))
+    }
+
+    /// Records that the agent did something just now.
+    pub fn touch(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
+
+    /// When the agent last did something.
+    pub fn last(&self) -> Instant {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Default for Activity {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// A failure reported by the runtime. Carries a message only, never runtime types.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeError(String);
@@ -74,8 +107,9 @@ impl std::error::Error for RuntimeError {}
 /// The microVM layer underneath, as the run sees it.
 ///
 /// Synchronous on purpose: one run drives one box step by step. An async runtime SDK is wrapped
-/// inside its adapter.
-pub trait SandboxRuntime {
+/// inside its adapter. `Sync` because the host watches limits while `exec` runs on another
+/// thread, and destroys the box from there.
+pub trait SandboxRuntime: Sync {
     /// Version of the runtime installed on the host, compared against the pinned one (INV-03).
     fn version(&self) -> Result<String, RuntimeError>;
 
@@ -87,18 +121,29 @@ pub trait SandboxRuntime {
     /// the only way host files reach a box; there is no host mount.
     fn copy_in(&self, id: &BoxId, archive: &mut dyn Read) -> Result<(), RuntimeError>;
 
-    /// Runs the agent command inside the box and waits for it to finish.
-    fn exec(&self, id: &BoxId, command: &AgentCommand) -> Result<ExecResult, RuntimeError>;
+    /// Runs the agent command inside the box and waits for it to finish. Reports every sign of
+    /// life (output, network traffic) to `activity`. Must return once the box is destroyed.
+    fn exec(
+        &self,
+        id: &BoxId,
+        command: &AgentCommand,
+        activity: &Activity,
+    ) -> Result<ExecResult, RuntimeError>;
 
     /// Collects the patch: `git diff --binary` of the guest workspace against the base commit,
     /// produced inside the box (INV-31). The bytes are untrusted. Implementations read at most
     /// `limit_bytes + 1` bytes, so an oversize patch is detectable without unbounded memory.
+    /// Called only after the agent exited 0, never after a limit was hit.
     fn collect_patch(&self, id: &BoxId, limit_bytes: u64) -> Result<UntrustedPatch, RuntimeError>;
+
     /// The lines of the box's host-side runtime log so far, verbatim (ADR-0003). The run turns
     /// the denials in it into events; the guest has no way to write to it. Called after the
-    /// agent ran and before the box is destroyed.
+    /// agent ran, or when a limit was hit while `exec` still runs, and before the box is
+    /// destroyed.
     fn runtime_log(&self, id: &BoxId) -> Result<Vec<String>, RuntimeError>;
 
-    /// Destroys the box and its host-side state. Called on every exit path after a start.
+    /// Destroys the box and its host-side state. Called on every exit path after a start, also
+    /// while `exec` is still running (limit, `stop --all`) and for leftovers of earlier runs.
+    /// Idempotent: destroying a box that no longer exists succeeds.
     fn destroy(&self, id: &BoxId) -> Result<(), RuntimeError>;
 }

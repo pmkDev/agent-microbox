@@ -107,7 +107,7 @@ fn the_runtime_log_is_read_before_the_box_is_destroyed() {
         .unwrap();
     let destroy = calls
         .iter()
-        .position(|c| *c == support::Call::Destroy)
+        .position(|c| matches!(c, support::Call::Destroy(_)))
         .unwrap();
     assert!(log < destroy, "{calls:?}");
 }

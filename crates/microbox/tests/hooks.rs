@@ -11,8 +11,8 @@ use std::time::Duration;
 use microbox::{ExitCode, RunOutcome, RunStatus, run};
 use serde_json::{Value, json};
 use support::{
-    FakeRuntime, Script, TempDir, base_commit_with_policy, kvm_present, read_events, request,
-    script,
+    FakeRuntime, Script, TempDir, base_commit_with_policy, fixture_repo, kvm_present, read_events,
+    request, script, worktree_count,
 };
 
 /// Runs with a project policy that configures `pre_start` and `on_violation` hooks.
@@ -98,6 +98,31 @@ fn a_pre_start_hook_exiting_2_blocks_the_start_with_the_reason_from_stderr() {
     let finished = &events_of_type(&outcome, "run_finished")[0];
     assert_eq!(finished["status"], "hook_blocked");
     assert_eq!(finished["exit_code"], 8);
+    assert_eq!(outcome.patch_file, None);
+}
+
+#[test]
+fn a_blocked_start_leaves_no_workspace_and_no_tracked_box_behind() {
+    let dir = TempDir::new("hook-block-cleanup");
+    let hook = script(&dir, "pre-start.sh", "exit 2");
+    let runtime = FakeRuntime::new(Script::default());
+
+    let outcome = run_with_hooks(&dir, &[&hook], &[], &runtime);
+
+    assert_eq!(outcome.exit_code(), ExitCode::HookBlocked);
+    // Only the main worktree of the fixture repository is left.
+    assert_eq!(worktree_count(&fixture_repo(&dir)), 1);
+    assert!(
+        microbox::running_boxes(&dir.path().join("state"))
+            .unwrap()
+            .is_empty()
+    );
+    // The parallel slot is free again: the next run starts its box.
+    let next = FakeRuntime::new(Script::default());
+    let mut req = request(&dir, kvm_present(&dir));
+    req.hook_timeout = Duration::from_millis(500);
+    assert_eq!(run(req, &next).status, RunStatus::Succeeded);
+    assert!(next.started());
 }
 
 /// A `pre-start` hook that does not exit 0 or 2 blocks the start (fail closed, INV-13).
