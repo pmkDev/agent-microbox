@@ -67,6 +67,11 @@ Rules enforced at load time:
 | Patch size | 1 MB |
 | Parallel boxes per host | 2 |
 
+Implemented so far: these defaults are the typed `Limits` struct (MB/GB read as MiB/GiB) handed to the runtime with every box; raising them through the project policy follows with the policy loader. The host enforces two of them itself:
+
+- **Wall clock** counts from the agent's start; **idle** from the last activity the runtime reports (output, network). Hitting either destroys the box at once, writes `limit_reached` and ends the run with exit code 5 and no patch. If the box cannot be destroyed the run is `internal_error` instead.
+- **Parallel boxes**: a run waits for a free slot before it starts its box; the slot is released when the box is gone.
+
 ## Secret providers
 
 | Provider | Where | Notes |
@@ -83,6 +88,7 @@ Implemented so far:
 | Type | Fields besides the envelope |
 |---|---|
 | `run_started` | `profile`, `egress_allow` (list of hostnames), `cli_version`, `pinned_runtime_version` |
+| `limit_reached` | `limit` (`wall_clock` or `idle`), `limit_ms` (the configured limit) |
 | `run_finished` | `status`, `exit_code`, `error` (only when not successful), `duration_ms` |
 
 The event file is created before preflight; a run whose event file cannot be created or written starts no box and exits `internal_error`. Preflight failures are recorded too.
@@ -103,14 +109,15 @@ Part of the public interface: numbers never change, new codes are only added. `-
 | 2 | `usage` | The command line could not be parsed (unknown command or option, missing value, unknown profile). No run happened. |
 | 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03). No box was started. |
 | 4 | `policy_rejected` | Reserved: the policy was rejected at load time (ticket 03). |
-| 5 | `limit_reached` | Reserved: a wall-clock or idle limit was hit (ticket 06). |
+| 5 | `limit_reached` | A wall-clock or idle limit was hit. The box was destroyed; there is no patch. |
 | 6 | `patch_rejected` | Reserved: the patch failed validation (ticket 05). |
 | 7 | `agent_failed` | The agent inside the box exited non-zero. |
 
 ## Command line (walking skeleton)
 
 ```
-microbox run --task <command> [--profile offline] [--events-dir <dir>] [--json]
+microbox run --task <command> [--profile offline] [--events-dir <dir>] [--state-dir <dir>] [--json]
+microbox stop --all [--state-dir <dir>] [--json]
 ```
 
 - `--task`: the command the agent runs inside the box.
@@ -122,6 +129,12 @@ microbox run --task <command> [--profile offline] [--events-dir <dir>] [--json]
 {"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","status":"preflight_failed","exit_code":3,"events_file":".microbox-runs/20261201T221500Z-3f9a0c1d2e4b5a69.jsonl","error":"KVM is not available: ..."}
 ```
 
-`status` is one of `succeeded`, `preflight_failed`, `agent_failed`, `internal_error` (more follow with the reserved exit codes). `error` is `null` on success.
+`status` is one of `succeeded`, `preflight_failed`, `agent_failed`, `limit_reached`, `internal_error` (more follow with the reserved exit codes). `error` is `null` on success.
+
+- `--state-dir`: host-wide state (running boxes, parallel slots). Default `$XDG_STATE_HOME/microbox`, else `~/.local/state/microbox`. Every run on a host and `stop --all` must use the same one.
+
+`stop --all` destroys every box the state directory knows, running or left over (INV-41). A run whose box is stopped ends with `internal_error` ("stopped by `microbox stop --all`"). Exit code 0 when every box is gone, 1 when one could not be destroyed (it stays tracked). `--json` prints `{"schema_version":1,"stopped":["<box id>",…],"failed":[{"box_id":…,"error":…}]}`.
+
+Before a run starts its box it destroys leftovers of earlier runs: boxes whose run ended without destroying them (crash, kill, failed destroy) (INV-42). A leftover that cannot be destroyed fails the run with `internal_error` before any box starts.
 
 There is no option to skip preflight or to run without KVM (INV-01).

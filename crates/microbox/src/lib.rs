@@ -5,6 +5,8 @@
 //! shell over it.
 
 mod events;
+mod lifecycle;
+mod limits;
 mod outcome;
 mod policy;
 mod preflight;
@@ -13,8 +15,12 @@ mod runtime;
 mod time;
 
 pub use events::{EVENT_SCHEMA_VERSION, RunId};
+pub use lifecycle::{LifecycleError, StopReport, cleanup_leftovers, running_boxes, stop_all};
+pub use limits::{LimitKind, Limits};
 pub use outcome::{ExitCode, RunOutcome, RunStatus};
 pub use policy::{EffectivePolicy, Profile, UnknownProfile};
 pub use preflight::{KvmProbe, PINNED_RUNTIME_VERSION, PreflightError};
 pub use run::{RunRequest, run};
-pub use runtime::{AgentCommand, BoxId, BoxSpec, ExecResult, RuntimeError, SandboxRuntime};
+pub use runtime::{
+    Activity, AgentCommand, BoxId, BoxSpec, ExecResult, RuntimeError, SandboxRuntime,
+};

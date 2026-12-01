@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::events::{EVENT_SCHEMA_VERSION, RunId};
+use crate::limits::LimitKind;
 use crate::preflight::PreflightError;
 
 /// The process exit codes of `microbox`. Part of the public interface: stable and documented in
@@ -21,7 +22,7 @@ pub enum ExitCode {
     PreflightFailed,
     /// The policy was rejected at load time. Reserved, produced from ticket 03.
     PolicyRejected,
-    /// A wall-clock or idle limit was hit. Reserved, produced from ticket 06.
+    /// A wall-clock or idle limit was hit; the box was destroyed and there is no patch.
     LimitReached,
     /// The patch was rejected by validation. Reserved, produced from ticket 05.
     PatchRejected,
@@ -80,6 +81,8 @@ pub enum RunStatus {
     PreflightFailed(PreflightError),
     /// The agent exited with a non-zero code.
     AgentFailed { exit_code: i32 },
+    /// A wall-clock or idle limit was hit. The box was destroyed; the run yields no patch.
+    LimitReached(LimitKind),
     /// The runtime or the CLI failed unexpectedly.
     InternalError(String),
 }
@@ -91,6 +94,7 @@ impl RunStatus {
             RunStatus::Succeeded => "succeeded",
             RunStatus::PreflightFailed(_) => "preflight_failed",
             RunStatus::AgentFailed { .. } => "agent_failed",
+            RunStatus::LimitReached(_) => "limit_reached",
             RunStatus::InternalError(_) => "internal_error",
         }
     }
@@ -101,6 +105,7 @@ impl RunStatus {
             RunStatus::Succeeded => ExitCode::Success,
             RunStatus::PreflightFailed(_) => ExitCode::PreflightFailed,
             RunStatus::AgentFailed { .. } => ExitCode::AgentFailed,
+            RunStatus::LimitReached(_) => ExitCode::LimitReached,
             RunStatus::InternalError(_) => ExitCode::InternalError,
         }
     }
@@ -112,6 +117,9 @@ impl RunStatus {
             RunStatus::PreflightFailed(e) => Some(e.to_string()),
             RunStatus::AgentFailed { exit_code } => {
                 Some(format!("agent exited with code {exit_code}"))
+            }
+            RunStatus::LimitReached(kind) => {
+                Some(format!("{kind} limit reached; the box was destroyed"))
             }
             RunStatus::InternalError(e) => Some(e.clone()),
         }

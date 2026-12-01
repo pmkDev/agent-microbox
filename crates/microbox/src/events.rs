@@ -50,6 +50,8 @@ pub(crate) enum Event {
         cli_version: &'static str,
         pinned_runtime_version: &'static str,
     },
+    /// A host-enforced limit ended the run (INV-40).
+    LimitReached { limit: &'static str, limit_ms: u64 },
     RunFinished {
         status: &'static str,
         exit_code: u8,

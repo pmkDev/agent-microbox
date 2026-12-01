@@ -2,13 +2,28 @@
 
 #![allow(dead_code)]
 
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use microbox::{
-    AgentCommand, BoxId, BoxSpec, ExecResult, KvmProbe, PINNED_RUNTIME_VERSION, Profile,
-    RunRequest, RuntimeError, SandboxRuntime,
+    Activity, AgentCommand, BoxId, BoxSpec, ExecResult, KvmProbe, Limits, PINNED_RUNTIME_VERSION,
+    Profile, RunRequest, RuntimeError, SandboxRuntime,
 };
+
+/// How the fake agent behaves once `exec` is called.
+#[derive(Debug, Clone, Default)]
+pub enum ExecMode {
+    /// Returns `Script::exec_exit_code` at once.
+    #[default]
+    Return,
+    /// A stuck agent: never returns until the box is destroyed, then reports an error.
+    HangUntilDestroyed,
+    /// Reports activity every `every` for `total`, then returns `Script::exec_exit_code`.
+    BusyFor { every: Duration, total: Duration },
+    /// The runtime crashes the run with a panic.
+    Panic,
+}
 
 /// What the fake runtime does when the run reaches each step.
 #[derive(Debug, Clone)]
@@ -16,7 +31,10 @@ pub struct Script {
     pub version: Result<String, String>,
     pub start: Result<(), String>,
     pub exec_exit_code: Result<i32, String>,
+    pub exec_mode: ExecMode,
     pub destroy: Result<(), String>,
+    /// Box id handed out by `start`.
+    pub box_id: String,
 }
 
 impl Default for Script {
@@ -25,7 +43,9 @@ impl Default for Script {
             version: Ok(PINNED_RUNTIME_VERSION.to_owned()),
             start: Ok(()),
             exec_exit_code: Ok(0),
+            exec_mode: ExecMode::Return,
             destroy: Ok(()),
+            box_id: "fake-box-1".to_owned(),
         }
     }
 }
@@ -35,26 +55,68 @@ impl Default for Script {
 pub enum Call {
     Start(BoxSpec),
     Exec(AgentCommand),
-    Destroy,
+    Destroy(BoxId),
 }
 
-/// A scriptable in-memory `SandboxRuntime`. Records what the run asked of it.
+/// A scriptable in-memory `SandboxRuntime`. Records what the run asked of it, and when.
+/// Thread-safe, so a test can drive several runs, or `stop_all`, at once.
 #[derive(Debug, Default)]
 pub struct FakeRuntime {
     script: Script,
-    calls: RefCell<Vec<Call>>,
+    calls: Mutex<Vec<(Instant, Call)>>,
+    changed: Condvar,
 }
 
 impl FakeRuntime {
     pub fn new(script: Script) -> Self {
         Self {
             script,
-            calls: RefCell::new(Vec::new()),
+            calls: Mutex::new(Vec::new()),
+            changed: Condvar::new(),
         }
     }
 
+    fn log(&self) -> MutexGuard<'_, Vec<(Instant, Call)>> {
+        self.calls.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn record(&self, call: Call) {
+        self.log().push((Instant::now(), call));
+        self.changed.notify_all();
+    }
+
     pub fn calls(&self) -> Vec<Call> {
-        self.calls.borrow().clone()
+        self.log().iter().map(|(_, c)| c.clone()).collect()
+    }
+
+    /// When the first call matching `pred` happened.
+    pub fn time_of(&self, pred: impl Fn(&Call) -> bool) -> Option<Instant> {
+        self.log().iter().find(|(_, c)| pred(c)).map(|(t, _)| *t)
+    }
+
+    /// Blocks until the agent has been started in a box; panics after `timeout`.
+    pub fn wait_until_exec(&self, timeout: Duration) {
+        self.wait_until_execs(1, timeout);
+    }
+
+    /// Blocks until `n` agents have been started; panics after `timeout`.
+    pub fn wait_until_execs(&self, n: usize, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        let mut log = self.log();
+        while log
+            .iter()
+            .filter(|(_, c)| matches!(c, Call::Exec(_)))
+            .count()
+            < n
+        {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "fake runtime: no exec within {timeout:?}");
+            log = self
+                .changed
+                .wait_timeout(log, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
     }
 
     pub fn started(&self) -> bool {
@@ -62,7 +124,25 @@ impl FakeRuntime {
     }
 
     pub fn destroyed(&self) -> bool {
-        self.calls().contains(&Call::Destroy)
+        self.calls().iter().any(|c| matches!(c, Call::Destroy(_)))
+    }
+
+    pub fn destroyed_ids(&self) -> Vec<BoxId> {
+        self.calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                Call::Destroy(id) => Some(id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn exit_code(&self) -> Result<ExecResult, RuntimeError> {
+        self.script
+            .exec_exit_code
+            .clone()
+            .map(|exit_code| ExecResult { exit_code })
+            .map_err(RuntimeError::new)
     }
 }
 
@@ -72,25 +152,57 @@ impl SandboxRuntime for FakeRuntime {
     }
 
     fn start(&self, spec: &BoxSpec) -> Result<BoxId, RuntimeError> {
-        self.calls.borrow_mut().push(Call::Start(spec.clone()));
+        let n = {
+            let mut log = self.log();
+            log.push((Instant::now(), Call::Start(spec.clone())));
+            log.iter()
+                .filter(|(_, c)| matches!(c, Call::Start(_)))
+                .count()
+        };
+        self.changed.notify_all();
+        let id = match n {
+            1 => self.script.box_id.clone(),
+            n => format!("{}-{n}", self.script.box_id),
+        };
         self.script
             .start
             .clone()
-            .map(|()| BoxId::new("fake-box-1"))
+            .map(|()| BoxId::new(id))
             .map_err(RuntimeError::new)
     }
 
-    fn exec(&self, _id: &BoxId, command: &AgentCommand) -> Result<ExecResult, RuntimeError> {
-        self.calls.borrow_mut().push(Call::Exec(command.clone()));
-        self.script
-            .exec_exit_code
-            .clone()
-            .map(|exit_code| ExecResult { exit_code })
-            .map_err(RuntimeError::new)
+    fn exec(
+        &self,
+        id: &BoxId,
+        command: &AgentCommand,
+        activity: &Activity,
+    ) -> Result<ExecResult, RuntimeError> {
+        self.record(Call::Exec(command.clone()));
+        match &self.script.exec_mode {
+            ExecMode::Return => self.exit_code(),
+            ExecMode::Panic => panic!("fake runtime crashed during exec"),
+            ExecMode::BusyFor { every, total } => {
+                let end = Instant::now() + *total;
+                while Instant::now() < end {
+                    activity.touch();
+                    std::thread::sleep(*every);
+                }
+                self.exit_code()
+            }
+            ExecMode::HangUntilDestroyed => {
+                let mut log = self.log();
+                while !log.iter().any(|(_, c)| *c == Call::Destroy(id.clone())) {
+                    log = self.changed.wait(log).unwrap_or_else(|e| e.into_inner());
+                }
+                Err(RuntimeError::new(
+                    "box destroyed while the agent was running",
+                ))
+            }
+        }
     }
 
-    fn destroy(&self, _id: &BoxId) -> Result<(), RuntimeError> {
-        self.calls.borrow_mut().push(Call::Destroy);
+    fn destroy(&self, id: &BoxId) -> Result<(), RuntimeError> {
+        self.record(Call::Destroy(id.clone()));
         self.script.destroy.clone().map_err(RuntimeError::new)
     }
 }
@@ -133,13 +245,16 @@ pub fn kvm_missing(dir: &TempDir) -> KvmProbe {
     KvmProbe::at(dir.path().join("no-such-kvm"))
 }
 
-/// A request for the default (offline) profile, writing events into `dir`.
+/// A request for the default (offline) profile with the default limits, writing events into
+/// `dir/events` and tracking boxes in `dir/state`.
 pub fn request(dir: &TempDir, kvm: KvmProbe) -> RunRequest {
     RunRequest {
         task: AgentCommand::new("echo hello"),
         profile: Profile::default(),
         events_dir: dir.path().join("events"),
         kvm,
+        state_dir: dir.path().join("state"),
+        limits: Limits::default(),
     }
 }
 

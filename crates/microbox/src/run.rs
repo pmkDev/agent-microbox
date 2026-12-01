@@ -1,9 +1,12 @@
-//! The run lifecycle: events, preflight, start, exec, destroy.
+//! The run lifecycle: events, preflight, cleanup of leftovers, a parallel slot, start, supervised
+//! exec, destroy.
 
 use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::events::{Event, EventLog, RunId};
+use crate::lifecycle::{self, Ended, RunningBox, Slot};
+use crate::limits::Limits;
 use crate::outcome::{RunOutcome, RunStatus};
 use crate::policy::Profile;
 use crate::preflight::{self, KvmProbe, PINNED_RUNTIME_VERSION};
@@ -20,12 +23,19 @@ pub struct RunRequest {
     pub events_dir: PathBuf,
     /// The KVM check. Always `/dev/kvm` in the CLI.
     pub kvm: KvmProbe,
+    /// Host-wide state directory: running boxes and parallel slots. Every run on a host, and
+    /// `stop --all`, must use the same one.
+    pub state_dir: PathBuf,
+    /// Limits of this run.
+    pub limits: Limits,
 }
 
 /// Executes one run against `runtime`.
 ///
-/// Order: open the event file and record `run_started`, preflight, start the box, run the agent,
-/// destroy the box, record `run_finished`. A run that cannot record events starts no box.
+/// Order: open the event file and record `run_started`, preflight, destroy leftovers of earlier
+/// runs, wait for a parallel slot, start the box, run the agent under the wall-clock and idle
+/// limits, destroy the box, record `run_finished`. A run that cannot record events starts no
+/// box. The box is destroyed on every exit path after its start, a panic included.
 pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
     let started = Instant::now();
     let run_id = RunId::generate();
@@ -53,9 +63,16 @@ pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
     }
 
     let version = || runtime.version().map_err(|e| e.to_string());
+    let spec = BoxSpec {
+        policy,
+        limits: request.limits,
+    };
     let mut status = match preflight::check(&request.kvm, version) {
         Err(e) => RunStatus::PreflightFailed(e),
-        Ok(()) => drive_box(&request.task, BoxSpec { policy }, runtime),
+        Ok(()) => match lifecycle::cleanup_leftovers(&request.state_dir, runtime) {
+            Err(e) => RunStatus::InternalError(e.to_string()),
+            Ok(_) => drive_box(&request, &run_id, spec, runtime, &mut log),
+        },
     };
 
     let run_finished = Event::RunFinished {
@@ -88,20 +105,58 @@ fn no_event_record(run_id: RunId, request: &RunRequest, e: std::io::Error) -> Ru
     }
 }
 
-/// Starts the box, runs the agent and destroys the box again, whatever happened in between.
-fn drive_box(task: &AgentCommand, spec: BoxSpec, runtime: &dyn SandboxRuntime) -> RunStatus {
+/// Waits for a slot, starts the box, runs the agent under the limits and destroys the box
+/// again, whatever happened in between.
+fn drive_box(
+    request: &RunRequest,
+    run_id: &RunId,
+    spec: BoxSpec,
+    runtime: &dyn SandboxRuntime,
+    log: &mut EventLog,
+) -> RunStatus {
+    // Held until the box is gone: declared first, dropped last.
+    let _slot = match Slot::acquire(&request.state_dir, request.limits.parallel_boxes) {
+        Ok(slot) => slot,
+        Err(e) => return RunStatus::InternalError(e.to_string()),
+    };
     let id = match runtime.start(&spec) {
         Ok(id) => id,
         Err(e) => return RunStatus::InternalError(format!("runtime failed to start the box: {e}")),
     };
-    let status = match runtime.exec(&id, task) {
-        Ok(r) if r.exit_code == 0 => RunStatus::Succeeded,
-        Ok(r) => RunStatus::AgentFailed {
+    let mut running = match RunningBox::track(&request.state_dir, run_id, id.clone(), runtime) {
+        Ok(running) => running,
+        Err(e) => return RunStatus::InternalError(format!("cannot track the box: {e}")),
+    };
+
+    let status = match running.supervise(&request.task, &request.limits) {
+        Ended::Exited(Ok(r)) if r.exit_code == 0 => RunStatus::Succeeded,
+        Ended::Exited(Ok(r)) => RunStatus::AgentFailed {
             exit_code: r.exit_code,
         },
-        Err(e) => RunStatus::InternalError(format!("runtime failed to run the agent: {e}")),
+        Ended::Exited(Err(e)) => {
+            RunStatus::InternalError(format!("runtime failed to run the agent: {e}"))
+        }
+        Ended::Panicked(message) => RunStatus::InternalError(format!(
+            "runtime panicked while running the agent: {message}"
+        )),
+        Ended::Stopped => {
+            RunStatus::InternalError("the box was stopped by `microbox stop --all`".to_owned())
+        }
+        Ended::Limit(kind) => {
+            let event = Event::LimitReached {
+                limit: kind.as_str(),
+                limit_ms: u64::try_from(kind.of(&request.limits).as_millis()).unwrap_or(u64::MAX),
+            };
+            match log.write(&event) {
+                Ok(()) => RunStatus::LimitReached(kind),
+                Err(e) => RunStatus::InternalError(format!(
+                    "cannot write event file {}: {e}",
+                    log.path().display()
+                )),
+            }
+        }
     };
-    match runtime.destroy(&id) {
+    match running.finish() {
         Ok(()) => status,
         // A box that may still exist outweighs whatever the agent did (INV-23).
         Err(e) => RunStatus::InternalError(format!(

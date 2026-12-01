@@ -1,14 +1,15 @@
-//! `microbox`: a thin shell over `microbox::run`. Parses arguments, picks the runtime, prints
-//! the outcome and maps it to a documented exit code.
+//! `microbox`: a thin shell over `microbox::run` and `microbox::stop_all`. Parses arguments,
+//! picks the runtime, prints the outcome and maps it to a documented exit code.
 
 mod args;
 mod runtime;
 
+use std::path::PathBuf;
 use std::process::ExitCode as ProcessExitCode;
 
-use microbox::{ExitCode, KvmProbe, RunRequest, run};
+use microbox::{ExitCode, KvmProbe, Limits, RunRequest, run, stop_all};
 
-use crate::args::{Command, RunArgs, USAGE};
+use crate::args::{Command, RunArgs, StopArgs, USAGE};
 
 fn main() -> ProcessExitCode {
     let code = match args::parse(std::env::args().skip(1)) {
@@ -17,6 +18,7 @@ fn main() -> ProcessExitCode {
             ExitCode::Success
         }
         Ok(Command::Run(run_args)) => run_command(run_args),
+        Ok(Command::StopAll(stop_args)) => stop_command(stop_args),
         Err(e) => {
             eprintln!("microbox: {e}\n\n{USAGE}");
             ExitCode::Usage
@@ -25,13 +27,38 @@ fn main() -> ProcessExitCode {
     ProcessExitCode::from(code.code())
 }
 
+/// The host-wide state directory: `$XDG_STATE_HOME/microbox`, else `~/.local/state/microbox`.
+/// Every run on the host and `stop --all` must agree on it.
+fn state_dir(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
+    if let Some(dir) = explicit {
+        return Ok(dir);
+    }
+    let non_empty = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+    if let Some(state) = non_empty("XDG_STATE_HOME") {
+        return Ok(PathBuf::from(state).join("microbox"));
+    }
+    if let Some(home) = non_empty("HOME") {
+        return Ok(PathBuf::from(home).join(".local/state/microbox"));
+    }
+    Err("cannot find a state directory: set HOME or XDG_STATE_HOME, or pass --state-dir".into())
+}
+
 fn run_command(args: RunArgs) -> ExitCode {
+    let state_dir = match state_dir(args.state_dir) {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("microbox: {e}");
+            return ExitCode::Usage;
+        }
+    };
     let request = RunRequest {
         task: args.task,
         profile: args.profile,
         events_dir: args.events_dir,
         // Always the real device: there is no way to run without KVM (INV-01).
         kvm: KvmProbe::default(),
+        state_dir,
+        limits: Limits::default(),
     };
     let outcome = run(request, &runtime::HostRuntime);
     if args.json {
@@ -50,4 +77,28 @@ fn run_command(args: RunArgs) -> ExitCode {
         }
     }
     outcome.exit_code()
+}
+
+fn stop_command(args: StopArgs) -> ExitCode {
+    let state_dir = match state_dir(args.state_dir) {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("microbox: {e}");
+            return ExitCode::Usage;
+        }
+    };
+    let report = stop_all(&state_dir, &runtime::HostRuntime);
+    if args.json {
+        println!("{}", report.summary_json());
+    } else {
+        eprintln!("microbox: stopped {} box(es)", report.stopped.len());
+        for (id, error) in &report.failed {
+            eprintln!("microbox: cannot stop box {}: {error}", id.as_str());
+        }
+    }
+    if report.is_complete() {
+        ExitCode::Success
+    } else {
+        ExitCode::InternalError
+    }
 }
