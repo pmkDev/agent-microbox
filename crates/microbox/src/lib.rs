@@ -13,7 +13,8 @@ mod runtime;
 mod time;
 
 pub use events::{
-    Denial, DenialKind, EVENT_SCHEMA_VERSION, EgressAllowed, EgressEvent, RunId, RuntimeLogParser,
+    Denial, DenialGroup, DenialKind, EVENT_SCHEMA_VERSION, EgressAllowed, EgressEvent,
+    EventsReport, EventsReportError, RunId, RuntimeLogParser,
 };
 pub use outcome::{ExitCode, RunOutcome, RunStatus};
 pub use policy::{EffectivePolicy, Profile, UnknownProfile};

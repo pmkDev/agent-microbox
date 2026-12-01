@@ -11,8 +11,10 @@ use std::time::SystemTime;
 
 use serde::Serialize;
 
+mod report;
 mod runtime_log;
 
+pub use report::{DenialGroup, EventsReport, EventsReportError};
 pub use runtime_log::{Denial, DenialKind, EgressAllowed, EgressEvent, RuntimeLogParser};
 
 /// Version of the event schema. A breaking change to any event bumps it (INV-51).
