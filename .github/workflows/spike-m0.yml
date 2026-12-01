@@ -1,0 +1,159 @@
+# M0 KVM spike (ticket #4). Exploratory: every probe records its result instead of
+# failing the job, and the report is posted as a comment on issue #4.
+# To be removed or replaced by the real L2 workflow (ticket #14).
+name: spike-m0
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/spike-m0.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: spike-m0
+  cancel-in-progress: true
+
+jobs:
+  spike:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: write
+    env:
+      MSB_VERSION: "0.8.4"
+      REPORT: ${{ runner.temp }}/report.md
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Enable KVM for the runner user
+        run: |
+          set -u
+          {
+            echo "## M0 KVM spike report"
+            echo
+            echo "- Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo "- Commit: \`${{ github.sha }}\`"
+            echo "- Runner: \`$(uname -srm)\`, \`$(. /etc/os-release && echo "$PRETTY_NAME")\`, $(nproc) vCPU, $(free -g | awk '/Mem:/{print $2}') GiB RAM"
+            echo
+            echo "### 1. KVM"
+          } >> "$REPORT"
+          ls -l /dev/kvm >> "$REPORT" 2>&1 || echo "**/dev/kvm missing**" >> "$REPORT"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sleep 1
+          { echo '```'; ls -l /dev/kvm 2>&1; test -r /dev/kvm -a -w /dev/kvm && echo "kvm: read/write OK for $(id -un)" || echo "kvm: NOT accessible"; echo '```'; } >> "$REPORT"
+
+      - name: Install microsandbox
+        run: |
+          set -u
+          echo "### 2. Install microsandbox ${MSB_VERSION}" >> "$REPORT"
+          curl -fsSL https://install.microsandbox.dev -o install.sh
+          echo "- installer sha256: \`$(sha256sum install.sh | cut -d' ' -f1)\`" >> "$REPORT"
+          sh install.sh --version "${MSB_VERSION}" > install.log 2>&1; rc=$?
+          for d in "$HOME/.local/bin" "$HOME/.microsandbox/bin" /usr/local/bin; do [ -d "$d" ] && echo "$d" >> "$GITHUB_PATH"; done
+          export PATH="$HOME/.local/bin:$HOME/.microsandbox/bin:$PATH"
+          { echo "- installer exit code: $rc"; echo "- msb: \`$(command -v msb || echo missing)\` \`$(msb --version 2>&1 | head -1)\`"; echo; echo '<details><summary>install log</summary>'; echo; echo '```'; tail -n 40 install.log; echo '```'; echo '</details>'; echo; } >> "$REPORT"
+          mkdir -p "$HOME/.microsandbox"
+          echo '{ "log_level": "debug" }' > "$HOME/.microsandbox/config.json"
+
+      - name: Boot a default-deny box and probe egress
+        run: |
+          set -u
+          echo "### 3. Default-deny box and egress probes" >> "$REPORT"
+          mkdir -p "$RUNNER_TEMP/ws" && echo "hello from host" > "$RUNNER_TEMP/ws/README.txt"
+          start=$(date +%s.%N)
+          msb create alpine --name spike \
+            --net-default deny \
+            --net-rule "deny@blocked.example.net,allow@dns,allow@example.org" \
+            --mount-dir "$RUNNER_TEMP/ws:/work/lower:ro,noexec" > create.log 2>&1; rc=$?
+          end=$(date +%s.%N)
+          { echo "- \`msb create\` exit code: $rc, boot time: $(awk "BEGIN{printf \"%.1f\", $end-$start}") s"; echo '```'; tail -n 20 create.log; echo '```'; } >> "$REPORT"
+          probe() {
+            local label="$1"; shift
+            local out; out=$(timeout 30 msb exec spike -- sh -c "$*" 2>&1); local prc=$?
+            { echo "**$label** (exit $prc): \`$*\`"; echo '```'; echo "$out" | tail -n 8; echo '```'; } >> "$REPORT"
+          }
+          probe "DNS, no domain rule" "nslookup example.com"
+          probe "DNS, explicitly denied domain" "nslookup blocked.example.net"
+          probe "HTTPS, not allowed" "wget -q -T 10 -O- https://example.com | head -c 200"
+          probe "HTTP, not allowed" "wget -q -T 10 -O- http://example.com | head -c 200"
+          probe "HTTPS, allowed hostname (positive control)" "wget -q -T 10 -O- https://example.org | head -c 200"
+          probe "UDP to 1.1.1.1:123" "echo x | nc -u -w 2 1.1.1.1 123; echo nc-rc=\$?"
+          probe "ICMP to 1.1.1.1" "ping -c 1 -W 3 1.1.1.1"
+          probe "raw TCP to 1.1.1.1:22" "nc -w 3 1.1.1.1 22 </dev/null; echo nc-rc=\$?"
+          probe "metadata endpoint" "wget -q -T 5 -O- http://169.254.169.254/ | head -c 100"
+
+      - name: Workspace - read-only mount and overlayfs in the guest
+        run: |
+          set -u
+          echo "### 4. Read-only workspace and overlayfs" >> "$REPORT"
+          probe() {
+            local label="$1"; shift
+            local out; out=$(timeout 60 msb exec spike -- sh -c "$*" 2>&1); local prc=$?
+            { echo "**$label** (exit $prc)"; echo '```'; echo "$out" | tail -n 12; echo '```'; } >> "$REPORT"
+          }
+          probe "guest kernel, filesystems" "uname -a; grep -E 'overlay|virtiofs' /proc/filesystems; mount | grep /work"
+          probe "write to read-only lower dir (must fail)" "echo x > /work/lower/evil.txt; echo write-rc=\$?"
+          probe "overlay on top of lower" "mkdir -p /var/tmp/up /var/tmp/wk /work/repo && mount -t overlay overlay -o lowerdir=/work/lower,upperdir=/var/tmp/up,workdir=/var/tmp/wk /work/repo; echo mount-rc=\$?; echo changed > /work/repo/README.txt; echo new > /work/repo/new.txt; ls -la /work/repo; cat /work/repo/README.txt; ls -la /var/tmp/up"
+          { echo "**host view of lower dir after guest writes (must be unchanged)**"; echo '```'; ls -la "$RUNNER_TEMP/ws"; cat "$RUNNER_TEMP/ws/README.txt"; echo '```'; } >> "$REPORT"
+
+      - name: Copy-in benchmark
+        run: |
+          set -u
+          echo "### 5. Copy-in benchmark" >> "$REPORT"
+          echo "| repo | files | size | tar stream via exec stdin | cp from RO mount inside guest |" >> "$REPORT"
+          echo "|---|---|---|---|---|" >> "$REPORT"
+          gen() { # dir files bytes_per_file
+            mkdir -p "$1"; python3 - "$1" "$2" "$3" <<'PY'
+          import os, sys
+          d, n, b = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+          blob = os.urandom(b)
+          for i in range(n):
+              sub = os.path.join(d, f"d{i // 500:04d}")
+              os.makedirs(sub, exist_ok=True)
+              with open(os.path.join(sub, f"f{i:06d}.txt"), "wb") as f:
+                  f.write(blob)
+          PY
+          }
+          for spec in "small 2000 10000" "medium 50000 8000" "large 150000 10000"; do
+            set -- $spec; name=$1; n=$2; b=$3; src="$RUNNER_TEMP/bench-$name"
+            gen "$src" "$n" "$b"
+            size=$(du -sh "$src" | cut -f1)
+            msb create alpine --name "bench-$name" --net-default deny --mount-dir "$src:/work/lower:ro,noexec" > /dev/null 2>&1
+            t0=$(date +%s.%N)
+            tar -C "$src" -cf - . | timeout 900 msb exec "bench-$name" -- sh -c "mkdir -p /var/tmp/tarcopy && tar -C /var/tmp/tarcopy -xf - && find /var/tmp/tarcopy -type f | wc -l" > tar.out 2>&1; trc=$?
+            t1=$(date +%s.%N)
+            timeout 900 msb exec "bench-$name" -- sh -c "rm -rf /var/tmp/tarcopy; cp -a /work/lower /var/tmp/cpcopy && find /var/tmp/cpcopy -type f | wc -l" > cp.out 2>&1; crc=$?
+            t2=$(date +%s.%N)
+            echo "| $name | $n | $size | $(awk "BEGIN{printf \"%.1f\", $t1-$t0}") s (exit $trc, files: $(tail -n1 tar.out)) | $(awk "BEGIN{printf \"%.1f\", $t2-$t1}") s (exit $crc, files: $(tail -n1 cp.out)) |" >> "$REPORT"
+            msb rm -f "bench-$name" > /dev/null 2>&1 || msb rm "bench-$name" > /dev/null 2>&1 || true
+            rm -rf "$src"
+          done
+
+      - name: Collect runtime logs (fixtures)
+        if: always()
+        run: |
+          set -u
+          echo "### 6. Host-side runtime logs" >> "$REPORT"
+          msb stop spike > /dev/null 2>&1 || true
+          { echo "- log files:"; echo '```'; find "$HOME/.microsandbox" -name '*.log' -printf '%p %s bytes\n' 2>/dev/null | head -20; echo '```'; } >> "$REPORT"
+          rt=$(find "$HOME/.microsandbox" -path '*spike*' -name 'runtime.log' 2>/dev/null | head -1)
+          { echo "**Denial-related lines** from \`${rt:-runtime.log not found}\`:"; echo '```'
+            [ -n "$rt" ] && grep -i -E 'denied|refused|deny|policy|violation' "$rt" | head -n 60
+            echo '```'
+            echo '<details><summary>msb logs --source system (last 80 lines)</summary>'; echo; echo '```'
+            msb logs spike --source system 2>&1 | tail -n 80
+            echo '```'; echo '</details>'; } >> "$REPORT"
+          msb rm spike > /dev/null 2>&1 || true
+
+      - name: Post report to issue 4
+        if: always()
+        run: |
+          set -u
+          head -c 60000 "$REPORT" > report-trimmed.md
+          cat report-trimmed.md >> "$GITHUB_STEP_SUMMARY"
+          gh issue comment 4 --body-file report-trimmed.md
