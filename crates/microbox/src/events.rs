@@ -18,6 +18,7 @@ pub use report::{DenialGroup, EventsReport, EventsReportError};
 pub use runtime_log::{Denial, DenialKind, EgressAllowed, EgressEvent, RuntimeLogParser};
 
 use crate::policy::EffectivePolicy;
+use crate::secrets::Redactor;
 
 /// Version of the event schema. A breaking change to any event bumps it (INV-51).
 pub const EVENT_SCHEMA_VERSION: u32 = 1;
@@ -97,6 +98,7 @@ pub(crate) struct EventLog {
     run_id: RunId,
     path: PathBuf,
     file: File,
+    redactor: Redactor,
 }
 
 impl EventLog {
@@ -112,11 +114,17 @@ impl EventLog {
             run_id: run_id.clone(),
             path,
             file,
+            redactor: Redactor::default(),
         })
     }
 
     pub(crate) fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// From now on, every record passes `redactor` before it is written (INV-22).
+    pub(crate) fn set_redactor(&mut self, redactor: Redactor) {
+        self.redactor = redactor;
     }
 
     pub(crate) fn write(&mut self, event: &Event) -> io::Result<()> {
@@ -126,9 +134,9 @@ impl EventLog {
             ts: crate::time::rfc3339(SystemTime::now()),
             event,
         };
-        let mut line = serde_json::to_vec(&record)?;
-        line.push(b'\n');
-        self.file.write_all(&line)?;
+        let mut line = self.redactor.redact(&serde_json::to_string(&record)?);
+        line.push('\n');
+        self.file.write_all(line.as_bytes())?;
         self.file.flush()
     }
 }

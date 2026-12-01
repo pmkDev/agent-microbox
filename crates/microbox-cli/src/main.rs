@@ -6,7 +6,9 @@ mod runtime;
 
 use std::process::ExitCode as ProcessExitCode;
 
-use microbox::{EventsReport, ExitCode, KvmProbe, RunRequest, run};
+use microbox::{
+    EventsReport, ExitCode, HostEnv, Keepassxc, KvmProbe, RunRequest, SecretProviders, run,
+};
 
 use crate::args::{Command, EventsArgs, RunArgs, USAGE};
 
@@ -33,6 +35,13 @@ fn run_command(args: RunArgs) -> ExitCode {
         events_dir: args.events_dir,
         // Always the real device: there is no way to run without KVM (INV-01).
         kvm: KvmProbe::default(),
+        secrets: SecretProviders {
+            // The env provider removes what it reads from this snapshot; processes started for
+            // secrets get the snapshot, not this process's environment.
+            env: HostEnv::from_process(),
+            keepassxc: args.keepassxc_db.map(Keepassxc::new),
+            source_overrides: args.secret_sources,
+        },
     };
     let outcome = run(request, &runtime::HostRuntime);
     if args.json {

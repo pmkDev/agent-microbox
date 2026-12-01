@@ -6,8 +6,8 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use microbox::{
-    AgentCommand, BoxId, BoxSpec, ExecResult, KvmProbe, PINNED_RUNTIME_VERSION, PolicyRequest,
-    RunRequest, RuntimeError, SandboxRuntime,
+    AgentCommand, BoxId, BoxSpec, ExecResult, HostEnv, KvmProbe, PINNED_RUNTIME_VERSION,
+    PolicyRequest, RunRequest, RuntimeError, SandboxRuntime, SecretProviders,
 };
 
 /// What the fake runtime does when the run reaches each step.
@@ -143,13 +143,18 @@ pub fn kvm_missing(dir: &TempDir) -> KvmProbe {
     KvmProbe::at(dir.path().join("no-such-kvm"))
 }
 
-/// A request for the default (offline) profile, writing events into `dir`.
+/// A request for the default (offline) profile, writing events into `dir`. The CLI environment
+/// holds a dummy `CLAUDE_CODE_OAUTH_TOKEN`, so runs selecting `llm-anthropic` can load it.
 pub fn request(dir: &TempDir, kvm: KvmProbe) -> RunRequest {
     RunRequest {
         task: AgentCommand::new("echo hello"),
         policy: PolicyRequest::default(),
         events_dir: dir.path().join("events"),
         kvm,
+        secrets: SecretProviders {
+            env: HostEnv::from_vars([("CLAUDE_CODE_OAUTH_TOKEN", "dummy-secret-0000")]),
+            ..SecretProviders::default()
+        },
     }
 }
 

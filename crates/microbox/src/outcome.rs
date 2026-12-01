@@ -7,6 +7,7 @@ use serde::Serialize;
 use crate::events::{EVENT_SCHEMA_VERSION, RunId};
 use crate::policy::PolicyError;
 use crate::preflight::PreflightError;
+use crate::secrets::Redactor;
 
 /// The process exit codes of `microbox`. Part of the public interface: stable and documented in
 /// `docs/configuration.md`. Never renumber; only add.
@@ -107,6 +108,16 @@ impl RunStatus {
             RunStatus::PreflightFailed(_) => ExitCode::PreflightFailed,
             RunStatus::AgentFailed { .. } => ExitCode::AgentFailed,
             RunStatus::InternalError(_) => ExitCode::InternalError,
+        }
+    }
+
+    /// The status with every known secret value removed from its message (INV-22). Only
+    /// internal errors can carry one: policy and preflight failures happen before any value is
+    /// loaded, and secret load errors never include a value.
+    pub(crate) fn redacted(self, redactor: &Redactor) -> Self {
+        match self {
+            RunStatus::InternalError(e) => RunStatus::InternalError(redactor.redact(&e)),
+            other => other,
         }
     }
 

@@ -8,6 +8,7 @@ use crate::outcome::{RunOutcome, RunStatus};
 use crate::policy::{EffectivePolicy, PolicyRequest};
 use crate::preflight::{self, KvmProbe, PINNED_RUNTIME_VERSION};
 use crate::runtime::{AgentCommand, BoxId, BoxSpec, SandboxRuntime};
+use crate::secrets::{Redactor, SecretProviders};
 
 /// Everything one run needs from its caller.
 #[derive(Debug, Clone)]
@@ -20,14 +21,17 @@ pub struct RunRequest {
     pub events_dir: PathBuf,
     /// The KVM check. Always `/dev/kvm` in the CLI.
     pub kvm: KvmProbe,
+    /// Where the values of the policy's secrets come from on this host.
+    pub secrets: SecretProviders,
 }
 
 /// Executes one run against `runtime`.
 ///
-/// Order: open the event file, load the effective policy, record `run_started`, preflight, start
-/// the box, run the agent, destroy the box, record `run_finished`. A run that cannot record events
-/// or whose policy is rejected starts no box.
-pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
+/// Order: open the event file, load the effective policy, record `run_started`, preflight, load
+/// the secrets, start the box, run the agent, destroy the box, record `run_finished`. A run that
+/// cannot record events, whose policy is rejected or whose secrets cannot be loaded starts no
+/// box. Once secrets are loaded, every event and the returned outcome pass the redactor (INV-22).
+pub fn run(mut request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
     let started = Instant::now();
     let run_id = RunId::generate();
 
@@ -58,7 +62,15 @@ pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
     let version = || runtime.version().map_err(|e| e.to_string());
     let status = match preflight::check(&request.kvm, version) {
         Err(e) => RunStatus::PreflightFailed(e),
-        Ok(()) => drive_box(&request.task, BoxSpec { policy }, runtime, &mut log),
+        Ok(()) => match request.secrets.load(policy.secrets()) {
+            Err(e) => RunStatus::PolicyRejected(e.into()),
+            Ok(secrets) => {
+                let redactor = Redactor::new(&secrets);
+                log.set_redactor(redactor.clone());
+                let spec = BoxSpec { policy, secrets };
+                drive_box(&request.task, spec, runtime, &mut log).redacted(&redactor)
+            }
+        },
     };
     finish(log, run_id, started, status)
 }

@@ -7,6 +7,7 @@
 use std::fmt;
 
 use crate::policy::EffectivePolicy;
+use crate::secrets::{SecretBinding, guest_env};
 
 /// Everything the runtime needs to start one box.
 ///
@@ -15,6 +16,18 @@ use crate::policy::EffectivePolicy;
 pub struct BoxSpec {
     /// Egress and related rules the runtime enforces for this box.
     pub policy: EffectivePolicy,
+    /// Loaded secrets with their placeholders. The runtime puts [`BoxSpec::guest_env`] into the
+    /// guest and substitutes each value only in the bound headers of requests to the bound hosts
+    /// (INV-20). `Debug` never shows a value.
+    pub secrets: Vec<SecretBinding>,
+}
+
+impl BoxSpec {
+    /// The secret-related environment of the guest: each secret's name with its placeholder,
+    /// never a value (INV-20).
+    pub fn guest_env(&self) -> Vec<(String, String)> {
+        guest_env(&self.secrets)
+    }
 }
 
 /// Opaque handle of a started box, issued by the runtime.

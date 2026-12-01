@@ -80,6 +80,23 @@ fn an_unknown_option_is_a_usage_error() {
 }
 
 #[test]
+fn a_malformed_secret_source_is_a_usage_error_that_does_not_echo_it() {
+    for spec in [
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN=dummy-secret-0000",
+    ] {
+        let out = microbox(&["run", "--task", "x", "--secret-source", spec]);
+        assert_eq!(out.status.code(), Some(2), "{spec}: {out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            stderr.contains("--secret-source") || stderr.contains("source"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("dummy-secret-0000"), "{stderr}");
+    }
+}
+
+#[test]
 fn an_unknown_profile_is_a_usage_error() {
     let out = microbox(&["run", "--task", "x", "--profile", "everything"]);
     assert_eq!(out.status.code(), Some(2));

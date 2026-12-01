@@ -59,6 +59,9 @@ pub enum PolicyError {
     /// A selected profile does not exist.
     #[error("unknown profile `{0}` (known: offline, llm-anthropic)")]
     UnknownProfile(String),
+    /// A secret the effective policy references could not be loaded on this host.
+    #[error(transparent)]
+    Secret(#[from] crate::secrets::SecretError),
     /// The project policy could not be read from the base commit.
     #[error("cannot read {PROJECT_POLICY_FILE} from base commit `{rev}`: {message}")]
     BaseCommit { rev: String, message: String },

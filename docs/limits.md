@@ -24,6 +24,10 @@ What agent-microbox does **not** protect against, and what the PoC deliberately 
 ## Credential limits
 
 - **Header-only, long-lived credentials.** API keys and Claude Code `setup-token` tokens work. Interactive OAuth logins that refresh inside the guest do not, by design. Agents with subscription logins and no long-lived token (e.g. Codex with ChatGPT login) need host-side refresh later.
+- **The redactor matches exact values.** It replaces a loaded value as is and in its JSON-escaped form. A value the runtime or a tool transformed (base64, split across lines, partially printed) is not recognised.
+- **The `env` provider cannot clear the CLI's own process environment.** Changing it is `unsafe` in Rust 2024 and `unsafe` is forbidden here. The value is removed from the CLI's environment snapshot, and processes started for secrets get that snapshot; any other child process must be started with `HostEnv::command` to be covered (today `git` for the base commit inherits the full environment). In CI, set the variable only for the `microbox` step.
+- **Token-shape detection is a heuristic.** It catches common credential formats and long letter-digit runs; a value without either shape (e.g. a short password) in config is not detected.
+- **The `keepassxc-cli` session protocol is tested against a fake.** Prompt and output handling of the real `keepassxc-cli open` session is to be confirmed in an L2 or L3 run.
 
 ## Not in the PoC
 

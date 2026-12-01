@@ -1,18 +1,22 @@
 //! Command-line parsing with the standard library only (keeps argument parsers out of the TCB
 //! while the surface is this small).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use microbox::{AgentCommand, BaseCommit, PolicyRequest, profile_names};
+use microbox::{AgentCommand, BaseCommit, PolicyRequest, SecretSource, profile_names};
 
 pub const USAGE: &str = "\
 Usage:
-  microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>] [--json]
+  microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>]
+               [--keepassxc-db <file>] [--secret-source <NAME>=<source>]... [--json]
   microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
   microbox --help
 
 Runs a coding agent inside a box (microVM). Profiles: offline (default), llm-anthropic.
 --base reads the project policy (.microbox.toml) from that commit of the current repository.
+--secret-source reads a policy secret from another source on this host (env:<VAR>,
+keepassxc:<entry>); --keepassxc-db names the database for keepassxc sources.
 Exit codes: docs/configuration.md.
 ";
 
@@ -30,6 +34,8 @@ pub struct RunArgs {
     pub task: AgentCommand,
     pub policy: PolicyRequest,
     pub events_dir: PathBuf,
+    pub keepassxc_db: Option<PathBuf>,
+    pub secret_sources: BTreeMap<String, SecretSource>,
     pub json: bool,
 }
 
@@ -69,10 +75,23 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
     let mut task = None;
     let mut policy = PolicyRequest::default();
     let mut events_dir = PathBuf::from(DEFAULT_EVENTS_DIR);
+    let mut keepassxc_db = None;
+    let mut secret_sources = BTreeMap::new();
     let mut json = false;
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or(format!("`{name}` needs a value"));
         match arg.as_str() {
+            "--keepassxc-db" => keepassxc_db = Some(PathBuf::from(value("--keepassxc-db")?)),
+            "--secret-source" => {
+                let spec = value("--secret-source")?;
+                let (name, source) = spec
+                    .split_once('=')
+                    .ok_or("`--secret-source` needs `<NAME>=<source>`")?;
+                let source = SecretSource::parse(source, name)?;
+                if secret_sources.insert(name.to_owned(), source).is_some() {
+                    return Err(format!("`--secret-source` names `{name}` twice"));
+                }
+            }
             "--task" => task = Some(AgentCommand::new(value("--task")?)),
             "--profile" => {
                 let name = value("--profile")?;
@@ -101,6 +120,8 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
         task,
         policy,
         events_dir,
+        keepassxc_db,
+        secret_sources,
         json,
     })
 }

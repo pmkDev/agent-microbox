@@ -39,7 +39,7 @@ Run any coding agent on real tasks with full permissions while guaranteeing, fro
 2. **Resolve policy**: load profiles, read `.microbox.toml` from the base commit, merge, validate (default-deny, hostname rules only, `reason` on every entry).
 3. **Verify image**: pinned digest, cosign signature identity.
 4. **Prepare workspace**: clean worktree of the base commit.
-5. **Load secrets**: resolve references through providers; register values with the redactor.
+5. **Load secrets**: resolve references through providers (after preflight, so no password is asked on an unfit host); register values with the redactor, which filters every event, error and summary from then on. The runtime receives bindings (placeholder, value, hosts, headers); the guest sees placeholders only.
 6. **Hook `pre-start`**: may block.
 7. **Start box**: runtime gets policy (TLS interception on for allowed hostnames), placeholders, limits; no host mounts. The workspace is streamed in as a tar archive.
 8. **Run**: the agent works on the task. The CLI turns runtime denials into events; `on-violation` hooks fire.

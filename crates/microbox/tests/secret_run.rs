@@ -1,0 +1,186 @@
+//! L1: secrets through the main seam. The runtime receives bindings, the guest-facing environment
+//! holds placeholders only (INV-20, L1 part), and no loaded value reaches the event file, the
+//! `--json` summary or an error message (INV-22). The dummy value is `dummy-secret-0000`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use microbox::{BoxSpec, ExitCode, HostEnv, RunOutcome, RunRequest, run};
+use support::{Call, FakeRuntime, Script, TempDir, kvm_present, request};
+
+const DUMMY: &str = "dummy-secret-0000";
+
+fn anthropic_request(dir: &TempDir) -> RunRequest {
+    let mut req = request(dir, kvm_present(dir));
+    req.policy.profiles = vec!["llm-anthropic".to_owned()];
+    req.secrets.env = HostEnv::from_vars([("CLAUDE_CODE_OAUTH_TOKEN", DUMMY)]);
+    req
+}
+
+fn started_spec(runtime: &FakeRuntime) -> BoxSpec {
+    runtime
+        .calls()
+        .into_iter()
+        .find_map(|c| match c {
+            Call::Start(spec) => Some(spec),
+            _ => None,
+        })
+        .expect("the box was started")
+}
+
+/// Everything a run puts out: the event file, the `--json` summary and the error message.
+fn all_output(outcome: &RunOutcome) -> String {
+    let events = std::fs::read_to_string(outcome.events_file.as_ref().unwrap()).unwrap();
+    format!(
+        "{events}\n{}\n{}",
+        outcome.summary_json(),
+        outcome.status.error().unwrap_or_default()
+    )
+}
+
+#[test]
+fn the_runtime_receives_the_binding_and_the_guest_env_holds_the_placeholder_only() {
+    let dir = TempDir::new("secret-binding");
+    let runtime = FakeRuntime::new(Script::default());
+
+    let outcome = run(anthropic_request(&dir), &runtime);
+
+    assert_eq!(outcome.exit_code(), ExitCode::Success);
+    let spec = started_spec(&runtime);
+    assert_eq!(spec.secrets.len(), 1);
+    let binding = &spec.secrets[0];
+    assert_eq!(binding.name, "CLAUDE_CODE_OAUTH_TOKEN");
+    assert_eq!(binding.value.expose(), DUMMY);
+    let hosts: Vec<&str> = binding.hosts.iter().map(|h| h.as_str()).collect();
+    assert_eq!(hosts, ["api.anthropic.com"]);
+    assert_eq!(binding.headers, ["Authorization"]);
+
+    let guest_env = spec.guest_env();
+    assert_eq!(
+        guest_env,
+        vec![(
+            "CLAUDE_CODE_OAUTH_TOKEN".to_owned(),
+            binding.placeholder.clone()
+        )]
+    );
+    assert!(guest_env.iter().all(|(_, v)| !v.contains(DUMMY)));
+}
+
+#[test]
+fn a_successful_run_records_the_reference_but_never_the_value() {
+    let dir = TempDir::new("secret-ok");
+    let runtime = FakeRuntime::new(Script::default());
+
+    let outcome = run(anthropic_request(&dir), &runtime);
+
+    let output = all_output(&outcome);
+    assert!(output.contains("env:CLAUDE_CODE_OAUTH_TOKEN"), "{output}");
+    assert!(!output.contains(DUMMY), "{output}");
+}
+
+#[test]
+fn a_value_in_the_runtime_log_is_redacted_in_the_event_file() {
+    let dir = TempDir::new("secret-log");
+    let line = format!(
+        "2026-12-01T22:06:13.037122Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain={DUMMY}.exfil.example.net"
+    );
+    let runtime = FakeRuntime::new(Script {
+        runtime_log: Ok(vec![line]),
+        ..Script::default()
+    });
+
+    let outcome = run(anthropic_request(&dir), &runtime);
+
+    let output = all_output(&outcome);
+    assert!(!output.contains(DUMMY), "{output}");
+    assert!(
+        output.contains("[redacted:CLAUDE_CODE_OAUTH_TOKEN].exfil.example.net"),
+        "{output}"
+    );
+}
+
+#[test]
+fn a_value_in_a_runtime_error_is_redacted_everywhere() {
+    for script in [
+        Script {
+            exec_exit_code: Err(format!("exec failed, env was {DUMMY}")),
+            ..Script::default()
+        },
+        Script {
+            start: Err(format!("start failed: token {DUMMY} rejected")),
+            ..Script::default()
+        },
+        Script {
+            runtime_log: Err(format!("log unreadable near {DUMMY}")),
+            ..Script::default()
+        },
+        Script {
+            destroy: Err(format!("destroy failed: {DUMMY}")),
+            ..Script::default()
+        },
+    ] {
+        let dir = TempDir::new("secret-error");
+        let runtime = FakeRuntime::new(script);
+
+        let outcome = run(anthropic_request(&dir), &runtime);
+
+        assert_eq!(outcome.exit_code(), ExitCode::InternalError);
+        let output = all_output(&outcome);
+        assert!(!output.contains(DUMMY), "{output}");
+        assert!(
+            outcome
+                .status
+                .error()
+                .unwrap()
+                .contains("[redacted:CLAUDE_CODE_OAUTH_TOKEN]"),
+            "{output}"
+        );
+        assert!(!format!("{outcome:?}").contains(DUMMY));
+    }
+}
+
+#[test]
+fn a_missing_secret_rejects_the_run_before_any_box_starts() {
+    let dir = TempDir::new("secret-missing");
+    let runtime = FakeRuntime::new(Script::default());
+    let mut req = anthropic_request(&dir);
+    req.secrets.env = HostEnv::default();
+
+    let outcome = run(req, &runtime);
+
+    assert_eq!(outcome.exit_code(), ExitCode::PolicyRejected);
+    assert!(!runtime.started());
+    let error = outcome.status.error().unwrap();
+    assert!(error.contains("CLAUDE_CODE_OAUTH_TOKEN"), "{error}");
+    let events = support::read_events(outcome.events_file.as_ref().unwrap());
+    let last = events.last().unwrap();
+    assert_eq!(last["type"], "run_finished");
+    assert_eq!(last["status"], "policy_rejected");
+}
+
+#[test]
+fn secrets_are_not_loaded_when_preflight_fails() {
+    let dir = TempDir::new("secret-preflight");
+    let runtime = FakeRuntime::new(Script::default());
+    let mut req = anthropic_request(&dir);
+    req.kvm = support::kvm_missing(&dir);
+    req.secrets.env = HostEnv::default();
+
+    let outcome = run(req, &runtime);
+
+    assert_eq!(outcome.exit_code(), ExitCode::PreflightFailed);
+}
+
+#[test]
+fn neither_the_request_nor_the_box_spec_prints_a_value_in_debug_output() {
+    let dir = TempDir::new("secret-debug");
+    let req = anthropic_request(&dir);
+    assert!(!format!("{req:?}").contains(DUMMY));
+
+    let runtime = FakeRuntime::new(Script::default());
+    run(req, &runtime);
+    let spec = started_spec(&runtime);
+    assert!(!format!("{spec:?}").contains(DUMMY), "{spec:?}");
+    assert!(!format!("{:?}", runtime.calls()).contains(DUMMY));
+}
