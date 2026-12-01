@@ -6,6 +6,7 @@
 
 mod events;
 mod outcome;
+mod patch;
 mod policy;
 mod preflight;
 mod run;
@@ -14,6 +15,10 @@ mod time;
 
 pub use events::{EVENT_SCHEMA_VERSION, RunId};
 pub use outcome::{ExitCode, RunOutcome, RunStatus};
+pub use patch::{
+    DEFAULT_PATCH_LIMIT_BYTES, PatchRejection, RejectReason, UntrustedPatch, ValidatedPatch,
+    Violation, validate_patch,
+};
 pub use policy::{EffectivePolicy, Profile, UnknownProfile};
 pub use preflight::{KvmProbe, PINNED_RUNTIME_VERSION, PreflightError};
 pub use run::{RunRequest, run};
