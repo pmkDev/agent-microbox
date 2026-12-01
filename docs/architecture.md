@@ -68,6 +68,8 @@ See [ADR-0001](adr/0001-the-box-is-the-boundary.md) and [SECURITY_INVARIANTS.md]
 
 `microbox-base` → `microbox-claude` (PoC) → `microbox-codex` (later) → project images (later). Built, signed and published by CI to `ghcr.io/pmkdev/`. See [ADR-0008](adr/0008-signed-layered-images.md).
 
+Box start contract: images start as root; `/usr/local/bin/microbox-entrypoint` adds the runtime CA (`/.msb/tls/ca.pem`, present only with TLS interception) to the system trust store and drops to the unprivileged user `agent` before running the command. The CLI runs every command in the box through this entrypoint. Details, checks and the signature identity: [images/README.md](../images/README.md).
+
 ## Tests
 
 | Layer | Needs | Runs |
