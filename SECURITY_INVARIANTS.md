@@ -18,7 +18,9 @@ Test layers: **L1** unit (no KVM), **L2** integration (real VM, KVM required), *
 
 | ID | Invariant | Proven by |
 |---|---|---|
-| INV-10 | Egress is default-deny. Only hostname rules are allowed; wildcards, IP and CIDR rules and `all` are rejected at load time. | L1: policy loader; L2: blocked HTTPS, DNS, UDP probes |
+| INV-10 | Egress is default-deny. Only hostname rules are allowed; wildcards, IP and CIDR rules and `all` are rejected at load time. | L1: policy loader; L2: blocked HTTPS, HTTP and raw TCP probes; non-DNS UDP proven blocked with a UDP echo target |
+| INV-14 | Only allowed names resolve. A blanket DNS allow (`allow@dns`) is rejected at load time; any other name gets NXDOMAIN and a denial event, also when queried at an external resolver. | L1: policy loader; L2: exfiltration-style name and a query to `1.1.1.1:53` both fail and are logged |
+| INV-15 | Whenever a hostname is allowed, TLS interception is enabled and the image trusts the runtime CA. | L1: effective policy; L2: allowed HTTPS succeeds, not-allowed HTTPS fails |
 | INV-11 | The project policy is read from the reviewed base commit (`origin/main` or the run's base commit), **never** from the working tree the agent can see. | L1: loader ignores working-tree changes; L2: agent edits `.microbox.toml`, next run unaffected |
 | INV-12 | A project policy can only select profiles, narrow them, or add entries that carry a non-empty `reason`. | L1 |
 | INV-13 | Hooks are loaded only from profiles or the base-commit project policy. A hook failure or timeout blocks the start (fail closed). | L1 |
@@ -31,13 +33,13 @@ Test layers: **L1** unit (no KVM), **L2** integration (real VM, KVM required), *
 | INV-21 | Config files hold secret references, never values. Token-shaped strings in config are rejected at load time. | L1 |
 | INV-22 | No secret value appears in any log, event, error message or metric. Every event passes the redactor. | L1: redactor; L2: run with a known dummy secret, grep all outputs |
 | INV-23 | No secret value survives a run on disk. Every sandbox is destroyed after the run, including after timeout, OOM or a CLI crash. | L2: grep the microsandbox data directory after each exit path |
-| INV-24 | No interactive login state (e.g. agent OAuth credential files) enters an image or a mount. | L2: image and mount scan |
+| INV-24 | No interactive login state (e.g. agent OAuth credential files) enters an image or the workspace copy. | L2: image and workspace scan |
 
 ## Workspace and output
 
 | ID | Invariant | Proven by |
 |---|---|---|
-| INV-30 | The workspace is a clean worktree of the base commit, mounted read-only and `noexec`. The guest writes only to its overlay. | L2: guest write to the lower dir fails |
+| INV-30 | The workspace is a clean worktree of the base commit, copied into the box. The box has no host mount. | L1: runtime request carries no mounts; L2: guest sees no virtiofs/host mount, host worktree unchanged after the run |
 | INV-31 | The only artefact leaving the box is a patch against the base commit. | L2 |
 | INV-32 | Patches touching `.git/` or `.github/workflows/`, creating symlinks, or exceeding the size limit are rejected. | L1: patch validator; L2: agent plants a git hook, edits `.git/config`, creates a symlink to `/etc`; none reaches the host |
 | INV-33 | A patch is applied only in a separate clean checkout with hooks disabled, never in the directory the box saw. | L1 |
@@ -54,9 +56,9 @@ Test layers: **L1** unit (no KVM), **L2** integration (real VM, KVM required), *
 
 | ID | Invariant | Proven by |
 |---|---|---|
-| INV-50 | Every denial the runtime reports (DNS, TLS, UDP, ICMP, secret violation) becomes a structured event on the host. Events are produced on the host only; nothing the guest writes is trusted as an event. | L2: contract test provokes each denial type |
+| INV-50 | Every denial the runtime reports (DNS, TCP/TLS, secret violation) becomes a structured event on the host. Events are produced on the host only; nothing the guest writes is trusted as an event. | L2: contract test provokes each denial type |
 | INV-51 | The event schema carries a version field. A breaking change bumps the version. | L1 |
 
 ## Not covered (documented limits)
 
-See [docs/limits.md](docs/limits.md): malicious but valid patches (caught only by human PR review), raw TCP denials without TLS/SNI (not logged by the runtime), and anything an allowed destination does with the requests it legitimately receives.
+See [docs/limits.md](docs/limits.md): malicious but valid patches (caught only by human PR review), non-DNS UDP and ICMP (blocked but not logged by the runtime), and anything an allowed destination does with the requests it legitimately receives.

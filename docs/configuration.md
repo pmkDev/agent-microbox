@@ -58,7 +58,7 @@ Rules enforced at load time:
 | Limit | Default |
 |---|---|
 | vCPU / RAM | 2 / 4 GB |
-| Overlay disk | 5 GB |
+| Box disk (workspace copy and writes) | 5 GB |
 | Wall clock | 30 min |
 | Idle (no output, no network) | 5 min |
 | Egress bandwidth | 10 MB/s |

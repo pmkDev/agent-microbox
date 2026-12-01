@@ -5,10 +5,13 @@ What agent-microbox does **not** protect against, and what the PoC deliberately 
 ## Security limits
 
 - **Malicious but valid patches.** The patch validator rejects dangerous paths and symlinks, but a patch that is valid code with harmful intent is caught only by human PR review. Branch protection with a required human approval is the last line.
-- **Raw TCP denials are not logged.** The runtime logs DNS, TLS, UDP and ICMP denials, but not plain TCP connections without TLS/SNI. Mitigation: policies allow hostnames only, so all allowed traffic passes DNS/TLS. ([ADR-0003](adr/0003-egress-events-from-runtime-log.md))
+- **UDP (other than DNS) and ICMP are not logged.** M0 showed: DNS denials and TCP/TLS denials (including raw TCP to an IP) are logged; non-DNS UDP produces no log line, and ICMP never leaves the box on GitHub-hosted runners (the runtime's ICMP relay is disabled there) without a per-packet log. That non-DNS UDP is blocked is proven by an L2 test, not by events. ([ADR-0003](adr/0003-egress-events-from-runtime-log.md))
+- **Some TCP/TLS denials carry only an IP.** The event pipeline maps the IP to a name from preceding DNS answers; when there is none (direct IP connection), the event names the IP only.
+- **TLS interception sees allowed traffic.** For allowed hostnames the runtime terminates TLS with its own CA. That is required for hostname policy and secret substitution, and it means the runtime host can read that traffic.
 - **Allowed destinations receive what they are sent.** A substituted secret reaches its bound host; that host can misuse or reflect it. Keep secret bindings to exactly one host and the narrowest header list.
 - **Event format depends on the runtime's debug output.** Upgrades are gated by the contract test; an unnoticed format change is possible only between tests.
 - **The guest can read the whole workspace.** Anything committed to the repository is visible to the agent.
+- **Copy-in costs time and disk.** The workspace is copied into the box on every run (M0: 150k files / 1.8 GB in about 40 s) and counts against the box disk limit. A zero-copy overlay workspace is a later optimization.
 - **The host is trusted.** A compromised host, runtime or CLI defeats the model.
 
 ## Platform limits

@@ -10,14 +10,14 @@
 | **Project policy** | `.microbox.toml` in a consuming repo. Selects and narrows profiles, adds entries with a `reason`. Read from the base commit only. | config (ambiguous) |
 | **Effective policy** | Profiles merged with the project policy for one run. | |
 | **Allow entry** | One opened hostname (or limit increase) with its `reason`. | whitelist |
-| **Denial** | A request the runtime refused (DNS, TLS, UDP, ICMP, secret violation). | block (as a noun) |
+| **Denial** | A request the runtime refused and logged (DNS, TCP/TLS, secret violation). | block (as a noun) |
 | **Event** | One structured JSONL record produced on the host (denial, lifecycle, hook result, summary). | log line |
 | **Placeholder** | What the guest sees instead of a secret value. | fake secret |
 | **Secret reference** | Where the host fetches a real value from (`env`, `keepassxc`, …). Never the value itself. | |
 | **Secret violation** | A placeholder sent to a destination it is not bound to. | |
 | **Base commit** | The reviewed commit a run starts from. Workspace and project policy come from it. | |
-| **Workspace** | Clean worktree of the base commit, mounted read-only into the box. | working dir |
-| **Overlay** | The guest's writable layer on top of the workspace. | |
+| **Workspace** | Clean worktree of the base commit, copied into the box. | working dir |
+| **Copy-in** | Streaming the workspace into the box as a tar archive at start. | mount |
 | **Patch** | The only artefact leaving the box: a diff against the base commit, validated before use. | output, result |
 | **Hook** | External host command run on a lifecycle event (`pre-start`, `on-violation`). | plugin |
 | **Contract test** | L2 test that provokes each denial type and checks the resulting event, so runtime log format changes fail CI. | |

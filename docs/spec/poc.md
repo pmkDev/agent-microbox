@@ -2,6 +2,7 @@
 
 Status: draft
 Date: 2026-12-01
+Revised: 2026-12-01 after the M0 spike (#4): workspace by copy-in instead of a read-only mount with overlay; DNS only for allowed names; TLS interception mandatory for hostname allows; corrected logging coverage.
 
 Milestones M0–M4. Builds on [ADR-0001 to ADR-0008](../adr/) and [SECURITY_INVARIANTS.md](../../SECURITY_INVARIANTS.md); terms as in [GLOSSARY.md](../../GLOSSARY.md).
 
@@ -19,9 +20,9 @@ From the host, the CLI:
 
 - boots only pinned, signature-verified agent images, and refuses to run at all without KVM;
 - builds the **effective policy** from reviewed **profiles** and the **project policy** read from the **base commit**, never from the agent's working tree;
-- allows egress only to reviewed hostnames, and turns every **denial** the runtime reports into a structured **event** on the host;
+- allows egress only to reviewed hostnames (resolving no other names, intercepting TLS for allowed ones), and turns every **denial** the runtime reports into a structured **event** on the host;
 - gives the agent **placeholders** instead of secrets; real values are substituted by the runtime only in named headers for bound hosts, and never appear in logs or on disk after the run;
-- mounts a clean **workspace** read-only and lets the agent write only to an **overlay**;
+- copies a clean **workspace** of the base commit into the box, so the box has no host mount at all;
 - enforces resource, wall-clock and idle limits, runs `pre-start` and `on-violation` **hooks**, and always destroys the box and its residue;
 - hands back exactly one artefact, a validated **patch** against the base commit, which a trusted path applies outside the box.
 
@@ -46,7 +47,7 @@ The PoC proves all of this for Claude Code (subscription `setup-token`) on GitHu
 10. As a maintainer, I want reusable profiles (`offline`, `llm-anthropic`) in this repository, so that projects compose reviewed building blocks instead of writing allow lists from scratch.
 11. As a project owner, I want a `.microbox.toml` in my repository that selects profiles and adds narrowly scoped entries, so that each project gets exactly the access it needs.
 12. As a security reviewer, I want every allow entry and limit increase to carry a non-empty `reason`, so that every opening is justified in review.
-13. As a security reviewer, I want wildcards, IP and CIDR rules and `all` rejected at load time, so that allowed traffic always passes DNS/TLS where denials are logged.
+13. As a security reviewer, I want wildcards, IP and CIDR rules, `all` and a blanket DNS allow (`allow@dns`) rejected at load time, so that allowed traffic always passes DNS/TLS where denials are logged, and no name outside the allow list can even be resolved.
 14. As a security reviewer, I want unknown configuration keys rejected, so that typos never silently weaken a policy.
 15. As a security reviewer, I want the project policy read from the base commit only, so that an agent editing `.microbox.toml` in its workspace cannot grant itself access.
 16. As a security reviewer, I want a project policy to be unable to remove a profile's restrictions, so that profiles are a reliable floor.
@@ -55,7 +56,9 @@ The PoC proves all of this for Claude Code (subscription `setup-token`) on GitHu
 ### Egress and events
 
 18. As a developer, I want egress denied by default, so that the agent reaches nothing I did not open.
-19. As a developer, I want every denied DNS lookup, TLS connection, UDP flow and ICMP echo recorded as an event with destination, time and type, so that I can derive missing allow entries from real runs.
+19. As a developer, I want every denied DNS lookup and every denied TCP/TLS connection recorded as an event with destination, time and type, so that I can derive missing allow entries from real runs.
+19a. As a security reviewer, I want a lookup of any name outside the allow list to fail and be recorded, including lookups sent directly to external resolvers, so that a hijacked agent cannot exfiltrate data through DNS queries.
+19b. As a developer, I want allowed TLS connections recorded as well, so that unused allow entries can be found later.
 20. As a developer, I want a command that groups a run's denials by destination with counts, so that the deny-by-default loop (run, review denials, open narrowly, repeat) is quick.
 21. As a security reviewer, I want events produced only on the host, so that a hijacked agent cannot forge or suppress them.
 22. As a maintainer, I want a contract test that provokes every denial type against the real runtime and checks the resulting event, so that a runtime update that changes log formats fails CI instead of silently blinding us.
@@ -77,15 +80,15 @@ The PoC proves all of this for Claude Code (subscription `setup-token`) on GitHu
 ### Workspace and patch
 
 34. As a developer, I want the workspace created as a clean worktree of the base commit, so that untracked files from my checkout (such as `.env`) never reach the box.
-35. As a security reviewer, I want the workspace mounted read-only and `noexec`, with the agent writing only to an overlay inside the VM, so that the box cannot modify anything on the host.
-36. As a developer, I want start time independent of repository size, so that large repositories do not slow down every run.
+35. As a security reviewer, I want the workspace copied into the box instead of mounted, so that the box has no host mount at all and cannot modify anything on the host.
+36. As a developer, I want copy-in to stay fast for typical repositories (M0: 150k files / 1.8 GB in about 40 s), so that it does not dominate run time.
 37. As a security reviewer, I want patches touching `.git/` or `.github/workflows/`, creating symlinks or exceeding the size limit rejected, so that the box cannot plant hooks, git config, workflow changes or path tricks.
 38. As a developer, I want a rejected patch reported with the reason and the offending paths, so that I understand what the agent tried.
 39. As a security reviewer, I want patches applied only in a separate clean checkout with git hooks disabled, so that the directory the box saw is never trusted.
 
 ### Limits and lifecycle
 
-40. As a developer, I want default limits for CPU, memory, overlay disk, wall clock, idle time, egress bandwidth, patch size and parallel boxes, so that a hijacked or stuck agent cannot exhaust my quota, runner or disk.
+40. As a developer, I want default limits for CPU, memory, box disk, wall clock, idle time, egress bandwidth, patch size and parallel boxes, so that a hijacked or stuck agent cannot exhaust my quota, runner or disk.
 41. As a project owner, I want to raise a limit in my project policy only with a `reason`, so that bigger tasks stay possible and reviewed.
 42. As a developer, I want a run that hits the wall-clock or idle limit destroyed with a `limit_reached` event and no patch, so that partial work is never mistaken for a result.
 43. As a developer, I want leftovers of earlier runs (boxes, worktrees, secret residue) cleaned up when the CLI starts, so that a crash never leaves state behind.
@@ -114,7 +117,7 @@ The PoC proves all of this for Claude Code (subscription `setup-token`) on GitHu
 57. As a maintainer, I want an L3 end-to-end run in which Claude Code solves a small task in a fixture repository and produces a patch, gated by the protected `e2e` environment, so that the whole path is proven with a real agent without exposing the token to forks.
 58. As a maintainer, I want L3 tasks and their expected outcomes stored as data, so that they can grow into factory evals.
 59. As a maintainer, I want an architecture test that forbids runtime SDK types outside the runtime adapter, so that switching runtimes stays cheap.
-60. As a maintainer, I want an L2 test in which the agent, with full permissions, tries to reach a forbidden host, write to the read-only workspace and read real secrets from its process environment, so that "the box is the boundary" is demonstrated, not claimed.
+60. As a maintainer, I want an L2 test in which the agent, with full permissions, tries to reach a forbidden host, exfiltrate through DNS, reach host paths and read real secrets from its process environment, so that "the box is the boundary" is demonstrated, not claimed.
 
 ### Documentation and the deny-by-default loop
 
@@ -128,18 +131,19 @@ The PoC proves all of this for Claude Code (subscription `setup-token`) on GitHu
 
 ## Implementation Decisions
 
-- **Two test seams.** (1) The library entry point `run(RunRequest, &dyn SandboxRuntime) -> RunOutcome` is the main seam: L1 drives it with a scripted fake runtime (log lines, overlay diff, hang, crash), L2 with the real adapter, using the same tests where possible. (2) The `SandboxRuntime` contract, tested only in L2 against the real adapter, pins the runtime behaviour the fake assumes (denial events, placeholder substitution, read-only mount, no residue after destroy). The binary is a thin shell over `run()`, covered by a few L2 smoke tests and by L3.
+- **Two test seams.** (1) The library entry point `run(RunRequest, &dyn SandboxRuntime) -> RunOutcome` is the main seam: L1 drives it with a scripted fake runtime (log lines, workspace diff, hang, crash), L2 with the real adapter, using the same tests where possible. (2) The `SandboxRuntime` contract, tested only in L2 against the real adapter, pins the runtime behaviour the fake assumes (denial events, placeholder substitution, read-only mount, no residue after destroy). The binary is a thin shell over `run()`, covered by a few L2 smoke tests and by L3.
 - **Modules** (deep, small interfaces): policy (load, merge, validate, base-commit read), secrets (providers, placeholders, redactor), image verification, workspace (worktree, mount description), runtime adapter (only place that knows the microsandbox SDK), event pipeline (runtime-log parser, JSONL writer, summary), patch (collect, validate), hooks (spawn, JSON stdin, exit-code protocol, timeout), lifecycle (preflight, limits, parallelism, cleanup).
-- **`SandboxRuntime` interface**, shaped by our model: start (image, effective policy, read-only workspace, secret bindings, limits), event stream, exec, collect patch, destroy. No runtime types leak through it.
+- **`SandboxRuntime` interface**, shaped by our model: start (image, effective policy, secret bindings, limits), copy workspace in, event stream, exec, collect patch, destroy. No runtime types leak through it.
 - **Runtime:** microsandbox Rust SDK pinned exactly to 0.8.4; host runtime version checked at preflight. Runtime started with debug tracing so denials reach `runtime.log`.
 - **Policy model:** TOML, schema-validated, unknown keys rejected. Profiles merge with the project policy; the project policy can add (with `reason`) and narrow, never widen a profile's restrictions. Egress rules are hostname-only. The project policy is read from the base commit object, not from any checkout.
 - **Secret binding:** each secret has a `source` (provider reference), bound `hosts`, bound `headers`, a `reason`. Substitution happens only in headers; query and body substitution stay disabled. Secret violation action: block and log.
 - **Event schema v1:** JSONL, one file per run; every record has `schema_version`, `run_id`, `ts`, `type`. Types: `run_started` (incl. effective policy, image digest, versions), `denial` (kind: dns, tls, udp, icmp; destination), `secret_violation`, `hook_result`, `limit_reached`, `patch_rejected`, `run_finished` (exit status, timings, denial counts). Every record passes the redactor before writing.
-- **Workspace:** host creates a worktree at the base commit; mounted read-only and `noexec`; guest image sets up overlayfs with the upper layer on the VM disk. Fallback if the guest kernel lacks overlayfs: copy-in via tar stream (same security, slower).
-- **Patch:** `git diff --binary` against the base commit, produced from the overlay; validated against path rules (`.git/`, `.github/workflows/`), symlink creation and size limit before it leaves the run.
-- **Limits defaults:** 2 vCPU, 4 GB RAM, 5 GB overlay, 30 min wall clock, 5 min idle, 10 MB/s egress, 1 MB patch, 2 parallel boxes per host.
+- **Workspace:** host creates a worktree at the base commit and streams it into the box as a tar archive; the box gets no host mount. M0 showed overlayfs over a read-only virtiofs mount is not usable as-is (writes fail with `Permission denied`); an overlay-based zero-copy workspace is a later optimization.
+- **Egress specifics (from M0):** domain rules only, never `allow@dns`; allowed names resolve through domain rules, all others get NXDOMAIN, also when queried at external resolvers. TLS interception is enabled whenever a hostname is allowed (strict mode otherwise fails closed); images must trust the runtime CA (`/.msb/tls/ca.pem`). Some TCP/TLS denial lines carry only the IP; the event pipeline maps it to a name from preceding DNS answers.
+- **Patch:** `git diff --binary` against the base commit, produced inside the box from its copy of the workspace and treated as untrusted data on the host; validated against path rules (`.git/`, `.github/workflows/`), symlink creation and size limit before it leaves the run.
+- **Limits defaults:** 2 vCPU, 4 GB RAM, 5 GB box disk, 30 min wall clock, 5 min idle, 10 MB/s egress, 1 MB patch, 2 parallel boxes per host. The 5 GB disk limit covers the workspace copy and the agent's writes.
 - **Hooks:** external commands, event JSON on stdin, exit 0 continue, exit 2 block with reason on stderr, any other result or timeout blocks. PoC events: `pre-start` (may block), `on-violation` (notify only).
-- **Images:** `microbox-base` (Debian slim, git, runtime CA trust, non-root user, overlay setup) and `microbox-claude` (pinned Claude Code, auto-update off, permissions bypassed, own sandbox off). Built and signed in CI (cosign keyless via GitHub OIDC, SBOM and provenance), pushed to `ghcr.io/pmkdev/`. Verification identity: this repository, release workflow, `main`.
+- **Images:** `microbox-base` (Debian slim, git, runtime CA trust, non-root user) and `microbox-claude` (pinned Claude Code, auto-update off, permissions bypassed, own sandbox off). Built and signed in CI (cosign keyless via GitHub OIDC, SBOM and provenance), pushed to `ghcr.io/pmkdev/`. Verification identity: this repository, release workflow, `main`.
 - **Commands (PoC):** `run`, `stop --all`, `events` (filter and group a run's events). All support `--json`. Exit codes documented and tested.
 - **CI:** L1 on every push; L2 on every PR on GitHub-hosted `ubuntu-latest` with KVM enabled; L3 on `main` and manual dispatch through the `e2e` environment. Actions pinned by commit SHA; minimal `permissions` per job; `id-token: write` and `packages: write` only in the image release job. No `pull_request_target`.
 
@@ -148,7 +152,7 @@ The PoC proves all of this for Claude Code (subscription `setup-token`) on GitHu
 - **Good tests** assert external behaviour at the two seams: what `run()` returns, which events it writes, which patch it produces or rejects, and what the real runtime does. They never assert internal call sequences.
 - **Every invariant in SECURITY_INVARIANTS.md has at least one test at the layer it names.** A PR that adds or changes an invariant adds or changes its test.
 - **L1 (no KVM):** policy loading, merging and every rejection rule; base-commit-only reading (working-tree edits ignored); secret reference validation and token-shaped value rejection; redactor; runtime-log parser against recorded fixtures; patch validator; hook protocol and fail-closed behaviour; limit handling and cleanup on every exit path via the fake runtime; event schema; architecture test for the adapter rule; KVM and runtime-version preflight logic.
-- **L2 (KVM):** the `SandboxRuntime` contract and denial contract test (each denial type provoked, event asserted); placeholder visible in guest, substitution only for bound host and header, secret violation recorded; no secret residue after destroy on normal exit, timeout, OOM and CLI crash; read-only workspace; malicious-agent scenario (forbidden host, write to lower dir, `/proc/1/environ`, planted git hook, `.git/config` change, symlink to `/etc`); image signature verification (signed, unsigned, wrong identity); binary smoke tests for exit codes and `--json`.
+- **L2 (KVM):** the `SandboxRuntime` contract and denial contract test (DNS denial incl. an exfiltration-style name and a query sent to an external resolver; TCP/TLS denial by name and by IP; allowed TLS connection; event asserted for each); proof that non-DNS UDP is blocked, using a UDP echo target, since the runtime does not log it; placeholder visible in guest, substitution only for bound host and header, secret violation recorded; no secret residue after destroy on normal exit, timeout, OOM and CLI crash; read-only workspace; malicious-agent scenario (forbidden host, write to lower dir, `/proc/1/environ`, planted git hook, `.git/config` change, symlink to `/etc`); image signature verification (signed, unsigned, wrong identity); binary smoke tests for exit codes and `--json`.
 - **L3:** Claude Code in `microbox-claude` solves a fixture task; assert a non-empty, valid patch and the expected outcome from the task data; denials recorded match the profile.
 - **Fixtures** contain obvious dummies only (`dummy-secret-0000`). Recorded runtime-log fixtures come from the M0 spike and L2 runs.
 - **Prior art:** none in this repository yet; the fake runtime and the contract test are established in M1/M3 and reused by every later test.
@@ -164,6 +168,7 @@ The PoC proves all of this for Claude Code (subscription `setup-token`) on GitHu
 - `post-exit` and further hook events.
 - `microbox policy audit` (unused-entry detection).
 - Project-specific images and toolchains beyond the L3 fixture.
+- Overlay-based zero-copy workspace (needs uid mapping work on virtiofs, see M0 run 2 on #4).
 - Skill upstream-sync automation.
 
 ## Further Notes

@@ -1,0 +1,4 @@
+2026-12-01T22:06:12.157844Z DEBUG microsandbox_network::engine::icmp::relay: unprivileged ICMPv4 echo sockets unavailable — external ICMPv4 relay disabled
+2026-12-01T22:06:12.157855Z DEBUG microsandbox_network::engine::icmp::relay: unprivileged ICMPv6 echo sockets unavailable — external ICMPv6 relay disabled
+2026-12-01T22:06:17.819708Z DEBUG microsandbox_network::engine::icmp::relay: unprivileged ICMPv4 echo sockets unavailable — external ICMPv4 relay disabled
+2026-12-01T22:06:17.819762Z DEBUG microsandbox_network::engine::icmp::relay: unprivileged ICMPv6 echo sockets unavailable — external ICMPv6 relay disabled

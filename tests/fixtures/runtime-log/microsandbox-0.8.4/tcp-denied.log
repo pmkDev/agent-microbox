@@ -1,0 +1,5 @@
+2026-12-01T21:56:34.173133Z DEBUG microsandbox_network::engine::tcp::proxy: TCP egress denied by domain policy dst=172.66.147.243:443 source="sni"
+2026-12-01T21:56:34.206671Z DEBUG microsandbox_network::engine::tcp::proxy: TCP egress denied by domain policy dst=172.66.147.243:80 source="cache"
+2026-12-01T21:56:34.248592Z DEBUG microsandbox_network::engine::tcp::proxy: TCP egress denied by strict hostname policy sni="example.org" dst=104.20.26.136:443
+2026-12-01T21:56:41.555609Z DEBUG microsandbox_network::engine::tcp::proxy: TCP egress denied by domain policy dst=1.1.1.1:22 source="cache"
+2026-12-01T21:56:41.590679Z DEBUG microsandbox_network::engine::tcp::proxy: TCP egress denied by domain policy dst=169.254.169.254:80 source="cache"
