@@ -1,0 +1,73 @@
+# L2: integration tests against the real microsandbox runtime on a GitHub-hosted
+# runner with KVM (ADR-0007). Fails, never skips, when /dev/kvm is missing (INV-01).
+#
+# - contract: the SandboxRuntime adapter contract test (INV-10, INV-14, INV-15,
+#   INV-20, INV-23, INV-30, INV-50) with a plain public image pinned by digest.
+#
+# The run()-level L2 tests (crates/microbox-microsandbox/tests/run_l2.rs) need the
+# published, signed microbox images. Their job is added once
+# images/image-digests.json pins them; until then that test target fails by design.
+name: l2
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: l2-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  MSB_VERSION: "0.8.4"
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Enable KVM for the runner user (INV-01: no KVM, no box)"
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm || { echo "::error::/dev/kvm missing: L2 fails without KVM (INV-01)"; exit 1; }
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sleep 1
+          test -r /dev/kvm -a -w /dev/kvm
+
+      - name: Install microsandbox
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.microsandbox.dev -o install.sh
+          # Recorded for the run log; the installer itself pins the runtime version.
+          echo "installer sha256: $(sha256sum install.sh | cut -d' ' -f1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          sh install.sh --version "$MSB_VERSION"
+          rm install.sh
+          for d in "$HOME/.local/bin" "$HOME/.microsandbox/bin"; do [ -d "$d" ] && echo "$d" >> "$GITHUB_PATH"; done
+          export PATH="$HOME/.local/bin:$HOME/.microsandbox/bin:$PATH"
+          msb --version | grep -F "$MSB_VERSION"
+
+      - name: Build the L2 tests
+        run: cargo test --locked -p microbox-microsandbox --features l2 --test contract --no-run
+
+      - name: Adapter contract test
+        run: cargo test --locked -p microbox-microsandbox --features l2 --test contract -- --nocapture
+
+      - name: No box left behind
+        if: always()
+        run: |
+          set -u
+          ls -la "$HOME/.microsandbox/sandboxes" 2>/dev/null || true
+          if ls "$HOME/.microsandbox/sandboxes" 2>/dev/null | grep -q '^microbox-'; then
+            echo "::error::a microbox sandbox directory survived the contract test (INV-23)"
+            exit 1
+          fi

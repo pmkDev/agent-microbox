@@ -160,7 +160,7 @@ on_violation = [
 
 Implemented so far: these defaults are the typed `Limits` struct (MB/GB read as MiB/GiB) handed to the runtime with every box, after the profiles' and project policy's `[limits]` are applied (see Merging). The host enforces two of them itself:
 
-- **Wall clock** counts from the agent's start; **idle** from the last activity the runtime reports (output, network). Hitting either destroys the box at once, writes `limit_reached` and ends the run with exit code 5 and no patch. If the box cannot be destroyed the run is `internal_error` instead.
+- **Wall clock** counts from the agent's start; **idle** from the last activity the runtime reports (with microsandbox: agent output only). As a backstop, the runtime itself stops a box 60 s after its wall-clock limit. Hitting either destroys the box at once, writes `limit_reached` and ends the run with exit code 5 and no patch. If the box cannot be destroyed the run is `internal_error` instead.
 - **Parallel boxes**: a run waits for a free slot before it starts its box; the slot is released when the box is gone.
 
 ## Events
@@ -209,7 +209,7 @@ Part of the public interface: numbers never change, new codes are only added. `-
 | 0 | `success` | The run finished and the agent exited 0. |
 | 1 | `internal_error` | Unexpected failure of the CLI or the runtime (base commit unknown, workspace not creatable or removable, box failed to start, copy-in, exec or patch collection failed, runtime log not readable, box could not be destroyed, event file not writable or, for `events`, not readable). Nothing about the result can be trusted. |
 | 2 | `usage` | The command line could not be parsed (unknown command or option, missing value, unknown profile), or `events` names a run without an event file. No run happened. |
-| 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03). No box was started. |
+| 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03: the version embedded in the installed microsandbox `msb` binary must be exactly 0.8.4). No box was started. |
 | 4 | `policy_rejected` | A profile or the project policy was rejected at load time, the project policy could not be read from the base commit, or a secret it references could not be loaded. No box was started. |
 | 5 | `limit_reached` | A wall-clock or idle limit was hit. The box was destroyed; there is no patch. |
 | 6 | `patch_rejected` | The patch from the box broke a patch rule (INV-32). A `patch_rejected` event names reason and paths; no patch file is written. |

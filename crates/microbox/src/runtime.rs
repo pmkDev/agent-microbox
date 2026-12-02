@@ -1,8 +1,8 @@
 //! The `SandboxRuntime` interface: the only way the CLI talks to the microVM layer.
 //!
 //! Shaped by our model (ADR-0002), not by the runtime's API. No runtime types cross it; the
-//! microsandbox adapter (ticket 11) is the only implementation that knows the SDK. L1 tests drive
-//! [`crate::run`] with a scripted fake implementation.
+//! microsandbox adapter (`crates/microbox-microsandbox`) is the only implementation that knows
+//! the SDK. L1 tests drive [`crate::run`] with a scripted fake implementation.
 
 use std::fmt;
 use std::io::Read;

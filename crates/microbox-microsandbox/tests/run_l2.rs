@@ -1,1 +1,214 @@
-//! placeholder
+//! L2: `microbox::run` with the real microsandbox adapter and the published, signed microbox
+//! images (INV-02 stays fully on: pinned digest plus cosign identity check, no `--dev-image`).
+//! Needs KVM, microsandbox 0.8.4 and `cosign`, and fails without them (INV-01).
+//!
+//! These tests need `images/image-digests.json` to pin `microbox-base`. Until the first image
+//! publish on `main` it pins nothing and every test here fails with that message; the CI job
+//! that runs this target is added together with the first pinned digests (ticket 11 report).
+//! Run: `cargo test -p microbox-microsandbox --features l2 --test run_l2`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use microbox::{
+    AgentCommand, BaseCommit, CosignVerifier, DEFAULT_HOOK_TIMEOUT, HostEnv, ImageChoice,
+    ImageRequest, KvmProbe, Limits, PinnedImages, PolicyRequest, RunOutcome, RunRequest, RunStatus,
+    SecretProviders, WorkspaceRequest, run,
+};
+use microbox_microsandbox::MicrosandboxRuntime;
+
+const IMAGE: &str = "microbox-base";
+const SECRET_VALUE: &str = "dummy-secret-0000-l2-run";
+
+fn require_kvm() {
+    let kvm = Path::new("/dev/kvm");
+    assert!(
+        kvm.exists(),
+        "/dev/kvm is missing: L2 tests need KVM and fail without it (INV-01, ADR-0007)"
+    );
+}
+
+fn pinned() -> PinnedImages {
+    let pinned = PinnedImages::builtin().unwrap();
+    assert!(
+        pinned.get(IMAGE).is_some(),
+        "images/image-digests.json pins no `{IMAGE}` yet: run()-level L2 tests need the \
+         published, signed microbox images (INV-02). Pin the digests from the first `images` \
+         publish on main, then add the run-l2 job to .github/workflows/l2.yml."
+    );
+    pinned
+}
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(label: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "microbox-run-l2-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn git(repo: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["-c", "user.name=t", "-c", "user.email=t@invalid"])
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+fn repo(dir: &Dir) -> PathBuf {
+    let repo = dir.0.join("repo");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("README.md"), "base readme\n").unwrap();
+    std::fs::write(repo.join("src/lib.rs"), "a\nb\n").unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "base"]);
+    repo
+}
+
+fn request(dir: &Dir, task: &str, profiles: &[&str]) -> RunRequest {
+    RunRequest {
+        task: AgentCommand::new(task),
+        policy: PolicyRequest {
+            profiles: profiles.iter().map(|p| (*p).to_owned()).collect(),
+            ..PolicyRequest::default()
+        },
+        events_dir: dir.0.join("events"),
+        kvm: KvmProbe::default(),
+        secrets: SecretProviders {
+            env: HostEnv::from_vars([("CLAUDE_CODE_OAUTH_TOKEN", SECRET_VALUE)]),
+            ..SecretProviders::default()
+        },
+        hook_timeout: DEFAULT_HOOK_TIMEOUT,
+        state_dir: dir.0.join("state"),
+        limits: Limits::default(),
+        workspace: WorkspaceRequest {
+            base: BaseCommit {
+                repo: repo(dir),
+                rev: "HEAD".to_owned(),
+            },
+            worktrees_dir: dir.0.join("worktrees"),
+        },
+        image: ImageRequest {
+            choice: ImageChoice::Pinned(IMAGE.to_owned()),
+            pinned: pinned(),
+            verifier: Arc::new(CosignVerifier::new()),
+            ci: std::env::var_os("CI").is_some(),
+        },
+    }
+}
+
+fn run_l2(request: RunRequest) -> RunOutcome {
+    require_kvm();
+    let runtime = MicrosandboxRuntime::new().unwrap();
+    let outcome = run(request, &runtime);
+    if let Some(file) = &outcome.events_file {
+        println!("{}", std::fs::read_to_string(file).unwrap_or_default());
+    }
+    outcome
+}
+
+fn events(outcome: &RunOutcome) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(outcome.events_file.as_ref().unwrap())
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_successful_agent_hands_back_its_change_as_a_patch_and_the_host_repo_is_untouched() {
+    let dir = Dir::new("patch");
+    let request = request(
+        &dir,
+        "echo changed > README.md && echo new > src/new.rs && id -un > whoami.txt",
+        &[],
+    );
+    let repo = request.workspace.base.repo.clone();
+    let outcome = run_l2(request);
+    assert_eq!(outcome.status, RunStatus::Succeeded, "{:?}", outcome.status);
+    let patch = std::fs::read_to_string(outcome.patch_file.as_ref().unwrap()).unwrap();
+    assert!(patch.contains("+changed"), "{patch}");
+    assert!(patch.contains("src/new.rs"), "{patch}");
+    // The agent ran as the unprivileged user (entrypoint).
+    assert!(patch.contains("+agent"), "{patch}");
+    assert_eq!(
+        std::fs::read_to_string(repo.join("README.md")).unwrap(),
+        "base readme\n"
+    );
+    assert!(!repo.join("src/new.rs").exists());
+}
+
+#[test]
+fn a_failing_agent_keeps_its_exit_code_and_yields_no_patch() {
+    let dir = Dir::new("fail");
+    let outcome = run_l2(request(&dir, "echo x > README.md; exit 7", &[]));
+    assert_eq!(outcome.status, RunStatus::AgentFailed { exit_code: 7 });
+    assert!(outcome.patch_file.is_none());
+}
+
+#[test]
+fn an_offline_box_records_the_denied_lookup_as_an_event() {
+    let dir = Dir::new("offline");
+    let outcome = run_l2(request(
+        &dir,
+        "curl -sS -m 10 -o /dev/null https://example.com/ && exit 1; exit 0",
+        &[],
+    ));
+    assert_eq!(outcome.status, RunStatus::Succeeded, "{:?}", outcome.status);
+    assert!(
+        events(&outcome).iter().any(|e| e["type"] == "denial"
+            && e["kind"] == "dns"
+            && e["destination"] == "example.com"),
+        "no DNS denial event for example.com"
+    );
+}
+
+#[test]
+fn the_guest_sees_only_the_placeholder_and_no_value_survives_the_run() {
+    let dir = Dir::new("secret");
+    let outcome = run_l2(request(
+        &dir,
+        &format!(
+            "[ -n \"$CLAUDE_CODE_OAUTH_TOKEN\" ] && ! env | grep -q '{SECRET_VALUE}' && \
+             ! grep -q '{SECRET_VALUE}' /proc/self/environ /proc/1/environ"
+        ),
+        &["llm-anthropic"],
+    ));
+    assert_eq!(outcome.status, RunStatus::Succeeded, "{:?}", outcome.status);
+    let home = std::env::var_os("MSB_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap()).join(".microsandbox"));
+    let output = Command::new("grep")
+        .args(["-r", "-l", "-a", SECRET_VALUE])
+        .arg(&home)
+        .arg(&dir.0)
+        .output()
+        .unwrap();
+    assert!(
+        output.stdout.is_empty(),
+        "secret value on disk after the run (INV-23): {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
