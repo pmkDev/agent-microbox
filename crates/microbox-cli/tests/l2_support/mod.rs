@@ -94,6 +94,17 @@ pub fn microbox_run(
     extra: &[&str],
     env: &[(&str, &str)],
 ) -> Output {
+    let mut command = microbox_command(dir, repo, image, extra);
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let output = command.output().unwrap();
+    report(extra, output)
+}
+
+/// The `microbox run --json` command [`microbox_run`] executes, for a test that starts it as a
+/// child process and acts while it runs. Hand its output to [`report`].
+pub fn microbox_command(dir: &Dir, repo: &Path, image: &str, extra: &[&str]) -> Command {
     require_kvm();
     let mut command = Command::new(env!("CARGO_BIN_EXE_microbox"));
     command
@@ -103,10 +114,12 @@ pub fn microbox_run(
         .args(["--state-dir".as_ref(), dir.state().as_os_str()])
         .args(["--image", image, "--json"])
         .args(extra);
-    for (name, value) in env {
-        command.env(name, value);
-    }
-    let output = command.output().unwrap();
+    command
+}
+
+/// Prints the output of a `microbox run` with `extra` arguments and its event file for the CI
+/// log, keeps the event file (see [`export_events`]) and returns the output.
+pub fn report(extra: &[&str], output: Output) -> Output {
     println!("--- microbox run {extra:?}: {}", output.status);
     println!("stdout: {}", String::from_utf8_lossy(&output.stdout));
     println!("stderr: {}", String::from_utf8_lossy(&output.stderr));
