@@ -65,15 +65,23 @@ fn state_dir(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
     Err("cannot find a state directory: set HOME or XDG_STATE_HOME, or pass --state-dir".into())
 }
 
-/// The runtime adapter. Creating it starts no box and reads no runtime state.
-fn host_runtime() -> Result<MicrosandboxRuntime, String> {
-    MicrosandboxRuntime::new().map_err(|e| e.to_string())
+/// What `run` and `stop` share: the host-wide state directory and the runtime adapter
+/// (creating it starts no box and reads no runtime state). On failure, reports it and returns
+/// the exit code.
+fn host_setup(
+    explicit_state_dir: Option<PathBuf>,
+    json: bool,
+) -> Result<(PathBuf, MicrosandboxRuntime), ExitCode> {
+    let state_dir = state_dir(explicit_state_dir).map_err(|e| fail(json, ExitCode::Usage, &e))?;
+    let runtime = MicrosandboxRuntime::new()
+        .map_err(|e| fail(json, ExitCode::InternalError, &e.to_string()))?;
+    Ok((state_dir, runtime))
 }
 
 fn run_command(args: RunArgs) -> ExitCode {
-    let state_dir = match state_dir(args.state_dir) {
-        Ok(dir) => dir,
-        Err(e) => return fail(args.json, ExitCode::Usage, &e),
+    let (state_dir, runtime) = match host_setup(args.state_dir, args.json) {
+        Ok(setup) => setup,
+        Err(code) => return code,
     };
     // The workspace comes from the same base commit as the project policy; without `--base`,
     // from HEAD of the repository in the current directory.
@@ -121,10 +129,6 @@ fn run_command(args: RunArgs) -> ExitCode {
         },
         image,
     };
-    let runtime = match host_runtime() {
-        Ok(runtime) => runtime,
-        Err(e) => return fail(args.json, ExitCode::InternalError, &e),
-    };
     let outcome = run(request, &runtime);
     if args.json {
         println!("{}", outcome.summary_json());
@@ -148,13 +152,9 @@ fn run_command(args: RunArgs) -> ExitCode {
 }
 
 fn stop_command(args: StopArgs) -> ExitCode {
-    let state_dir = match state_dir(args.state_dir) {
-        Ok(dir) => dir,
-        Err(e) => return fail(args.json, ExitCode::Usage, &e),
-    };
-    let runtime = match host_runtime() {
-        Ok(runtime) => runtime,
-        Err(e) => return fail(args.json, ExitCode::InternalError, &e),
+    let (state_dir, runtime) = match host_setup(args.state_dir, args.json) {
+        Ok(setup) => setup,
+        Err(code) => return code,
     };
     let report = stop_all(&state_dir, &runtime);
     if args.json {

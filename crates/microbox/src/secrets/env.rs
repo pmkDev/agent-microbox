@@ -49,13 +49,7 @@ impl HostEnv {
     /// A command for `program` with the allowlisted variables (`PATH`, `HOME`, locale, `TMPDIR`)
     /// of this snapshot and nothing inherited.
     pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
-        let mut command = Command::new(program);
-        command.env_clear().envs(
-            self.vars
-                .iter()
-                .filter(|(k, _)| crate::child_env::ALLOWED.contains(&k.as_str())),
-        );
-        command
+        crate::child_env::with_allowed(program, &self.vars)
     }
 }
 

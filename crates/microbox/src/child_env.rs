@@ -15,11 +15,28 @@ pub(crate) const ALLOWED: [&str; 6] = ["PATH", "HOME", "LANG", "LC_ALL", "LC_CTY
 /// A command for `program` with an empty environment plus those of `keep` (each must be in
 /// [`ALLOWED`]) that the CLI's environment has.
 pub(crate) fn command_keeping(program: impl AsRef<OsStr>, keep: &[&str]) -> Command {
+    with_allowed(
+        program,
+        keep.iter()
+            .filter_map(|key| std::env::var_os(key).map(|value| (*key, value))),
+    )
+}
+
+/// A command for `program` with an empty environment plus those of `vars` whose name is in
+/// [`ALLOWED`]. The one place that clears a child's environment; every child starts here.
+pub(crate) fn with_allowed<K, V>(
+    program: impl AsRef<OsStr>,
+    vars: impl IntoIterator<Item = (K, V)>,
+) -> Command
+where
+    K: AsRef<str>,
+    V: AsRef<OsStr>,
+{
     let mut cmd = Command::new(program);
     cmd.env_clear();
-    for key in keep.iter().filter(|k| ALLOWED.contains(k)) {
-        if let Some(value) = std::env::var_os(key) {
-            cmd.env(key, value);
+    for (key, value) in vars {
+        if ALLOWED.contains(&key.as_ref()) {
+            cmd.env(key.as_ref(), value);
         }
     }
     cmd

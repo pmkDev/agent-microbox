@@ -82,18 +82,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          {
-            echo "### L2 contract failure on \`${SHA:0:7}\`"
-            echo
-            echo '<details><summary>last 200 lines</summary>'
-            echo
-            echo '```'
-            tail -n 200 "$RUNNER_TEMP/l2.log" 2>/dev/null | cut -c1-1000 || echo "no log captured"
-            echo '```'
-            echo '</details>'
-          } > "$RUNNER_TEMP/comment.md"
-          gh pr comment "$PR" --body-file "$RUNNER_TEMP/comment.md"
+        run: sh .github/scripts/pr-failure-comment.sh "contract"
 
       - name: No box left behind
         if: always()
@@ -163,18 +152,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          {
-            echo "### L2 run() failure on \`${SHA:0:7}\`"
-            echo
-            echo '<details><summary>last 200 lines</summary>'
-            echo
-            echo '```'
-            tail -n 200 "$RUNNER_TEMP/l2.log" 2>/dev/null | cut -c1-1000 || echo "no log captured"
-            echo '```'
-            echo '</details>'
-          } > "$RUNNER_TEMP/comment.md"
-          gh pr comment "$PR" --body-file "$RUNNER_TEMP/comment.md"
+        run: sh .github/scripts/pr-failure-comment.sh "run()"
 
       - name: No box left behind
         if: always()
@@ -250,18 +228,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          {
-            echo "### L2 binary failure on \`${SHA:0:7}\`"
-            echo
-            echo '<details><summary>last 200 lines</summary>'
-            echo
-            echo '```'
-            tail -n 200 "$RUNNER_TEMP/l2.log" 2>/dev/null | cut -c1-1000 || echo "no log captured"
-            echo '```'
-            echo '</details>'
-          } > "$RUNNER_TEMP/comment.md"
-          gh pr comment "$PR" --body-file "$RUNNER_TEMP/comment.md"
+        run: sh .github/scripts/pr-failure-comment.sh "binary"
 
       - name: No box left behind
         if: always()
