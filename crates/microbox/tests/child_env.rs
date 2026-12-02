@@ -4,8 +4,8 @@
 //! re-runs itself as a child process ("probe") with `CLAUDE_CODE_OAUTH_TOKEN=dummy-secret-0000`
 //! in its environment and a fake `git` first on `PATH`. The probe performs a full run against the
 //! fake runtime: git reads the project policy and builds the workspace, a `pre-start` and an
-//! `on-violation` hook run, `keepassxc-cli` reads an entry, `cosign` verifies the image. Every one of these children dumps its
-//! environment; the outer test asserts that none of the dumps holds the value.
+//! `on-violation` hook run, `stty` hides the KeePassXC password prompt, `keepassxc-cli` reads an
+//! entry, `cosign` verifies the image. Every one of these children dumps its environment; the outer test asserts that none of the dumps holds the value.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use microbox::{
     AgentCommand, BaseCommit, CosignVerifier, ExitCode, HostEnv, ImageChoice, ImageRequest,
-    Keepassxc, KeepassxcUnlock, Limits, PolicyRequest, RunRequest, SecretProviders, SecretValue,
+    Keepassxc, KeepassxcUnlock, Limits, PolicyRequest, RunRequest, SecretProviders,
     SecretViolation, WorkspaceRequest, run,
 };
 use support::{
@@ -88,6 +88,12 @@ on_violation = [{{ command = ["{}"] }}]
             dump("keepassxc.env")
         ),
     );
+    // `keepassxc-cli` with the `Prompt` unlock hides the password input with `stty`, looked up
+    // on PATH like any other program.
+    write_executable(
+        &bin.join("stty"),
+        &format!("#!/bin/sh\n{}\n", dump("stty.env")),
+    );
     let cosign_report =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cosign/verify-ok.stdout");
     write_executable(
@@ -119,6 +125,7 @@ on_violation = [{{ command = ["{}"] }}]
         "on-violation.env",
         "keepassxc.env",
         "cosign.env",
+        "stty.env",
     ] {
         let text = std::fs::read_to_string(dumps.join(name))
             .unwrap_or_else(|e| panic!("{name} was not written: {e}"));
@@ -168,7 +175,9 @@ fn probe(dir: &Path) {
             keepassxc: Some(Keepassxc {
                 program: dir.join("keepassxc-cli"),
                 database: dir.join("db.kdbx"),
-                unlock: KeepassxcUnlock::Password(SecretValue::new("dummy-database-password")),
+                // Prompt: the password is read from stdin (empty here) with echo turned off by
+                // `stty`, which must not inherit the secret either.
+                unlock: KeepassxcUnlock::Prompt,
             }),
             ..SecretProviders::default()
         },

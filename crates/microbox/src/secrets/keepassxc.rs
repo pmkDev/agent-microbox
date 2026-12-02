@@ -7,7 +7,7 @@
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use super::{HostEnv, Redactor, SecretError, SecretValue};
 
@@ -130,7 +130,7 @@ fn strip_prompts<'a>(mut line: &'a str, prompt: &str) -> &'a str {
 /// Asks for the database password on the terminal with echo turned off.
 fn prompt_password(database: &Path) -> Result<SecretValue, SecretError> {
     let stty = |arg: &str| {
-        Command::new("stty")
+        crate::child_env::command("stty")
             .arg(arg)
             .stdin(Stdio::inherit())
             .stderr(Stdio::null())
