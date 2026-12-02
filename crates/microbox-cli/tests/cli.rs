@@ -1,8 +1,8 @@
 //! L1 smoke tests of the `microbox` binary: argument handling, exit codes and `--json`.
 //!
-//! No real runtime adapter exists yet (ticket 11), so every `run` ends in preflight: on a host
-//! without KVM because of KVM, on a host with KVM because the runtime version cannot be read.
-//! Either way the exit code is `preflight_failed` and no box starts.
+//! L1 runs on hosts without usable KVM (the CI runner does not open `/dev/kvm` to its user, and
+//! has no microsandbox runtime), so every `run` ends in preflight with `preflight_failed` and no
+//! box starts. Runs that boot boxes are L2 (`crates/microbox-microsandbox/tests/run_l2.rs`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -185,7 +185,7 @@ fn a_dev_image_outside_ci_warns_loudly() {
         None,
     );
 
-    // No runtime adapter yet: the run itself ends at preflight.
+    // Without usable KVM the run itself ends at preflight.
     assert_eq!(out.status.code(), Some(3), "{out:?}");
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(stderr.contains("WARNING"), "{stderr}");

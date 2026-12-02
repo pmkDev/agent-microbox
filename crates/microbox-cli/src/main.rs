@@ -1,8 +1,8 @@
 //! `microbox`: a thin shell over `microbox::run` and `microbox::stop_all`. Parses arguments,
-//! picks the runtime, prints the outcome and maps it to a documented exit code.
+//! picks the runtime (the microsandbox adapter), prints the outcome and maps it to a documented
+//! exit code.
 
 mod args;
-mod runtime;
 
 use std::path::PathBuf;
 use std::process::ExitCode as ProcessExitCode;
@@ -13,6 +13,7 @@ use microbox::{
     ImageRequest, Keepassxc, KvmProbe, Limits, PinnedImages, RunRequest, SecretProviders,
     WorkspaceRequest, run, stop_all,
 };
+use microbox_microsandbox::MicrosandboxRuntime;
 
 use crate::args::{Command, EventsArgs, RunArgs, StopArgs, USAGE};
 
@@ -47,6 +48,14 @@ fn state_dir(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
         return Ok(PathBuf::from(home).join(".local/state/microbox"));
     }
     Err("cannot find a state directory: set HOME or XDG_STATE_HOME, or pass --state-dir".into())
+}
+
+/// The runtime adapter. Creating it starts no box and reads no runtime state.
+fn host_runtime() -> Result<MicrosandboxRuntime, ExitCode> {
+    MicrosandboxRuntime::new().map_err(|e| {
+        eprintln!("microbox: {e}");
+        ExitCode::InternalError
+    })
 }
 
 fn run_command(args: RunArgs) -> ExitCode {
@@ -106,7 +115,11 @@ fn run_command(args: RunArgs) -> ExitCode {
         },
         image,
     };
-    let outcome = run(request, &runtime::HostRuntime);
+    let runtime = match host_runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let outcome = run(request, &runtime);
     if args.json {
         println!("{}", outcome.summary_json());
     } else {
@@ -136,7 +149,11 @@ fn stop_command(args: StopArgs) -> ExitCode {
             return ExitCode::Usage;
         }
     };
-    let report = stop_all(&state_dir, &runtime::HostRuntime);
+    let runtime = match host_runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let report = stop_all(&state_dir, &runtime);
     if args.json {
         println!("{}", report.summary_json());
     } else {

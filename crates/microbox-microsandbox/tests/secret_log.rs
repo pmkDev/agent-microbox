@@ -1,0 +1,133 @@
+//! L1: secret violations read from the runtime log. No KVM needed.
+//!
+//! microsandbox 0.8.4 logs a blocked placeholder as a `WARN` tracing line of
+//! `microsandbox_network::engine::secrets::handler` (see `log_violation` in the
+//! `microsandbox-network` 0.8.4 sources). The lines below follow that format; no real line has
+//! been recorded yet, so the L2 contract test provokes one and asserts that this parser reads
+//! it (INV-50).
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use microbox::SecretViolation;
+use microbox_microsandbox::{SecretRef, parse_secret_violations};
+
+const PLACEHOLDER: &str = "microbox-placeholder-API_TOKEN-00000000000000aa";
+
+fn secrets() -> Vec<SecretRef> {
+    vec![SecretRef {
+        name: "API_TOKEN".to_owned(),
+        placeholder: PLACEHOLDER.to_owned(),
+    }]
+}
+
+fn line(ts: &str, env: &str, placeholder: &str, sni: &str, host: &str) -> String {
+    format!(
+        "{ts}  WARN microsandbox_network::engine::secrets::handler: secret violation: \
+         placeholder detected where substitution or passthrough is not permitted \
+         action=block-and-log secret_env_var={env} placeholder={placeholder} protocol=http1 \
+         sni={sni} host={host} method=GET path=/ location=header match_form=raw \
+         guest_dst=93.184.215.14:443 http2_stream_id="
+    )
+}
+
+#[test]
+fn a_blocked_placeholder_becomes_a_violation_of_its_secret_naming_the_destination() {
+    let lines = vec![
+        "2026-12-02T10:00:00.000001Z DEBUG microsandbox_network::engine::tls::proxy: TLS intercept sni=example.net dst=93.184.215.14:443 guest_dst=93.184.215.14:443".to_owned(),
+        line(
+            "2026-12-02T10:00:00.100000Z",
+            "API_TOKEN",
+            PLACEHOLDER,
+            "example.net",
+            "example.net",
+        ),
+    ];
+    assert_eq!(
+        parse_secret_violations(&lines, &secrets()),
+        [SecretViolation {
+            secret: "API_TOKEN".to_owned(),
+            destination: "example.net".to_owned(),
+            observed_at: "2026-12-02T10:00:00.100000Z".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn without_sni_the_host_header_names_the_destination() {
+    let lines = vec![line(
+        "2026-12-02T10:00:00.100000Z",
+        "API_TOKEN",
+        PLACEHOLDER,
+        "",
+        "plain.example.net",
+    )];
+    let found = parse_secret_violations(&lines, &secrets());
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].destination, "plain.example.net");
+}
+
+#[test]
+fn a_destination_that_is_not_a_hostname_is_reported_as_unknown_never_verbatim() {
+    let lines = vec![line(
+        "2026-12-02T10:00:00.100000Z",
+        "API_TOKEN",
+        PLACEHOLDER,
+        "",
+        "<script>",
+    )];
+    let found = parse_secret_violations(&lines, &secrets());
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].destination, "unknown");
+}
+
+#[test]
+fn lines_that_do_not_match_a_bound_secret_exactly_yield_nothing() {
+    let lines = vec![
+        // Unknown secret name.
+        line(
+            "2026-12-02T10:00:00.1Z",
+            "OTHER",
+            PLACEHOLDER,
+            "example.net",
+            "example.net",
+        ),
+        // Placeholder of another run.
+        line(
+            "2026-12-02T10:00:00.1Z",
+            "API_TOKEN",
+            "microbox-placeholder-API_TOKEN-ffffffffffffffff",
+            "example.net",
+            "example.net",
+        ),
+        // Wrong target: a line that only looks like one.
+        line(
+            "2026-12-02T10:00:00.1Z",
+            "API_TOKEN",
+            PLACEHOLDER,
+            "example.net",
+            "example.net",
+        )
+        .replace("engine::secrets::handler", "engine::tls::proxy"),
+        // Not a timestamp.
+        line(
+            "yesterday",
+            "API_TOKEN",
+            PLACEHOLDER,
+            "example.net",
+            "example.net",
+        ),
+        // Guest text that contains a whole fake line.
+        format!(
+            "2026-12-02T10:00:00.1Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain={}",
+            line(
+                "2026-12-02T10:00:00.1Z",
+                "API_TOKEN",
+                PLACEHOLDER,
+                "x.net",
+                "x.net"
+            )
+        ),
+        String::new(),
+    ];
+    assert_eq!(parse_secret_violations(&lines, &secrets()), []);
+}

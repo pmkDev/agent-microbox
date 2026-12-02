@@ -1,0 +1,437 @@
+//! The adapter module: the only code that uses microsandbox SDK types (ADR-0002). The
+//! architecture test (`tests/architecture.rs`) fails if they appear anywhere else.
+//!
+//! Every operation goes through the Rust SDK; the adapter starts no process of its own (the SDK
+//! starts the runtime process `msb` itself, see docs/limits.md). The SDK is async; one tokio
+//! runtime per adapter drives it from the synchronous [`SandboxRuntime`] calls, which may come
+//! from several threads at once (`exec` on one, `destroy` on the limit watcher).
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use microbox::{
+    Activity, AgentCommand, BoxId, BoxSpec, ExecResult, RuntimeError, SandboxRuntime,
+    SecretViolation, UntrustedPatch,
+};
+use microsandbox::sandbox::DestroyOptions;
+use microsandbox::{ExecEvent, ExecHandle, LogLevel, MicrosandboxError, NetworkPolicy, Sandbox};
+use tokio::sync::watch;
+
+use crate::guest::{
+    self, GuestCommand, RUNTIME_LOG_LEVEL, agent_command, box_name, collect_patch_command,
+    copy_in_command, new_box_name, runtime_log_path,
+};
+use crate::plan::BoxPlan;
+use crate::secret_log::{SecretRef, parse_secret_violations};
+
+/// How long a graceful stop may take before destroy gives up on it (destroy forces anyway).
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+/// Copy-in chunk size.
+const CHUNK: usize = 256 * 1024;
+/// How much guest stderr a failed adapter command quotes in its error.
+const STDERR_QUOTE: usize = 512;
+
+/// The microsandbox runtime behind [`SandboxRuntime`].
+pub struct MicrosandboxRuntime {
+    tokio: tokio::runtime::Runtime,
+    boxes: Mutex<HashMap<String, Arc<LiveBox>>>,
+}
+
+/// A box this adapter started and has not destroyed yet.
+struct LiveBox {
+    sandbox: Sandbox,
+    guest_env: Vec<(String, String)>,
+    secrets: Vec<SecretRef>,
+    /// Set to `true` by `destroy`, so that a running `exec` returns.
+    destroyed: watch::Sender<bool>,
+}
+
+/// Output of [`MicrosandboxRuntime::probe`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeOutput {
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+fn err(context: &str) -> impl FnOnce(MicrosandboxError) -> RuntimeError + '_ {
+    move |e| RuntimeError::new(format!("{context}: {e}"))
+}
+
+impl MicrosandboxRuntime {
+    /// An adapter with its own async runtime. Starts no box and touches no runtime state.
+    pub fn new() -> Result<Self, RuntimeError> {
+        let tokio = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("microbox-microsandbox")
+            .enable_all()
+            .build()
+            .map_err(|e| RuntimeError::new(format!("cannot start the async runtime: {e}")))?;
+        Ok(Self {
+            tokio,
+            boxes: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn live(&self, id: &BoxId) -> Result<Arc<LiveBox>, RuntimeError> {
+        let name = box_name(id)?;
+        self.boxes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+            .cloned()
+            .ok_or_else(|| RuntimeError::new(format!("box {name} is not running in this process")))
+    }
+
+    fn sandboxes_dir() -> Result<PathBuf, RuntimeError> {
+        let config =
+            microsandbox::config::config().map_err(err("cannot read the runtime config"))?;
+        Ok(config.sandboxes_dir())
+    }
+
+    /// Runs `script` with `/bin/sh -c` as the image's start user (root), **without** the
+    /// microbox entrypoint, with the box's guest environment, in the workspace, and returns its
+    /// output.
+    ///
+    /// For the adapter contract test only: it pins runtime behaviour with a plain public image
+    /// that has no entrypoint and no `agent` user. `run()` never calls it; agent commands go
+    /// through [`SandboxRuntime::exec`], which always uses the entrypoint.
+    pub fn probe(&self, id: &BoxId, script: &str) -> Result<ProbeOutput, RuntimeError> {
+        let live = self.live(id)?;
+        let command = GuestCommand {
+            program: "/bin/sh".to_owned(),
+            args: vec!["-c".to_owned(), script.to_owned()],
+            cwd: guest::WORKSPACE.to_owned(),
+        };
+        self.tokio.block_on(async {
+            let mut handle = spawn(&live, &command, false).await?;
+            let mut out = ProbeOutput {
+                exit_code: -1,
+                stdout: String::new(),
+                stderr: String::new(),
+            };
+            while let Some(event) = handle.recv().await {
+                match event {
+                    ExecEvent::Stdout(data) => out.stdout.push_str(&String::from_utf8_lossy(&data)),
+                    ExecEvent::Stderr(data) => out.stderr.push_str(&String::from_utf8_lossy(&data)),
+                    ExecEvent::Exited { code } => {
+                        out.exit_code = code;
+                        return Ok(out);
+                    }
+                    ExecEvent::Failed(e) => {
+                        return Err(RuntimeError::new(format!("probe failed: {e:?}")));
+                    }
+                    _ => {}
+                }
+            }
+            Err(RuntimeError::new(
+                "probe output ended without an exit status",
+            ))
+        })
+    }
+}
+
+/// Starts `command` in the box with its guest environment. With `stdin`, the caller writes the
+/// command's input through the handle.
+async fn spawn(
+    live: &LiveBox,
+    command: &GuestCommand,
+    stdin: bool,
+) -> Result<ExecHandle, RuntimeError> {
+    let env = live.guest_env.clone();
+    let args = command.args.clone();
+    let cwd = command.cwd.clone();
+    live.sandbox
+        .exec_stream_with(command.program.clone(), move |e| {
+            let e = e.args(args).cwd(cwd).envs(env);
+            if stdin {
+                e.stdin_pipe()
+            } else {
+                e.stdin_null()
+            }
+        })
+        .await
+        .map_err(err("cannot start a command in the box"))
+}
+
+/// Builds the SDK sandbox for `plan`.
+async fn create(plan: &BoxPlan) -> Result<Sandbox, RuntimeError> {
+    let policy = NetworkPolicy::builder()
+        .default_deny()
+        .egress(|rule| rule.allow_domains(plan.allowed_hosts.iter().cloned()))
+        .build()
+        .map_err(|e| RuntimeError::new(format!("cannot build the network policy: {e}")))?;
+    let log_level = match RUNTIME_LOG_LEVEL {
+        "debug" => LogLevel::Debug,
+        other => return Err(RuntimeError::new(format!("unsupported log level {other}"))),
+    };
+    let tls = plan.tls_intercept;
+    let egress_bytes = plan.egress_bytes_per_sec;
+    let mut builder = Sandbox::builder(plan.name.clone())
+        .image(plan.image.as_str())
+        .cpus(plan.cpus)
+        .memory(plan.memory_mib)
+        .root_disk(plan.disk_mib)
+        .log_level(log_level)
+        // Persisted state goes away with the box, also when the CLI dies (INV-23).
+        .ephemeral(true)
+        .max_duration(plan.max_duration)
+        .network(move |n| {
+            n.policy(policy)
+                .tls(|t| t.enabled(tls))
+                .rate_limiter(|r| r.egress(|b| b.bandwidth(egress_bytes, Duration::from_secs(1))))
+        });
+    for secret in &plan.secrets {
+        let secret = secret.clone();
+        builder = builder.secret(move |s| {
+            let mut s = s
+                .env(secret.name.clone())
+                .value(secret.value.expose().to_owned())
+                .placeholder(secret.placeholder.clone())
+                .substitute_in_header_fields(secret.headers.clone());
+            for host in &secret.hosts {
+                s = s.allow(host);
+            }
+            s
+        });
+    }
+    builder.create().await.map_err(err("cannot create the box"))
+}
+
+impl SandboxRuntime for MicrosandboxRuntime {
+    /// The version of the installed `msb` runtime, read from the binary without running it.
+    fn version(&self) -> Result<String, RuntimeError> {
+        let config =
+            microsandbox::config::config().map_err(err("cannot read the runtime config"))?;
+        let runtime = microsandbox::setup::resolve_runtime(&config)
+            .map_err(err("microsandbox runtime not found"))?;
+        let version = microsandbox::setup::resolve_runtime_version(&runtime.msb_path)
+            .map_err(err("cannot read the runtime version"))?
+            .ok_or_else(|| {
+                RuntimeError::new(format!("{} carries no version", runtime.msb_path.display()))
+            })?;
+        Ok(version.to_string())
+    }
+
+    fn start(&self, spec: &BoxSpec) -> Result<BoxId, RuntimeError> {
+        let name = new_box_name();
+        let plan = BoxPlan::new(spec, &name)?;
+        let sandbox = self.tokio.block_on(create(&plan))?;
+        let (destroyed, _) = watch::channel(false);
+        let live = LiveBox {
+            sandbox,
+            guest_env: plan.guest_env.clone(),
+            secrets: plan
+                .secrets
+                .iter()
+                .map(|s| SecretRef {
+                    name: s.name.clone(),
+                    placeholder: s.placeholder.clone(),
+                })
+                .collect(),
+            destroyed,
+        };
+        self.boxes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.clone(), Arc::new(live));
+        Ok(BoxId::new(name))
+    }
+
+    fn copy_in(&self, id: &BoxId, archive: &mut dyn Read) -> Result<(), RuntimeError> {
+        let live = self.live(id)?;
+        self.tokio.block_on(async {
+            let mut handle = spawn(&live, &copy_in_command(), true).await?;
+            let stdin = handle
+                .take_stdin()
+                .ok_or_else(|| RuntimeError::new("copy-in has no stdin"))?;
+            let mut buf = vec![0u8; CHUNK];
+            loop {
+                let n = archive
+                    .read(&mut buf)
+                    .map_err(|e| RuntimeError::new(format!("cannot read the workspace: {e}")))?;
+                if n == 0 {
+                    break;
+                }
+                stdin
+                    .write(&buf[..n])
+                    .await
+                    .map_err(err("cannot stream the workspace into the box"))?;
+            }
+            stdin
+                .close()
+                .await
+                .map_err(err("cannot finish the copy-in"))?;
+            let (code, _, stderr) = collect(&mut handle, 0).await?;
+            check("copy-in", code, &stderr)
+        })
+    }
+
+    fn exec(
+        &self,
+        id: &BoxId,
+        command: &AgentCommand,
+        activity: &Activity,
+    ) -> Result<ExecResult, RuntimeError> {
+        let live = self.live(id)?;
+        let mut destroyed = live.destroyed.subscribe();
+        self.tokio.block_on(async {
+            if *destroyed.borrow_and_update() {
+                return Err(RuntimeError::new("the box was destroyed"));
+            }
+            let mut handle = spawn(&live, &agent_command(command), false).await?;
+            loop {
+                tokio::select! {
+                    event = handle.recv() => match event {
+                        // Agent output is not kept (it is guest-controlled); it only counts as
+                        // a sign of life for the idle limit.
+                        Some(ExecEvent::Stdout(_) | ExecEvent::Stderr(_)) => activity.touch(),
+                        Some(ExecEvent::Exited { code }) => return Ok(ExecResult { exit_code: code }),
+                        Some(ExecEvent::Failed(e)) => {
+                            return Err(RuntimeError::new(format!("the agent command failed to run: {e:?}")));
+                        }
+                        Some(_) => {}
+                        None => return Err(RuntimeError::new("the agent command ended without an exit status")),
+                    },
+                    _ = destroyed.changed() => {
+                        let _ = handle.kill().await;
+                        return Err(RuntimeError::new("the box was destroyed"));
+                    }
+                }
+            }
+        })
+    }
+
+    fn collect_patch(&self, id: &BoxId, limit_bytes: u64) -> Result<UntrustedPatch, RuntimeError> {
+        let live = self.live(id)?;
+        let max = usize::try_from(limit_bytes.saturating_add(1)).unwrap_or(usize::MAX);
+        self.tokio.block_on(async {
+            let mut handle = spawn(&live, &collect_patch_command(), false).await?;
+            let (code, stdout, stderr) = collect(&mut handle, max).await?;
+            if stdout.len() >= max {
+                // Oversize: the validator rejects it by its length; the rest is never read.
+                return Ok(UntrustedPatch::new(stdout));
+            }
+            check("patch collection", code, &stderr)?;
+            Ok(UntrustedPatch::new(stdout))
+        })
+    }
+
+    fn runtime_log(&self, id: &BoxId) -> Result<Vec<String>, RuntimeError> {
+        let name = box_name(id)?;
+        let path = runtime_log_path(&Self::sandboxes_dir()?, name);
+        let bytes = std::fs::read(&path).map_err(|e| {
+            RuntimeError::new(format!(
+                "cannot read the runtime log {}: {e}",
+                path.display()
+            ))
+        })?;
+        Ok(String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(str::to_owned)
+            .collect())
+    }
+
+    fn secret_violations(&self, id: &BoxId) -> Result<Vec<SecretViolation>, RuntimeError> {
+        let live = self.live(id)?;
+        if live.secrets.is_empty() {
+            return Ok(Vec::new());
+        }
+        let lines = self.runtime_log(id)?;
+        Ok(parse_secret_violations(&lines, &live.secrets))
+    }
+
+    fn destroy(&self, id: &BoxId) -> Result<(), RuntimeError> {
+        let name = box_name(id)?.to_owned();
+        if let Some(live) = self
+            .boxes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&name)
+        {
+            live.destroyed.send_replace(true);
+        }
+        self.tokio.block_on(async {
+            match Sandbox::get(&name).await {
+                Ok(sandbox) => match sandbox
+                    .destroy_with(DestroyOptions {
+                        force: true,
+                        timeout: STOP_TIMEOUT,
+                    })
+                    .await
+                {
+                    Ok(()) | Err(MicrosandboxError::SandboxNotFound(_)) => Ok(()),
+                    Err(e) => Err(RuntimeError::new(format!("cannot destroy box {name}: {e}"))),
+                },
+                Err(MicrosandboxError::SandboxNotFound(_)) => Ok(()),
+                Err(e) => Err(RuntimeError::new(format!("cannot look up box {name}: {e}"))),
+            }
+        })?;
+        // Whatever the runtime left of the box on disk (logs, config with secret values) goes
+        // too (INV-23).
+        let dir = Self::sandboxes_dir()?.join(&name);
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(RuntimeError::new(format!(
+                "cannot remove {}: {e}",
+                dir.display()
+            ))),
+        }
+    }
+}
+
+/// Waits for `handle` to exit, keeping at most `max_stdout` bytes of stdout (killing the command
+/// once it wrote more) and the start of stderr.
+async fn collect(
+    handle: &mut ExecHandle,
+    max_stdout: usize,
+) -> Result<(i32, Vec<u8>, String), RuntimeError> {
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    while let Some(event) = handle.recv().await {
+        match event {
+            ExecEvent::Stdout(data) => {
+                let room = max_stdout.saturating_sub(stdout.len());
+                stdout.extend_from_slice(&data[..data.len().min(room)]);
+                if stdout.len() >= max_stdout && max_stdout > 0 {
+                    let _ = handle.kill().await;
+                    return Ok((-1, stdout, String::new()));
+                }
+            }
+            ExecEvent::Stderr(data) => {
+                let room = STDERR_QUOTE.saturating_sub(stderr.len());
+                stderr.extend_from_slice(&data[..data.len().min(room)]);
+            }
+            ExecEvent::Exited { code } => return Ok((code, stdout, quote(&stderr))),
+            ExecEvent::Failed(e) => {
+                return Err(RuntimeError::new(format!("command failed to run: {e:?}")));
+            }
+            _ => {}
+        }
+    }
+    Err(RuntimeError::new("command ended without an exit status"))
+}
+
+/// Guest-written text, safe to put into an error message: printable characters only.
+fn quote(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .chars()
+        .map(|c| if c.is_control() && c != '\n' { '?' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn check(what: &str, code: i32, stderr: &str) -> Result<(), RuntimeError> {
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(RuntimeError::new(format!(
+            "{what} exited with {code} in the box: {stderr}"
+        )))
+    }
+}

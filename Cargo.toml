@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/microbox", "crates/microbox-cli"]
+members = ["crates/microbox", "crates/microbox-microsandbox", "crates/microbox-cli"]
 
 [workspace.package]
 version = "0.1.0"
