@@ -1,0 +1,37 @@
+# L3 task: Claude Code fixes an off-by-one in a 10-line shell function (user stories 57, 58).
+# Schema: `Task` in crates/microbox-cli/tests/l3_support/mod.rs.
+
+description = "Fix the off-by-one in range() so the unit tests pass"
+
+# The fixture repository: tests/l3/fixtures/<fixture>/repo. A known-good solution lives next
+# to it (known-good.patch); L1 proves the checks fail on the base commit and pass with it.
+fixture = "off-by-one"
+
+prompt = """
+The repository is a small shell library. `bash tests/test_range.sh` fails: the function \
+`range` in src/range.sh should print the integers from FIRST to LAST inclusive, but it stops \
+one too early. Fix the bug in src/range.sh. Do not change the tests or any other file. Run \
+`bash tests/test_range.sh` to confirm every case passes.
+"""
+
+# Committed as .microbox.toml on the base commit (INV-11): the llm-anthropic profile and
+# nothing else.
+project_policy = '''
+profiles = ["llm-anthropic"]
+'''
+
+[expect]
+# The run must succeed with a non-empty patch that touches only these paths.
+changed_paths = ["src/range.sh"]
+# Hosts the box must have reached (egress_allowed events), exactly. Claude Code needs only its
+# model API: auto-update, telemetry and error reporting are off in the image.
+egress_allowed = ["api.anthropic.com"]
+# Destinations a denial event may name. Empty: any denied attempt fails the task, so a host
+# Claude Code needs but the profile lacks shows up as a failure with its name.
+denials = []
+
+# Run in a clean checkout of the base commit with the patch applied, with an empty environment
+# (PATH only) and a timeout. Each must fail on the base commit and pass after the patch.
+[[expect.checks]]
+name = "unit tests"
+command = ["bash", "tests/test_range.sh"]

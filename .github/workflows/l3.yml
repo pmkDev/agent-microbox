@@ -1,0 +1,135 @@
+# L3: end to end with a real agent (user stories 57, 58). Claude Code in the published,
+# signed microbox-claude image solves every task of tests/l3/tasks in a box, through the
+# real microbox binary; the patch is applied in a clean checkout and the task's checks run.
+#
+# Runs on main and by manual dispatch only, never on pull requests: the job uses the
+# protected `e2e` environment (required reviewer, deployment branch main), which holds
+# CLAUDE_CODE_OAUTH_TOKEN. The token reaches only the step that runs microbox and the step
+# that checks the artefacts for it; it never enters a box (the guest sees a placeholder,
+# INV-20). The task checks, which run agent-written code on the runner, run in a step
+# without it. Fails, never skips, when /dev/kvm is missing (INV-01).
+name: l3
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: l3-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  MSB_VERSION: "0.8.4"
+
+jobs:
+  claude-code:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: e2e
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Enable KVM for the runner user (INV-01: no KVM, no box)"
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm || { echo "::error::/dev/kvm missing: L3 fails without KVM (INV-01)"; exit 1; }
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sleep 1
+          test -r /dev/kvm -a -w /dev/kvm
+
+      - name: Install microsandbox
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.microsandbox.dev -o install.sh
+          # Recorded for the run log; the installer itself pins the runtime version.
+          echo "installer sha256: $(sha256sum install.sh | cut -d' ' -f1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          sh install.sh --version "$MSB_VERSION"
+          rm install.sh
+          for d in "$HOME/.local/bin" "$HOME/.microsandbox/bin"; do [ -d "$d" ] && echo "$d" >> "$GITHUB_PATH"; done
+          export PATH="$HOME/.local/bin:$HOME/.microsandbox/bin:$PATH"
+          msb --version | grep -F "$MSB_VERSION"
+
+      # The CLI verifies image signatures with cosign (INV-02). The installer
+      # action is pinned by commit and verifies the cosign binary it downloads.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # Built without the token: nothing compiled or run here sees it.
+      - name: Build the L3 test
+        run: |
+          set -o pipefail
+          cosign version
+          cargo test --locked -p microbox-cli --features l3 --test l3 --test l3_checks --no-run
+
+      # The only step besides the redaction check that sees the token. The microbox
+      # profile llm-anthropic reads it from this environment variable (source "env").
+      - name: Claude Code solves the L3 tasks in a box
+        id: solve
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          MICROBOX_L3_OUT: ${{ runner.temp }}/l3-artefacts
+        run: |
+          set -o pipefail
+          test -n "$CLAUDE_CODE_OAUTH_TOKEN" || { echo "::error::CLAUDE_CODE_OAUTH_TOKEN is not set in the e2e environment"; exit 1; }
+          mkdir -p "$MICROBOX_L3_OUT"
+          cargo test --locked -p microbox-cli --features l3 --test l3 -- --nocapture --test-threads=1 2>&1 | tee "$MICROBOX_L3_OUT/test-output.txt"
+
+      # The checks run code the agent wrote, on this runner. This step never has the token
+      # (the test fails if it is set); see docs/limits.md.
+      - name: Check the outcome of every task (no token)
+        if: steps.solve.outcome == 'success'
+        env:
+          MICROBOX_L3_OUT: ${{ runner.temp }}/l3-artefacts
+        run: |
+          set -o pipefail
+          cargo test --locked -p microbox-cli --features l3 --test l3_checks -- --nocapture 2>&1 | tee "$MICROBOX_L3_OUT/checks-output.txt"
+
+      # INV-22: the artefacts are uploaded only when the token value is in none of them.
+      # The value is compared, never printed.
+      - name: Redaction check of the artefacts
+        id: redaction
+        if: success() || failure()
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          OUT: ${{ runner.temp }}/l3-artefacts
+        run: |
+          set -u
+          test -n "$CLAUDE_CODE_OAUTH_TOKEN" || { echo "::error::no token to check against"; exit 1; }
+          test -d "$OUT" || { echo "::error::no artefacts were written"; exit 1; }
+          find "$OUT" -type f -printf '%s %P\n'
+          leaks=$(grep -r -l -a -F -e "$CLAUDE_CODE_OAUTH_TOKEN" "$OUT" || true)
+          if [ -n "$leaks" ]; then
+            echo "::error::the token value is in the artefacts (INV-22); nothing is uploaded"
+            echo "$leaks"
+            exit 1
+          fi
+          echo "no token value in the artefacts"
+
+      - name: Upload events and summary
+        if: (success() || failure()) && steps.redaction.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: l3-events-and-summary
+          path: ${{ runner.temp }}/l3-artefacts
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: No box left behind
+        if: always()
+        run: |
+          set -u
+          ls -la "$HOME/.microsandbox/sandboxes" 2>/dev/null || true
+          if ls "$HOME/.microsandbox/sandboxes" 2>/dev/null | grep -q '^microbox-'; then
+            echo "::error::a microbox sandbox directory survived the L3 run (INV-23)"
+            exit 1
+          fi

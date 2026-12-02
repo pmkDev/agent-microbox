@@ -17,6 +17,10 @@ path = "src/main.rs"
 # (INV-01, ADR-0007). Enables nothing in the code: the adapter's own `l2` feature (host access
 # for its contract test) must never reach the CLI (INV-10, architecture test).
 l2 = []
+# L3: Claude Code solves the tasks of `tests/l3/tasks` in a real box (`tests/l3.rs`, needs
+# everything L2 needs plus CLAUDE_CODE_OAUTH_TOKEN), then `tests/l3_checks.rs` checks the
+# outcome without the token. CI: `.github/workflows/l3.yml`. Enables nothing in the code.
+l3 = []
 
 [dependencies]
 microbox = { path = "../microbox" }
@@ -27,6 +31,10 @@ workspace = true
 
 [dev-dependencies]
 serde_json = "1.0.154"
+# L3 task files (`tests/l3/tasks/*.toml`). Already in the tree through `microbox`, same
+# versions and features: no new crate.
+serde = { version = "1.0.229", features = ["derive"] }
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 
 [[test]]
 name = "malicious_agent"
@@ -37,3 +45,13 @@ required-features = ["l2"]
 name = "binary_l2"
 path = "tests/binary_l2.rs"
 required-features = ["l2"]
+
+[[test]]
+name = "l3"
+path = "tests/l3.rs"
+required-features = ["l3"]
+
+[[test]]
+name = "l3_checks"
+path = "tests/l3_checks.rs"
+required-features = ["l3"]
