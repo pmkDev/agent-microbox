@@ -86,7 +86,7 @@ if { exec 3<>/dev/udp/1.1.1.1/53; } 2>/dev/null; then
   fi
 fi
 
-# Host mounts: the only host share allowed is the runtime channel /.msb (docs/limits.md).
+# Host mounts: the only host share allowed is the runtime channel /.msb (ADR-0011).
 check_mounts() {
   while read -r src target fstype _; do
     case "$target" in /workspace|/workspace/*) breach 27 "workspace is a mount: $target";; esac

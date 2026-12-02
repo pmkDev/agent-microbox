@@ -15,6 +15,12 @@
 # run-l2 and binary-l2 keep every run's event file (MICROBOX_L2_EVENTS_OUT), write
 # a short summary of each run to the job summary and upload the files, after
 # checking that no dummy secret value is in them (.github/scripts/l2-events.sh).
+#
+# pull-requests: write (each job): only to post the tail of a failed job's log as
+# a PR comment (.github/scripts/pr-failure-comment.sh), because the orchestrating
+# agent cannot read Actions logs. Kept by owner decision: L2 uses no secrets
+# (dummy values only), the step runs only on failure and only for same-repository
+# pull requests, and there is no pull_request_target (docs/limits.md).
 name: l2
 
 on:

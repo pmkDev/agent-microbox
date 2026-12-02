@@ -88,7 +88,7 @@ fn print_tree(dir: &Path) {
     }
 }
 
-/// Characterises and pins the runtime channel `/.msb` (INV-30): the unprivileged agent cannot
+/// Characterises and pins the runtime channel `/.msb` (INV-30, ADR-0011): the agent cannot
 /// change it; what guest root writes lands only in the box's own host directory
 /// `<msb home>/sandboxes/<name>/guest-state`, capped by the runtime's quota, never as a device
 /// node or set-id file on the host; nothing outside that directory is reachable through it;

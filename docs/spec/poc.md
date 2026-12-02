@@ -3,9 +3,9 @@
 Status: draft
 Date: 2026-12-01
 Revised: 2026-12-01 after the M0 spike (#4): workspace by copy-in instead of a read-only mount with overlay; DNS only for allowed names; TLS interception mandatory for hostname allows; corrected logging coverage.
-Revised: 2026-12-02 after implementation: event schema v1 and exit codes as built (see Implementation Decisions).
+Revised: 2026-12-02 after implementation: event schema v1 and exit codes as built (see Implementation Decisions); the runtime channel `/.msb` accepted as the one exception to INV-30 ([ADR-0011](../adr/0011-runtime-channel-msb.md)); image login state scan in the booted box, OOM residue untested and residue after a CLI crash until the next run accepted as limits.
 
-Milestones M0–M4. Builds on [ADR-0001 to ADR-0008](../adr/) and [SECURITY_INVARIANTS.md](../../SECURITY_INVARIANTS.md); terms as in [GLOSSARY.md](../../GLOSSARY.md).
+Milestones M0–M4. Builds on [ADR-0001 to ADR-0011](../adr/) and [SECURITY_INVARIANTS.md](../../SECURITY_INVARIANTS.md); terms as in [GLOSSARY.md](../../GLOSSARY.md).
 
 ## Problem Statement
 
@@ -155,7 +155,7 @@ The PoC proves all of this for Claude Code (subscription `setup-token`) on GitHu
 - **Good tests** assert external behaviour at the two seams: what `run()` returns, which events it writes, which patch it produces or rejects, and what the real runtime does. They never assert internal call sequences.
 - **Every invariant in SECURITY_INVARIANTS.md has at least one test at the layer it names.** A PR that adds or changes an invariant adds or changes its test.
 - **L1 (no KVM):** policy loading, merging and every rejection rule; base-commit-only reading (working-tree edits ignored); secret reference validation and token-shaped value rejection; redactor; runtime-log parser against recorded fixtures; patch validator; hook protocol and fail-closed behaviour; limit handling and cleanup on every exit path via the fake runtime; event schema; architecture test for the adapter rule; KVM and runtime-version preflight logic.
-- **L2 (KVM):** the `SandboxRuntime` contract and denial contract test (DNS denial incl. an exfiltration-style name and a query sent to an external resolver; TCP/TLS denial by name and by IP; allowed TLS connection; event asserted for each); proof that non-DNS UDP is blocked, using a UDP echo target, since the runtime does not log it; placeholder visible in guest, substitution only for bound host and header, secret violation recorded; no secret residue after destroy on normal exit, timeout, OOM and CLI crash; read-only workspace; malicious-agent scenario (forbidden host, write to lower dir, `/proc/1/environ`, planted git hook, `.git/config` change, symlink to `/etc`); image signature verification (signed, unsigned, wrong identity); binary smoke tests for exit codes and `--json`.
+- **L2 (KVM):** the `SandboxRuntime` contract and denial contract test (DNS denial incl. an exfiltration-style name and a query sent to an external resolver; TCP/TLS denial by name and by IP; allowed TLS connection; event asserted for each); proof that non-DNS UDP is blocked, using a UDP echo target, since the runtime does not log it; placeholder visible in guest, substitution only for bound host and header, secret violation recorded; no secret residue after destroy on normal exit, timeout, OOM and CLI crash (revised after implementation: OOM is an accepted, untested limit, see INV-23); read-only workspace; malicious-agent scenario (forbidden host, write to lower dir, `/proc/1/environ`, planted git hook, `.git/config` change, symlink to `/etc`); image signature verification (signed, unsigned, wrong identity); binary smoke tests for exit codes and `--json`.
 - **L3:** Claude Code in `microbox-claude` solves a fixture task; assert a non-empty, valid patch and the expected outcome from the task data; denials recorded match the profile.
 - **Fixtures** contain obvious dummies only (`dummy-secret-0000`). Recorded runtime-log fixtures come from the M0 spike and L2 runs.
 - **Prior art:** none in this repository yet; the fake runtime and the contract test are established in M1/M3 and reused by every later test.
