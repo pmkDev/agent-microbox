@@ -3,13 +3,14 @@
 
 use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use super::{ImageRef, ImageVerifier, SignatureIdentity, VerifyError};
+use crate::child_env;
 
 /// How long one `cosign verify` may take (it talks to the registry and the transparency log).
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -61,7 +62,9 @@ impl CosignVerifier {
 impl ImageVerifier for CosignVerifier {
     fn verify(&self, image: &ImageRef, identity: &SignatureIdentity) -> Result<(), VerifyError> {
         let reference = image.to_string();
-        let mut child = Command::new(&self.program)
+        // Empty environment plus the allowlist (PATH, HOME, TMPDIR, locale): no secret the CLI
+        // read from its own environment reaches cosign (INV-22).
+        let mut child = child_env::command(&self.program)
             .args([
                 "verify",
                 "--certificate-identity",

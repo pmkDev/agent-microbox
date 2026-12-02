@@ -4,6 +4,7 @@
 //! [`RunRequest`] and a [`SandboxRuntime`] and returns a [`RunOutcome`]. The binary is a thin
 //! shell over it.
 
+mod child_env;
 mod events;
 mod hooks;
 mod image;
@@ -15,6 +16,7 @@ mod policy;
 mod preflight;
 mod run;
 mod runtime;
+mod secrets;
 mod time;
 mod workspace;
 
@@ -37,12 +39,17 @@ pub use patch::{
 };
 pub use policy::{
     AllowEntry, BaseCommit, DEFAULT_PROFILE, EffectivePolicy, Hostname, PROJECT_POLICY_FILE,
-    PolicyError, PolicyRequest, Profile, ProjectPolicy, profile_names,
+    PolicyError, PolicyRequest, Profile, ProjectPolicy, SecretEntry, SecretSource, profile_names,
 };
 pub use preflight::{KvmProbe, PINNED_RUNTIME_VERSION, PreflightError};
 pub use run::{RunRequest, WorkspaceRequest, run};
 pub use runtime::{
     Activity, AgentCommand, BoxId, BoxSpec, ExecResult, RuntimeError, SandboxRuntime,
+    SecretViolation,
+};
+pub use secrets::{
+    HostEnv, Keepassxc, KeepassxcUnlock, Redactor, SecretBinding, SecretError, SecretProviders,
+    SecretValue, guest_env,
 };
 pub use workspace::{
     CommitId, Workspace, WorkspaceArchive, WorkspaceError, apply_in_clean_checkout,

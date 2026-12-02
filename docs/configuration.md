@@ -14,14 +14,21 @@ Reusable, reviewed building blocks, compiled into the binary (a profile change s
 allow = [
   { host = "api.anthropic.com", reason = "Claude Code model API" },
 ]
+
+[secrets.CLAUDE_CODE_OAUTH_TOKEN]
+source = "env"
+hosts = ["api.anthropic.com"]
+headers = ["Authorization"]
+reason = "Claude Code setup-token for the model API (ADR-0006)"
 ```
 
 | Key | Type | Meaning |
 |---|---|---|
 | `egress.allow` | array of `{ host, reason }` | Hostnames the box may reach. `reason` is required and non-empty. |
+| `secrets.<NAME>` | table | A secret binding, see [Secrets](#secrets). |
 | `hooks.pre_start`, `hooks.on_violation` | array of `{ command }` | Hooks, see [Hooks](#hooks). |
 
-Profiles: `offline` (no egress, the default when nothing selects a profile) and `llm-anthropic` (only `api.anthropic.com`). The secret binding for the model API token (`[secrets.*]`) follows with the secrets ticket; until then that key is rejected like any other unknown key.
+Profiles: `offline` (no egress, no secrets, the default when nothing selects a profile) and `llm-anthropic` (only `api.anthropic.com`, with the `CLAUDE_CODE_OAUTH_TOKEN` binding).
 
 ## Project policy (consuming repo, `.microbox.toml`)
 
@@ -41,6 +48,12 @@ exclude = []                   # hostnames to remove from the selected profiles
 [limits]
 wall_clock = { value = "60m", reason = "full integration suite" }   # raise: reason required
 idle = "2m"                                                         # narrow: no reason needed
+
+[secrets.EXAMPLE_TOKEN]
+source = "env:CI_EXAMPLE_TOKEN"
+hosts = ["index.crates.io"]
+headers = ["Authorization"]
+reason = "private registry token"
 ```
 
 | Key | Type | Meaning |
@@ -50,8 +63,8 @@ idle = "2m"                                                         # narrow: no
 | `egress.exclude` | array of hostnames | Narrows the selected profiles: removes these hostnames. Each must be allowed by a selected profile and must not also be in `egress.allow`. |
 | `hooks.pre_start`, `hooks.on_violation` | array of `{ command }` | Hooks, see [Hooks](#hooks). |
 | `limits.<name>` | value, or `{ value, reason }` | Sets one limit (also accepted in profiles). Names: `vcpus`, `memory_mib`, `disk_mib`, `wall_clock`, `idle` (durations `90s`, `30m`, `2h`), `egress_bytes_per_sec`, `patch_bytes`. Values must be positive. `parallel_boxes` is a host setting and is rejected. |
+| `secrets.<NAME>` | table | An additional secret binding, see [Secrets](#secrets). |
 
-Planned keys (not accepted yet, rejected as unknown): `[secrets.<NAME>] source = "env"` (secrets ticket).
 
 ### Merging
 
@@ -61,6 +74,7 @@ Planned keys (not accepted yet, rejected as unknown): `[secrets.<NAME>] source =
 4. Hooks: those of the selected profiles in selection order, then the project policy's. A hook whose `command` is already listed for the same event is kept once.
 5. Limits start from the defaults; each profile's `[limits]`, then the project policy's, replaces the value in force. Raising a value above the one in force (the default, or what a profile set) needs a non-empty `reason`, so a project policy cannot undo a profile's narrowing without one (INV-12). `run_started` lists the resulting settings under `policy.limits` (`limit`, `value` with durations in ms, `reason` if given, `origin`); the key is absent when no policy sets a limit.
 6. TLS interception is enabled whenever the result allows at least one hostname (INV-15, ADR-0010). There is no key to turn it off.
+7. Secrets of all selected profiles are combined (first definition of a name wins). Hosts that `egress.exclude` removed are removed from the profiles' secret bindings too; a binding left without hosts is dropped. The project policy's secrets are added; a project secret may not redefine a profile's secret and may only bind hosts the merged policy allows.
 
 A project policy can only select profiles, narrow them and add entries with a `reason` (INV-12). It has no key that removes a profile's restrictions or changes TLS interception or DNS behaviour.
 
@@ -73,6 +87,37 @@ A violation rejects the run with `policy_rejected` (exit 4); no box is started.
 - Every allow entry needs a non-empty `reason` (INV-12).
 - Every limit increase needs a non-empty `reason` (INV-12); a blank `reason` is rejected even on a narrowing.
 - Unknown profile names are rejected. On the command line this is a usage error (exit 2).
+- Token-shaped strings are rejected anywhere in a profile or project policy, keys included (INV-21): well-known credential prefixes (`sk-`, `ghp_`, `github_pat_`, `glpat-`, `xoxb-`, `AKIA`, `AIza`, ...), JSON Web Tokens, PEM blocks (`-----BEGIN`), and any segment of 20 or more characters mixing letters and digits (segments are split at `-`, `_`, `/`, `.`, `:` and spaces). The error names the key, never the string. A commit SHA in a `reason` is rejected by this rule too.
+- A secret entry has exactly `source`, `hosts`, `headers` and `reason`; any other key (e.g. `value`) is rejected with a message that does not quote it.
+
+## Secrets
+
+Config holds secret **references**, never values (ADR-0006, INV-21). Each `[secrets.<NAME>]` entry binds one secret:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `<NAME>` | table name | Upper-case variable name (`A-Z`, `0-9`, `_`). The guest sees this variable holding a placeholder. |
+| `source` | string | `env` (the CLI's environment variable `<NAME>`), `env:<VAR>` (variable `VAR`), or `keepassxc:<entry path>` (the entry's password; no quotes, backslashes or control characters). |
+| `hosts` | array of hostnames | At least one. The value is substituted only in requests to these hosts. Same hostname rules as `egress.allow`. |
+| `headers` | array of header names | At least one. The value is substituted only in these HTTP headers. |
+| `reason` | string | Required, non-empty. |
+
+How a run uses them:
+
+1. After preflight and before the box starts, every secret of the effective policy is loaded. A secret that cannot be loaded (variable not set, no KeePassXC database, wrong database password, missing entry) rejects the run with `policy_rejected` (exit 4) and no box starts. Values must be at least 8 characters long and free of control characters (line breaks), so they can be used in a header and redacted reliably.
+2. Each secret gets a fresh placeholder per run (`microbox-placeholder-<name>-<random>`). The runtime receives the binding (placeholder, value, hosts, headers) through `BoxSpec`; the guest's environment holds only `<NAME>=<placeholder>` (INV-20). Substitution happens on the host, only in the bound headers, only for the bound hosts.
+3. A redactor knows every loaded value and filters every event record, the `--json` summary and every error message: a value (raw or JSON-escaped) becomes `[redacted:<NAME>]` (INV-22). `run_started` records each secret's reference (`name`, `source`, `hosts`, `headers`, `reason`, `origin`) in `policy.secrets`, never its value.
+
+### Providers
+
+| Provider | Where | Notes |
+|---|---|---|
+| `env` | CI | Set only for the CLI step. The CLI reads the value from a snapshot of its environment and removes it there. The CLI's own process environment is not changed (Rust 2024 makes that `unsafe`, which this repository forbids); instead no child process inherits it, see below. |
+| `keepassxc` | local | `keepassxc-cli` from `PATH`, database given with `--keepassxc-db <file>`. The CLI asks for the database password once on the terminal (input hidden), opens one `keepassxc-cli open` session and reads all referenced entries in it: one unlock per run. KeePassXC is not started when no secret references it. |
+
+**Child processes.** Every process the CLI starts (`git` for the policy, the workspace and patch application, hooks, `keepassxc-cli`) gets an empty environment plus at most `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE` and `TMPDIR` (hooks: `PATH` and `HOME` only). A secret may not be read from one of these variables (`env:PATH`, or a secret named `HOME` with `source = "env"`, is rejected at load time), so no child ever sees a loaded value.
+
+`--secret-source <NAME>=<source>` (repeatable) reads a secret the policy defines from a different source on this host, e.g. `--secret-source CLAUDE_CODE_OAUTH_TOKEN=keepassxc:Dev/Claude` with `--keepassxc-db ~/vault.kdbx`. Hosts, headers and reason stay as the policy says. Naming a secret the effective policy does not have rejects the run (exit 4); a malformed value is a usage error (exit 2).
 
 ## Hooks
 
@@ -91,7 +136,7 @@ on_violation = [
 | Event | Runs | Receives on stdin | Effect |
 |---|---|---|---|
 | `pre_start` | after preflight, cleanup of leftovers, the parallel slot and workspace creation; before the box starts | the `run_started` record | may block the start |
-| `on_violation` | once per `denial` record (and, with the secrets ticket, `secret_violation`), after the box is destroyed so a hook never delays its teardown | that record | notify only |
+| `on_violation` | once per `denial` and `secret_violation` record, after the box is destroyed so a hook never delays its teardown | that record | notify only |
 
 - `command` is an argv list: the program, then its arguments. It is spawned directly, **never through a shell**, so there is no quoting, globbing or variable expansion. The program must be an absolute path or a bare command name looked up in `PATH`; a relative path such as `./check.sh` is rejected at load time, as are an empty list, a string instead of a list and unknown keys.
 - The triggering event is written to stdin as one line of JSON (the record exactly as in the event file) and stdin is closed. stdout is discarded.
@@ -118,13 +163,6 @@ Implemented so far: these defaults are the typed `Limits` struct (MB/GB read as 
 - **Wall clock** counts from the agent's start; **idle** from the last activity the runtime reports (output, network). Hitting either destroys the box at once, writes `limit_reached` and ends the run with exit code 5 and no patch. If the box cannot be destroyed the run is `internal_error` instead.
 - **Parallel boxes**: a run waits for a free slot before it starts its box; the slot is released when the box is gone.
 
-## Secret providers
-
-| Provider | Where | Notes |
-|---|---|---|
-| `env` | CI | Set only for the CLI step. The CLI reads the value and removes it from its own environment. |
-| `keepassxc` | local | `keepassxc-cli`; the database is unlocked once per run, all referenced entries are read in one pass. |
-
 ## Events
 
 One JSONL file per run, `<events-dir>/<run_id>.jsonl`. Every record has `schema_version` (currently `1`), `run_id`, `ts` (RFC 3339 UTC with milliseconds) and `type`. Types (planned): `run_started`, `denial`, `secret_violation`, `hook_result`, `limit_reached`, `patch_rejected`, `run_finished`. Schema details are fixed in M1.
@@ -136,6 +174,7 @@ Implemented so far:
 | `run_started` | `policy` (the effective policy, see below), `cli_version`, `pinned_runtime_version` |
 | `denial` | `kind` (`dns` or `tcp`), `destination` (hostname, or the IP when no name is known), `ip` and `port` (`tcp` only), `observed_at` (the runtime's own timestamp, RFC 3339 UTC with microseconds) |
 | `egress_allowed` | `destination` (the allowed hostname, from the SNI), `ip`, `port`, `observed_at`: a TLS connection the runtime allowed and intercepted (ADR-0010) |
+| `secret_violation` | `secret` (the secret's name, never a value), `destination` (host, or IP when no name is known), `observed_at` (the runtime's timestamp): a placeholder sent to a host or header its secret is not bound to, blocked by the runtime. Reported by the runtime adapter (`SandboxRuntime::secret_violations`) after the runtime log is read; `on-violation` hooks receive it |
 | `hook_result` | `hook` (`pre-start` or `on-violation`), `command` (argv), `origin` (`profile:<name>` or `project`), `trigger` (type of the event on stdin), `result` (`continue`, `block`, `failed` or `timeout`), `exit_code` (only when the hook exited normally), `reason` (stderr for `block`, a description otherwise; absent for `continue`), `duration_ms` |
 | `limit_reached` | `limit` (`wall_clock` or `idle`), `limit_ms` (the configured limit). Written after the egress events of the box, which are read before the box is destroyed |
 | `patch_rejected` | `violations`: list of `{reason, path?, detail?}`, each (reason, path) once. `reason` is one of `too_large`, `git_dir`, `workflow`, `symlink`, `unsupported_mode`, `unsafe_path`, `malformed` (see "Patch rules") |
@@ -152,7 +191,7 @@ Implemented so far:
 {"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:01.003Z","type":"egress_allowed","destination":"example.org","ip":"104.20.26.136","port":443,"observed_at":"2026-12-01T22:06:13.121607Z"}
 ```
 
-`policy` holds `profiles` (merged profile names), `project_policy` (`{"commit": "<sha>"}` or `null`), `egress_allow` (list of `{host, reason, origin}`; `origin` is `profile:<name>` or `project`), `tls_interception` (bool) and, only when any hook is configured, `hooks` (`{"pre_start": [...], "on_violation": [...]}`, each a list of `{command, origin}`).
+`policy` holds `profiles` (merged profile names), `project_policy` (`{"commit": "<sha>"}` or `null`), `egress_allow` (list of `{host, reason, origin}`; `origin` is `profile:<name>` or `project`), `tls_interception` (bool), only when any hook is configured, `hooks` (`{"pre_start": [...], "on_violation": [...]}`, each a list of `{command, origin}`), and `secrets` (list of `{name, source, hosts, headers, reason, origin}`; references only, see [Secrets](#secrets)).
 
 The event file is created before the policy is loaded; a run whose event file cannot be created or written starts no box and exits `internal_error`. A rejected policy is recorded as `run_finished` with status `policy_rejected` (there is no `run_started`, because there is no effective policy). Preflight failures are recorded too.
 
@@ -171,7 +210,7 @@ Part of the public interface: numbers never change, new codes are only added. `-
 | 1 | `internal_error` | Unexpected failure of the CLI or the runtime (base commit unknown, workspace not creatable or removable, box failed to start, copy-in, exec or patch collection failed, runtime log not readable, box could not be destroyed, event file not writable or, for `events`, not readable). Nothing about the result can be trusted. |
 | 2 | `usage` | The command line could not be parsed (unknown command or option, missing value, unknown profile), or `events` names a run without an event file. No run happened. |
 | 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03). No box was started. |
-| 4 | `policy_rejected` | A profile or the project policy was rejected at load time, or the project policy could not be read from the base commit. No box was started. |
+| 4 | `policy_rejected` | A profile or the project policy was rejected at load time, the project policy could not be read from the base commit, or a secret it references could not be loaded. No box was started. |
 | 5 | `limit_reached` | A wall-clock or idle limit was hit. The box was destroyed; there is no patch. |
 | 6 | `patch_rejected` | The patch from the box broke a patch rule (INV-32). A `patch_rejected` event names reason and paths; no patch file is written. |
 | 7 | `agent_failed` | The agent inside the box exited non-zero. |
@@ -181,7 +220,9 @@ Part of the public interface: numbers never change, new codes are only added. `-
 ## Command line (walking skeleton)
 
 ```
-microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>] [--state-dir <dir>] [--image <name> | --dev-image <reference>] [--json]
+microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>]
+             [--keepassxc-db <file>] [--secret-source <NAME>=<source>]... [--state-dir <dir>]
+             [--image <name> | --dev-image <reference>] [--json]
 microbox stop --all [--state-dir <dir>] [--json]
 ```
 
@@ -189,6 +230,8 @@ microbox stop --all [--state-dir <dir>] [--json]
 - `--profile`: profile to merge into the effective policy; repeatable. Known: `offline`, `llm-anthropic`. Without any profile (here or in the project policy) `offline` applies.
 - `--base`: revision of the base commit in the current repository; the project policy is read from it. Without it, no project policy applies. The workspace is a clean worktree of this commit (default `HEAD`): untracked files and uncommitted edits never reach the box.
 - `--events-dir`: where the run's event file goes, and the patch (`<run_id>.patch`) of a successful run with a non-empty diff. Default `.microbox-runs/`.
+- `--keepassxc-db`: the KeePassXC database for `keepassxc:` sources.
+- `--secret-source`: read a policy secret from another source on this host; repeatable. See [Secrets](#secrets).
 - `--json`: print a one-line JSON summary on stdout instead of human output:
 
 ```json
@@ -240,7 +283,7 @@ A box boots only an image whose digest is pinned in this build and whose cosign 
 
 Every value must be pinned by `sha256` digest without a tag, and its last path segment must equal the key; unknown keys are errors. The file is filled from that job summary (in a reviewed PR) after `images.yml` first published the images on `main`. Until then it pins nothing, so every run without `--dev-image` ends with `image_rejected`.
 
-**Order:** a `--dev-image` in CI is refused right after the event file is created (nothing else runs). Otherwise the image is checked after preflight and before leftovers are cleaned up and a box starts: the name is looked up in the pinned digests, then `cosign verify --certificate-identity <identity> --certificate-oidc-issuer <issuer> -- <repository>@<digest>` runs (no shell, fixed arguments, `cosign` from `PATH`, 120 s timeout). The image passes only when cosign exits 0 and every signature it reports is for exactly the pinned digest and, where it names them, for the expected subject and issuer. A missing `cosign`, a timeout or unreadable output fails closed. The box then boots exactly the verified `<repository>@<digest>`, never a tag. The verdict is recorded as `image_verified`, `image_unverified` (dev image) or `image_rejected`.
+**Order:** a `--dev-image` in CI is refused right after the event file is created (nothing else runs). Otherwise the image is checked after preflight and loading the secrets, before leftovers are cleaned up, the `pre-start` hooks run and a box starts: the name is looked up in the pinned digests, then `cosign verify --certificate-identity <identity> --certificate-oidc-issuer <issuer> -- <repository>@<digest>` runs (no shell, fixed arguments, `cosign` from `PATH`, 120 s timeout, an empty environment plus the child allowlist `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, so proxy variables do not reach it). The image passes only when cosign exits 0 and every signature it reports is for exactly the pinned digest and, where it names them, for the expected subject and issuer. A missing `cosign`, a timeout or unreadable output fails closed. The box then boots exactly the verified `<repository>@<digest>`, never a tag. The verdict is recorded as `image_verified`, `image_unverified` (dev image) or `image_rejected`; like every event and the outcome, these pass the redactor (INV-22).
 
 ## Patch rules
 

@@ -15,6 +15,7 @@ use crate::patch::{UntrustedPatch, validate_patch};
 use crate::policy::{BaseCommit, EffectivePolicy, PolicyRequest};
 use crate::preflight::{self, KvmProbe, PINNED_RUNTIME_VERSION};
 use crate::runtime::{BoxId, BoxSpec, SandboxRuntime};
+use crate::secrets::{Redactor, SecretProviders};
 use crate::workspace::Workspace;
 
 /// Everything one run needs from its caller.
@@ -28,6 +29,8 @@ pub struct RunRequest {
     pub events_dir: PathBuf,
     /// The KVM check. Always `/dev/kvm` in the CLI.
     pub kvm: KvmProbe,
+    /// Where the values of the policy's secrets come from on this host.
+    pub secrets: SecretProviders,
     /// Host-wide state directory: running boxes and parallel slots. Every run on a host, and
     /// `stop --all`, must use the same one.
     pub state_dir: PathBuf,
@@ -56,18 +59,21 @@ pub struct WorkspaceRequest {
 /// Executes one run against `runtime`.
 ///
 /// Order: open the event file (tagged throughout for a `--dev-image`), refuse a dev image in CI,
-/// load the effective policy, record `run_started`, preflight, resolve the pinned image digest
-/// and check its signature identity, destroy leftovers of earlier runs, wait for a parallel
-/// slot, create the workspace, run the `pre-start` hooks, start the box, copy the workspace in,
-/// run the agent under the wall-clock and idle limits, collect the patch of a successful agent,
-/// record egress events, destroy the box, notify the `on-violation` hooks, remove the workspace,
-/// validate the patch against the patch size limit, record `run_finished`.
+/// load the effective policy, record `run_started`, preflight, load the secrets, resolve the
+/// pinned image digest and check its signature identity, destroy leftovers of earlier runs, wait
+/// for a parallel slot, create the workspace, run the `pre-start` hooks, start the box, copy the
+/// workspace in, run the agent under the wall-clock and idle limits, collect the patch of a
+/// successful agent, record egress events, destroy the box, notify the `on-violation` hooks,
+/// remove the workspace, validate the patch against the patch size limit, record
+/// `run_finished`. From the secrets on, every event, every hook input and the returned outcome
+/// pass the redactor (INV-22).
 ///
-/// A run that cannot record events, whose policy is rejected, whose image is refused or whose
-/// `pre-start` hook does not continue starts no box. The box and the
+/// A run that cannot record events, whose policy is rejected, whose secrets cannot be loaded,
+/// whose image is refused or whose `pre-start` hook does not continue starts no box. The box and
+/// the
 /// workspace are removed on every exit path after their creation, a panic included. A run that
 /// hits a limit collects no patch.
-pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
+pub fn run(mut request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
     let started = Instant::now();
     let run_id = RunId::generate();
 
@@ -118,11 +124,17 @@ pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
     let limits = policy.limits_over(request.limits);
     let patch_limit = limits.patch_bytes;
     let mut patch_file = None;
-
+    let mut redactor = Redactor::default();
     let status = 'status: {
         if let Err(e) = preflight::check(&request.kvm, version) {
             break 'status RunStatus::PreflightFailed(e);
         }
+        let secrets = match request.secrets.load(policy.secrets()) {
+            Ok(secrets) => secrets,
+            Err(e) => break 'status RunStatus::PolicyRejected(e.into()),
+        };
+        redactor = Redactor::new(&secrets);
+        log.set_redactor(redactor.clone());
         let image = match verify_image(&request.image, &mut log) {
             Ok(image) => image,
             Err(status) => break 'status status,
@@ -133,6 +145,7 @@ pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
         let spec = BoxSpec {
             image,
             policy,
+            secrets,
             limits,
         };
         match with_workspace(&request, &run_id, spec, runtime, &hooks, &mut log) {
@@ -148,7 +161,8 @@ pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
                 }
             }
         }
-    };
+    }
+    .redacted(&redactor);
     finish(log, run_id, started, status, patch_file)
 }
 
@@ -518,10 +532,17 @@ fn record_egress_events(
     let lines = runtime
         .runtime_log(id)
         .map_err(|e| format!("cannot read the runtime log: {e}"))?;
+    let secret_violations = runtime
+        .secret_violations(id)
+        .map_err(|e| format!("cannot read the secret violations: {e}"))?;
     let mut parser = RuntimeLogParser::new();
     let mut violations = Vec::new();
-    for event in parser.parse_lines(lines.iter().map(String::as_str)) {
-        let event = Event::from(event);
+    let events = parser
+        .parse_lines(lines.iter().map(String::as_str))
+        .into_iter()
+        .map(Event::from)
+        .chain(secret_violations.into_iter().map(Event::SecretViolation));
+    for event in events {
         let record = log
             .write(&event)
             .map_err(|e| format!("cannot write event file {}: {e}", log.path().display()))?;

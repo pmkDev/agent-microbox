@@ -11,6 +11,8 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
+use crate::secrets::Redactor;
+
 mod cosign;
 
 pub use cosign::CosignVerifier;
@@ -257,6 +259,26 @@ pub enum ImageRejection {
         SIGNATURE_IDENTITY.issuer
     )]
     SignatureInvalid { image: String, reason: String },
+}
+
+impl ImageRejection {
+    /// The same rejection with every loaded secret value replaced (INV-22). Cosign's reason and
+    /// the requested names are outside the CLI's control.
+    pub(crate) fn redacted(self, redactor: &Redactor) -> Self {
+        match self {
+            ImageRejection::NotPinned { name, pinned } => ImageRejection::NotPinned {
+                name: redactor.redact(&name),
+                pinned: pinned.iter().map(|p| redactor.redact(p)).collect(),
+            },
+            ImageRejection::DevImageInCi => ImageRejection::DevImageInCi,
+            ImageRejection::SignatureInvalid { image, reason } => {
+                ImageRejection::SignatureInvalid {
+                    image: redactor.redact(&image),
+                    reason: redactor.redact(&reason),
+                }
+            }
+        }
+    }
 }
 
 fn pinned_list(pinned: &[String]) -> String {

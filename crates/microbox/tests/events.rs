@@ -43,6 +43,7 @@ fn a_run_writes_run_started_and_run_finished_to_its_own_jsonl_file() {
             "project_policy": null,
             "egress_allow": [],
             "tls_interception": false,
+            "secrets": [],
         })
     );
     assert_eq!(events[2]["status"], "succeeded");

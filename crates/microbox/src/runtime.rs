@@ -13,6 +13,7 @@ use crate::image::BootImage;
 use crate::limits::Limits;
 use crate::patch::UntrustedPatch;
 use crate::policy::EffectivePolicy;
+use crate::secrets::{SecretBinding, guest_env};
 
 /// Everything the runtime needs to start one box.
 ///
@@ -23,8 +24,31 @@ pub struct BoxSpec {
     pub image: BootImage,
     /// Egress and related rules the runtime enforces for this box.
     pub policy: EffectivePolicy,
+    /// Loaded secrets with their placeholders. The runtime puts [`BoxSpec::guest_env`] into the
+    /// guest and substitutes each value only in the bound headers of requests to the bound hosts
+    /// (INV-20). `Debug` never shows a value.
+    pub secrets: Vec<SecretBinding>,
     /// Resource limits of the box. The host enforces wall-clock and idle limits itself too.
     pub limits: Limits,
+}
+
+impl BoxSpec {
+    /// The secret-related environment of the guest: each secret's name with its placeholder,
+    /// never a value (INV-20).
+    pub fn guest_env(&self) -> Vec<(String, String)> {
+        guest_env(&self.secrets)
+    }
+}
+
+/// A placeholder sent to a destination its secret is not bound to, blocked by the runtime.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SecretViolation {
+    /// The secret whose placeholder was sent (its name, never a value).
+    pub secret: String,
+    /// The host (or IP, when no name is known) the request went to.
+    pub destination: String,
+    /// The runtime's own timestamp of the violation, verbatim.
+    pub observed_at: String,
 }
 
 /// Opaque handle of a started box, issued by the runtime.
@@ -144,6 +168,15 @@ pub trait SandboxRuntime: Sync {
     /// agent ran, or when a limit was hit while `exec` still runs, and before the box is
     /// destroyed.
     fn runtime_log(&self, id: &BoxId) -> Result<Vec<String>, RuntimeError>;
+
+    /// Placeholders the runtime blocked because they were sent to a host or header their secret
+    /// is not bound to (secret violations, ADR-0003), so far. Read on the host, never from the
+    /// guest. Called right after [`SandboxRuntime::runtime_log`]. The default reports none: a
+    /// runtime that cannot observe them must say so in its contract test.
+    fn secret_violations(&self, id: &BoxId) -> Result<Vec<SecretViolation>, RuntimeError> {
+        let _ = id;
+        Ok(Vec::new())
+    }
 
     /// Destroys the box and its host-side state. Called on every exit path after a start, also
     /// while `exec` is still running (limit, `stop --all`) and for leftovers of earlier runs.

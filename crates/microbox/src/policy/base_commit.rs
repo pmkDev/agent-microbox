@@ -3,8 +3,6 @@
 //! Only plumbing commands that consult the object database are used (`rev-parse`, `ls-tree`,
 //! `cat-file`); none of them looks at the working tree or the index.
 
-use std::process::Command;
-
 use super::{BaseCommit, PolicyError};
 
 /// Returns the resolved commit id and the file's content, or `None` if the commit has no such
@@ -56,7 +54,7 @@ pub(super) fn read_file(
 
 /// Runs git in the base repository and returns stdout as UTF-8.
 fn git(base: &BaseCommit, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
+    let output = crate::child_env::command("git")
         .arg("-C")
         .arg(&base.repo)
         .args(args)

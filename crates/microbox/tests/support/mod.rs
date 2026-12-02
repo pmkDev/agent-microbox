@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 use std::sync::Arc;
 
 use microbox::{
-    Activity, AgentCommand, BaseCommit, BoxId, BoxSpec, ExecResult, ImageChoice, ImageRef,
+    Activity, AgentCommand, BaseCommit, BoxId, BoxSpec, ExecResult, HostEnv, ImageChoice, ImageRef,
     ImageRequest, ImageVerifier, KvmProbe, Limits, PINNED_RUNTIME_VERSION, PinnedImages,
-    PolicyRequest, RunRequest, RuntimeError, SandboxRuntime, SignatureIdentity, UntrustedPatch,
-    VerifyError, WorkspaceRequest,
+    PolicyRequest, RunRequest, RuntimeError, SandboxRuntime, SecretProviders, SignatureIdentity,
+    UntrustedPatch, VerifyError, WorkspaceRequest,
 };
 
 /// How the fake agent behaves once `exec` is called.
@@ -42,6 +42,8 @@ pub struct Script {
     /// Lines of the box's host-side runtime log, verbatim (see
     /// `tests/fixtures/runtime-log/` for real ones), or the error reading it fails with.
     pub runtime_log: Result<Vec<String>, String>,
+    /// Secret violations the runtime reports for the box.
+    pub secret_violations: Vec<microbox::SecretViolation>,
     pub destroy: Result<(), String>,
     /// Box id handed out by `start`.
     pub box_id: String,
@@ -57,6 +59,7 @@ impl Default for Script {
             exec_mode: ExecMode::Return,
             patch: Ok(Vec::new()),
             runtime_log: Ok(Vec::new()),
+            secret_violations: Vec::new(),
             destroy: Ok(()),
             box_id: "fake-box-1".to_owned(),
         }
@@ -64,9 +67,9 @@ impl Default for Script {
 }
 
 /// One observable call the run made against the runtime.
-// A test log of a handful of calls; boxing the spec would only make the matches noisier.
-#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
+// Test-only call log; boxing the spec would only make the assertions noisier.
+#[allow(clippy::large_enum_variant)]
 pub enum Call {
     Start(BoxSpec),
     CopyIn,
@@ -234,6 +237,13 @@ impl SandboxRuntime for FakeRuntime {
         self.script.runtime_log.clone().map_err(RuntimeError::new)
     }
 
+    fn secret_violations(
+        &self,
+        _id: &BoxId,
+    ) -> Result<Vec<microbox::SecretViolation>, RuntimeError> {
+        Ok(self.script.secret_violations.clone())
+    }
+
     fn copy_in(&self, _id: &BoxId, archive: &mut dyn std::io::Read) -> Result<(), RuntimeError> {
         self.record(Call::CopyIn);
         let mut bytes = Vec::new();
@@ -297,13 +307,18 @@ pub fn kvm_missing(dir: &TempDir) -> KvmProbe {
 }
 
 /// A request for the default (offline) profile with the default limits, writing events into
-/// `dir/events` and tracking boxes in `dir/state`.
+/// `dir/events` and tracking boxes in `dir/state`. The CLI environment holds a dummy
+/// `CLAUDE_CODE_OAUTH_TOKEN`, so runs selecting `llm-anthropic` can load it.
 pub fn request(dir: &TempDir, kvm: KvmProbe) -> RunRequest {
     RunRequest {
         task: AgentCommand::new("echo hello"),
         policy: PolicyRequest::default(),
         events_dir: dir.path().join("events"),
         kvm,
+        secrets: SecretProviders {
+            env: HostEnv::from_vars([("CLAUDE_CODE_OAUTH_TOKEN", "dummy-secret-0000")]),
+            ..SecretProviders::default()
+        },
         hook_timeout: microbox::DEFAULT_HOOK_TIMEOUT,
         state_dir: dir.path().join("state"),
         limits: Limits::default(),

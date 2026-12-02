@@ -1,7 +1,14 @@
 # llm-anthropic: the Anthropic model API for Claude Code.
-# The secret binding for the API token follows with the secrets ticket.
 
 [egress]
 allow = [
   { host = "api.anthropic.com", reason = "Claude Code model API" },
 ]
+
+# The guest sees a placeholder only; the host substitutes the real token in the Authorization
+# header of requests to api.anthropic.com (ADR-0006, INV-20).
+[secrets.CLAUDE_CODE_OAUTH_TOKEN]
+source = "env"
+hosts = ["api.anthropic.com"]
+headers = ["Authorization"]
+reason = "Claude Code setup-token for the model API (ADR-0006)"

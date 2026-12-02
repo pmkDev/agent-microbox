@@ -204,6 +204,16 @@ fn a_run_records_the_effective_policy_from_the_base_commit_in_run_started() {
                 },
             ],
             "tls_interception": true,
+            "secrets": [
+                {
+                    "name": "CLAUDE_CODE_OAUTH_TOKEN",
+                    "source": "env:CLAUDE_CODE_OAUTH_TOKEN",
+                    "hosts": ["api.anthropic.com"],
+                    "headers": ["Authorization"],
+                    "reason": "Claude Code setup-token for the model API (ADR-0006)",
+                    "origin": "profile:llm-anthropic",
+                },
+            ],
         })
     );
     let Some(Call::Start(spec)) = runtime.calls().into_iter().next() else {

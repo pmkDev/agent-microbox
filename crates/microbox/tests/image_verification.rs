@@ -8,7 +8,7 @@ mod support;
 use std::sync::Arc;
 
 use microbox::{
-    BootImage, ExitCode, ImageChoice, ImageRejection, PinnedImages, RunRequest, RunStatus,
+    BootImage, ExitCode, HostEnv, ImageChoice, ImageRejection, PinnedImages, RunRequest, RunStatus,
     SIGNATURE_IDENTITY, run,
 };
 use support::{
@@ -192,6 +192,34 @@ fn a_dev_image_is_refused_in_ci_before_anything_else_happens() {
     let types: Vec<&str> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
     assert_eq!(types, ["image_rejected", "run_finished"]);
     assert!(events.iter().all(|e| e["dev_image"] == true));
+}
+
+#[test]
+fn a_secret_value_in_the_verifiers_reason_is_redacted_everywhere() {
+    const DUMMY: &str = "dummy-secret-0000";
+    let dir = TempDir::new("image-redact");
+    let runtime = FakeRuntime::new(Script::default());
+    let mut req = request(&dir, kvm_present(&dir));
+    req.policy.profiles = vec!["llm-anthropic".to_owned()];
+    req.secrets.env = HostEnv::from_vars([("CLAUDE_CODE_OAUTH_TOKEN", DUMMY)]);
+    req.image = image_request(Arc::new(FakeVerifier::rejecting(&format!(
+        "registry said: bad token {DUMMY}"
+    ))));
+
+    let outcome = run(req, &runtime);
+
+    assert_eq!(outcome.exit_code(), ExitCode::ImageRejected);
+    let events = std::fs::read_to_string(outcome.events_file.as_ref().unwrap()).unwrap();
+    let output = format!(
+        "{events}\n{}\n{}",
+        outcome.summary_json(),
+        outcome.status.error().unwrap()
+    );
+    assert!(!output.contains(DUMMY), "{output}");
+    assert!(
+        output.contains("bad token [redacted:CLAUDE_CODE_OAUTH_TOKEN]"),
+        "{output}"
+    );
 }
 
 #[test]

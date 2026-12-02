@@ -5,18 +5,22 @@
 //! from the base commit object, never from a working tree (INV-11). Both are validated at load
 //! time: unknown keys, wildcards, IP and CIDR rules, `all` and `allow@dns` are rejected (INV-10,
 //! INV-14), every allow entry needs a `reason` (INV-12). The effective policy enables TLS
-//! interception whenever it allows a hostname (INV-15).
+//! interception whenever it allows a hostname (INV-15). Secret entries are references bound to
+//! hosts and headers; token-shaped strings anywhere in a policy file are rejected (INV-21).
 
 mod base_commit;
 mod host;
 mod limits;
 mod schema;
+mod secret;
+mod token_shape;
 
 use std::path::PathBuf;
 
 use serde::Serialize;
 
 pub use host::Hostname;
+pub use secret::{SecretEntry, SecretSource};
 
 use crate::hooks::{HookCommand, HookKind, Hooks};
 use crate::limits::Limits;
@@ -60,6 +64,9 @@ pub enum PolicyError {
     /// A selected profile does not exist.
     #[error("unknown profile `{0}` (known: offline, llm-anthropic)")]
     UnknownProfile(String),
+    /// A secret the effective policy references could not be loaded on this host.
+    #[error(transparent)]
+    Secret(#[from] crate::secrets::SecretError),
     /// The project policy could not be read from the base commit.
     #[error("cannot read {PROJECT_POLICY_FILE} from base commit `{rev}`: {message}")]
     BaseCommit { rev: String, message: String },
@@ -79,6 +86,7 @@ pub struct AllowEntry {
 pub struct Profile {
     name: String,
     egress_allow: Vec<AllowEntry>,
+    secrets: Vec<SecretEntry>,
     hooks: Hooks,
     limits: Vec<LimitSetting>,
 }
@@ -91,12 +99,14 @@ impl Profile {
         let file: schema::ProfileFile = schema::parse(&origin, text)?;
         let entry_origin = format!("profile:{name}");
         let egress_allow = schema::allow_entries(&origin, &entry_origin, file.egress.allow)?;
+        let secrets = schema::secret_entries(&origin, &entry_origin, file.secrets)?;
         let hooks = schema::hooks(&origin, &entry_origin, file.hooks)?;
         let limits = limits::settings(&origin, &entry_origin, file.limits)?;
         limits::merge_layer(&origin, &mut Limits::default(), &mut Vec::new(), &limits)?;
         Ok(Self {
             name: name.to_owned(),
             egress_allow,
+            secrets,
             hooks,
             limits,
         })
@@ -130,6 +140,7 @@ pub struct ProjectPolicy {
     profiles: Vec<String>,
     egress_allow: Vec<AllowEntry>,
     egress_exclude: Vec<Hostname>,
+    secrets: Vec<SecretEntry>,
     hooks: Hooks,
     limits: Vec<LimitSetting>,
     commit: Option<String>,
@@ -158,6 +169,7 @@ impl ProjectPolicy {
     fn parse(origin: &str, text: &str, commit: Option<String>) -> Result<Self, PolicyError> {
         let file: schema::ProjectFile = schema::parse(origin, text)?;
         let egress_allow = schema::allow_entries(origin, "project", file.egress.allow)?;
+        let secrets = schema::secret_entries(origin, "project", file.secrets)?;
         let hooks = schema::hooks(origin, "project", file.hooks)?;
         let egress_exclude = file
             .egress
@@ -179,6 +191,7 @@ impl ProjectPolicy {
             profiles: file.profiles,
             egress_allow,
             egress_exclude,
+            secrets,
             hooks,
             limits,
             commit,
@@ -218,6 +231,7 @@ pub struct PolicyRequest {
 pub struct EffectivePolicy {
     profiles: Vec<String>,
     egress_allow: Vec<AllowEntry>,
+    secrets: Vec<SecretEntry>,
     hooks: Hooks,
     /// Limits set by the profiles and the project policy, the last setting of each limit.
     limits: Vec<LimitSetting>,
@@ -259,6 +273,7 @@ impl EffectivePolicy {
         }
 
         let mut egress_allow: Vec<AllowEntry> = Vec::new();
+        let mut secrets: Vec<SecretEntry> = Vec::new();
         let mut hooks = Hooks::default();
         let mut current_limits = Limits::default();
         let mut limit_settings = Vec::new();
@@ -274,6 +289,11 @@ impl EffectivePolicy {
             for entry in profile.egress_allow {
                 if !egress_allow.iter().any(|e| e.host == entry.host) {
                     egress_allow.push(entry);
+                }
+            }
+            for entry in profile.secrets {
+                if !secrets.iter().any(|s| s.name == entry.name) {
+                    secrets.push(entry);
                 }
             }
         }
@@ -302,12 +322,47 @@ impl EffectivePolicy {
                     egress_allow.push(entry.clone());
                 }
             }
+            // Narrowing egress narrows the profiles' secret bindings with it.
+            for secret in &mut secrets {
+                secret
+                    .hosts
+                    .retain(|h| egress_allow.iter().any(|e| &e.host == h));
+            }
+            secrets.retain(|s| !s.hosts.is_empty());
+            for entry in &project.secrets {
+                if let Some(existing) = secrets.iter().find(|s| s.name == entry.name) {
+                    return Err(invalid(
+                        &project.origin,
+                        format!(
+                            "secret `{}` is already defined by {}; a project policy cannot \
+                             redefine it",
+                            entry.name, existing.origin
+                        ),
+                    ));
+                }
+                if let Some(host) = entry
+                    .hosts
+                    .iter()
+                    .find(|h| !egress_allow.iter().any(|e| &e.host == *h))
+                {
+                    return Err(invalid(
+                        &project.origin,
+                        format!(
+                            "secret `{}` is bound to `{host}`, which the effective policy does \
+                             not allow",
+                            entry.name
+                        ),
+                    ));
+                }
+                secrets.push(entry.clone());
+            }
             hooks.merge(&project.hooks);
         }
 
         Ok(Self {
             profiles: names,
             egress_allow,
+            secrets,
             hooks,
             limits: limit_settings,
             project_policy: project.map(|p| ProjectPolicyRef {
@@ -324,6 +379,11 @@ impl EffectivePolicy {
     /// Allowed egress hostnames with their reasons. Empty means no egress.
     pub fn egress_allow(&self) -> &[AllowEntry] {
         &self.egress_allow
+    }
+
+    /// Secret entries of the run: references with their bound hosts and headers, no values.
+    pub fn secrets(&self) -> &[SecretEntry] {
+        &self.secrets
     }
 
     /// Whether the runtime intercepts TLS: always when a hostname is allowed (INV-15, ADR-0010).
@@ -357,6 +417,7 @@ impl Serialize for EffectivePolicy {
             project_policy: &'a Option<ProjectPolicyRef>,
             egress_allow: &'a [AllowEntry],
             tls_interception: bool,
+            secrets: &'a [SecretEntry],
             #[serde(skip_serializing_if = "Hooks::is_empty")]
             hooks: &'a Hooks,
             #[serde(skip_serializing_if = "<[LimitSetting]>::is_empty")]
@@ -367,6 +428,7 @@ impl Serialize for EffectivePolicy {
             project_policy: &self.project_policy,
             egress_allow: &self.egress_allow,
             tls_interception: self.tls_interception(),
+            secrets: &self.secrets,
             hooks: &self.hooks,
             limits: &self.limits,
         }

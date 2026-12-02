@@ -1,13 +1,15 @@
 //! Command-line parsing with the standard library only (keeps argument parsers out of the TCB
 //! while the surface is this small).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use microbox::{AgentCommand, BaseCommit, ImageChoice, PolicyRequest, profile_names};
+use microbox::{AgentCommand, BaseCommit, ImageChoice, PolicyRequest, SecretSource, profile_names};
 
 pub const USAGE: &str = "\
 Usage:
   microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>]
+               [--keepassxc-db <file>] [--secret-source <NAME>=<source>]...
                [--state-dir <dir>] [--image <name> | --dev-image <reference>] [--json]
   microbox stop --all [--state-dir <dir>] [--json]
   microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
@@ -17,6 +19,8 @@ Runs a coding agent inside a box (microVM). Profiles: offline (default), llm-ant
 --base reads the project policy (.microbox.toml) from that commit of the current repository.
 --image picks a pinned, signature-verified image (default microbox-claude); --dev-image boots
 an unverified local image, warns, tags every event and is refused when CI is set.
+--secret-source reads a policy secret from another source on this host (env:<VAR>,
+keepassxc:<entry>); --keepassxc-db names the database for keepassxc sources.
 Exit codes: docs/configuration.md.
 ";
 
@@ -37,6 +41,8 @@ pub struct RunArgs {
     pub task: AgentCommand,
     pub policy: PolicyRequest,
     pub events_dir: PathBuf,
+    pub keepassxc_db: Option<PathBuf>,
+    pub secret_sources: BTreeMap<String, SecretSource>,
     /// `None`: the host default (see `main::default_state_dir`).
     pub state_dir: Option<PathBuf>,
     pub image: ImageChoice,
@@ -86,6 +92,8 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
     let mut task = None;
     let mut policy = PolicyRequest::default();
     let mut events_dir = PathBuf::from(DEFAULT_EVENTS_DIR);
+    let mut keepassxc_db = None;
+    let mut secret_sources = BTreeMap::new();
     let mut state_dir = None;
     let mut image = None;
     let mut json = false;
@@ -105,6 +113,17 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
                 } else {
                     ImageChoice::Dev(reference)
                 });
+            }
+            "--keepassxc-db" => keepassxc_db = Some(PathBuf::from(value("--keepassxc-db")?)),
+            "--secret-source" => {
+                let spec = value("--secret-source")?;
+                let (name, source) = spec
+                    .split_once('=')
+                    .ok_or("`--secret-source` needs `<NAME>=<source>`")?;
+                let source = SecretSource::parse(source, name)?;
+                if secret_sources.insert(name.to_owned(), source).is_some() {
+                    return Err(format!("`--secret-source` names `{name}` twice"));
+                }
             }
             "--task" => task = Some(AgentCommand::new(value("--task")?)),
             "--profile" => {
@@ -135,6 +154,8 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
         task,
         policy,
         events_dir,
+        keepassxc_db,
+        secret_sources,
         state_dir,
         image: image.unwrap_or_else(|| ImageChoice::Pinned(DEFAULT_IMAGE.to_owned())),
         json,

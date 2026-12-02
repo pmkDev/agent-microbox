@@ -10,6 +10,7 @@ use crate::limits::LimitKind;
 use crate::patch::PatchRejection;
 use crate::policy::PolicyError;
 use crate::preflight::PreflightError;
+use crate::secrets::Redactor;
 
 /// The process exit codes of `microbox`. Part of the public interface: stable and documented in
 /// `docs/configuration.md`. Never renumber; only add.
@@ -143,6 +144,22 @@ impl RunStatus {
             RunStatus::PatchRejected(_) => ExitCode::PatchRejected,
             RunStatus::ImageRejected(_) => ExitCode::ImageRejected,
             RunStatus::InternalError(_) => ExitCode::InternalError,
+        }
+    }
+
+    /// The status with every known secret value removed from its message (INV-22). Only
+    /// internal errors and hook results can carry one: policy and preflight failures happen
+    /// before any value is loaded, secret load errors never include a value, and the guest never
+    /// sees a value it could put into a patch path.
+    pub(crate) fn redacted(self, redactor: &Redactor) -> Self {
+        match self {
+            RunStatus::InternalError(e) => RunStatus::InternalError(redactor.redact(&e)),
+            RunStatus::ImageRejected(r) => RunStatus::ImageRejected(r.redacted(redactor)),
+            RunStatus::HookBlocked { command, reason } => RunStatus::HookBlocked {
+                command: command.iter().map(|c| redactor.redact(c)).collect(),
+                reason: redactor.redact(&reason),
+            },
+            other => other,
         }
     }
 
