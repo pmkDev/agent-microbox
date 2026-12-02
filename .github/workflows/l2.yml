@@ -7,6 +7,10 @@
 # - run: microbox::run() with the real adapter and the published, signed images
 #   pinned in images/image-digests.json, verified with the real CosignVerifier
 #   (INV-02 unchanged: pinned digest plus signature identity, no --dev-image).
+#
+# - binary-l2: the real microbox binary with the same images: a malicious agent
+#   tries to break out (INV-10, INV-14, INV-20, INV-22, INV-23, INV-30 to
+#   INV-33), and one run per exit code a KVM host can produce, with --json.
 name: l2
 
 on:
@@ -179,5 +183,92 @@ jobs:
           ls -la "$HOME/.microsandbox/sandboxes" 2>/dev/null || true
           if ls "$HOME/.microsandbox/sandboxes" 2>/dev/null | grep -q '^microbox-'; then
             echo "::error::a microbox sandbox directory survived the run() tests (INV-23)"
+            exit 1
+          fi
+
+  binary-l2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # pull-requests: write only to post the failure tail as a PR comment (same-repo PRs).
+    # The orchestrating agent cannot read Actions logs. No secrets are used in this workflow.
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Enable KVM for the runner user (INV-01: no KVM, no box)"
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm || { echo "::error::/dev/kvm missing: L2 fails without KVM (INV-01)"; exit 1; }
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sleep 1
+          test -r /dev/kvm -a -w /dev/kvm
+
+      - name: Install microsandbox
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.microsandbox.dev -o install.sh
+          # Recorded for the run log; the installer itself pins the runtime version.
+          echo "installer sha256: $(sha256sum install.sh | cut -d' ' -f1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          sh install.sh --version "$MSB_VERSION"
+          rm install.sh
+          for d in "$HOME/.local/bin" "$HOME/.microsandbox/bin"; do [ -d "$d" ] && echo "$d" >> "$GITHUB_PATH"; done
+          export PATH="$HOME/.local/bin:$HOME/.microsandbox/bin:$PATH"
+          msb --version | grep -F "$MSB_VERSION"
+
+      # The CLI verifies image signatures with cosign (INV-02). The installer
+      # action is pinned by commit and verifies the cosign binary it downloads.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Build the binary L2 tests
+        run: |
+          set -o pipefail
+          cosign version
+          cargo test --locked -p microbox-cli --features l2 --test malicious_agent --test binary_l2 --no-run 2>&1 | tee "$RUNNER_TEMP/l2.log"
+
+      # One box at a time: the runner has 4 vCPUs and each box takes 2.
+      - name: Malicious agent against the real microbox binary
+        run: |
+          set -o pipefail
+          cargo test --locked -p microbox-cli --features l2 --test malicious_agent -- --nocapture --test-threads=1 2>&1 | tee -a "$RUNNER_TEMP/l2.log"
+
+      - name: Exit codes and --json of the real microbox binary
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          cargo test --locked -p microbox-cli --features l2 --test binary_l2 -- --nocapture --test-threads=1 2>&1 | tee -a "$RUNNER_TEMP/l2.log"
+
+      - name: Report failure on the PR
+        if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          {
+            echo "### L2 binary failure on \`${SHA:0:7}\`"
+            echo
+            echo '<details><summary>last 200 lines</summary>'
+            echo
+            echo '```'
+            tail -n 200 "$RUNNER_TEMP/l2.log" 2>/dev/null | cut -c1-1000 || echo "no log captured"
+            echo '```'
+            echo '</details>'
+          } > "$RUNNER_TEMP/comment.md"
+          gh pr comment "$PR" --body-file "$RUNNER_TEMP/comment.md"
+
+      - name: No box left behind
+        if: always()
+        run: |
+          set -u
+          ls -la "$HOME/.microsandbox/sandboxes" 2>/dev/null || true
+          if ls "$HOME/.microsandbox/sandboxes" 2>/dev/null | grep -q '^microbox-'; then
+            echo "::error::a microbox sandbox directory survived the binary L2 tests (INV-23)"
             exit 1
           fi

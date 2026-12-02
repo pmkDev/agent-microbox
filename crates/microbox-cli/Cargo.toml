@@ -11,6 +11,13 @@ publish.workspace = true
 name = "microbox"
 path = "src/main.rs"
 
+[features]
+# L2: tests of the real binary that boot boxes (`tests/malicious_agent.rs`, `tests/binary_l2.rs`).
+# They need KVM, the microsandbox runtime and cosign, and fail (never skip) without them
+# (INV-01, ADR-0007). Enables nothing in the code: the adapter's own `l2` feature (host access
+# for its contract test) must never reach the CLI (INV-10, architecture test).
+l2 = []
+
 [dependencies]
 microbox = { path = "../microbox" }
 microbox-microsandbox = { path = "../microbox-microsandbox" }
@@ -20,3 +27,13 @@ workspace = true
 
 [dev-dependencies]
 serde_json = "1.0.154"
+
+[[test]]
+name = "malicious_agent"
+path = "tests/malicious_agent.rs"
+required-features = ["l2"]
+
+[[test]]
+name = "binary_l2"
+path = "tests/binary_l2.rs"
+required-features = ["l2"]

@@ -68,6 +68,33 @@ fn run_without_json_explains_the_failure_on_stderr() {
 }
 
 #[test]
+fn run_without_a_writable_event_file_is_an_internal_error_and_starts_nothing() {
+    let dir = temp_dir("internal-error");
+    // The events directory is a regular file: the event file cannot be created, which is
+    // checked before anything else (so this needs no KVM).
+    let events = dir.join("events");
+    std::fs::write(&events, "not a directory\n").unwrap();
+
+    let out = microbox(&[
+        "run",
+        "--task",
+        "echo hello",
+        "--events-dir",
+        events.to_str().unwrap(),
+        "--json",
+    ]);
+
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let summary: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(summary["status"], "internal_error");
+    assert_eq!(summary["exit_code"], 1);
+    assert!(summary["events_file"].is_null(), "{summary}");
+    assert!(summary["patch_file"].is_null(), "{summary}");
+    assert!(summary["error"].is_string(), "{summary}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_unknown_command_is_a_usage_error() {
     let out = microbox(&["frobnicate"]);
     assert_eq!(out.status.code(), Some(2));
