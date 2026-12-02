@@ -5,12 +5,15 @@ use serde::de::DeserializeOwned;
 
 pub(super) use super::limits::RawLimits;
 use super::{AllowEntry, Hostname, PolicyError, invalid};
+use crate::hooks::{HookCommand, Hooks};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ProfileFile {
     #[serde(default)]
     pub(super) egress: ProfileEgress,
+    #[serde(default)]
+    pub(super) hooks: RawHooks,
     #[serde(default)]
     pub(super) limits: RawLimits,
 }
@@ -30,6 +33,8 @@ pub(super) struct ProjectFile {
     #[serde(default)]
     pub(super) egress: ProjectEgress,
     #[serde(default)]
+    pub(super) hooks: RawHooks,
+    #[serde(default)]
     pub(super) limits: RawLimits,
 }
 
@@ -47,6 +52,23 @@ pub(super) struct ProjectEgress {
 pub(super) struct RawAllowEntry {
     host: String,
     reason: Option<String>,
+}
+
+/// `[hooks]`: one list of hooks per lifecycle event (INV-13).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawHooks {
+    #[serde(default)]
+    pre_start: Vec<RawHook>,
+    #[serde(default)]
+    on_violation: Vec<RawHook>,
+}
+
+/// One hook: an argv list, never a shell string.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHook {
+    command: Vec<String>,
 }
 
 pub(super) fn parse<T: DeserializeOwned>(origin: &str, text: &str) -> Result<T, PolicyError> {
@@ -76,4 +98,17 @@ pub(super) fn allow_entries(
             })
         })
         .collect()
+}
+
+/// Validates the configured hooks; `entry_origin` is recorded with each of them.
+pub(super) fn hooks(origin: &str, entry_origin: &str, raw: RawHooks) -> Result<Hooks, PolicyError> {
+    let validate = |list: Vec<RawHook>| {
+        list.into_iter()
+            .map(|h| HookCommand::new(h.command, entry_origin).map_err(|m| invalid(origin, m)))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    Ok(Hooks::new(
+        validate(raw.pre_start)?,
+        validate(raw.on_violation)?,
+    ))
 }

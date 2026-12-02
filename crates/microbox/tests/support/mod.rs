@@ -64,6 +64,8 @@ impl Default for Script {
 }
 
 /// One observable call the run made against the runtime.
+// A test log of a handful of calls; boxing the spec would only make the matches noisier.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
     Start(BoxSpec),
@@ -302,6 +304,7 @@ pub fn request(dir: &TempDir, kvm: KvmProbe) -> RunRequest {
         policy: PolicyRequest::default(),
         events_dir: dir.path().join("events"),
         kvm,
+        hook_timeout: microbox::DEFAULT_HOOK_TIMEOUT,
         state_dir: dir.path().join("state"),
         limits: Limits::default(),
         workspace: WorkspaceRequest {
@@ -388,6 +391,28 @@ pub fn read_events(path: &Path) -> Vec<serde_json::Value> {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
+}
+
+/// Writes an executable shell script `name` into `dir` and returns its absolute path.
+pub fn script(dir: &TempDir, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.path().join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// The fixture repository with `.microbox.toml` holding `policy` committed on top; its HEAD is
+/// the base commit.
+pub fn base_commit_with_policy(dir: &TempDir, policy: &str) -> BaseCommit {
+    let repo = fixture_repo(dir);
+    std::fs::write(repo.join(microbox::PROJECT_POLICY_FILE), policy).unwrap();
+    git(&repo, &["add", microbox::PROJECT_POLICY_FILE]);
+    git(&repo, &["commit", "-q", "-m", "project policy"]);
+    BaseCommit {
+        repo,
+        rev: "HEAD".to_owned(),
+    }
 }
 
 /// Runs git for a test fixture, isolated from the user's global and system configuration.

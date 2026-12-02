@@ -76,6 +76,24 @@ pub(crate) enum Event {
     Denial(Denial),
     /// A TLS connection the runtime allowed and intercepted (ADR-0010).
     EgressAllowed(EgressAllowed),
+    /// One hook invocation and what came of it (INV-13).
+    HookResult {
+        /// `pre-start` or `on-violation`.
+        hook: &'static str,
+        /// The argv list that was spawned.
+        command: Vec<String>,
+        /// Where the hook is configured: `profile:<name>` or `project`.
+        origin: String,
+        /// The type of the event the hook received on stdin.
+        trigger: &'static str,
+        /// `continue`, `block`, `failed` or `timeout`.
+        result: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        duration_ms: u64,
+    },
     /// A host-enforced limit ended the run (INV-40).
     LimitReached { limit: &'static str, limit_ms: u64 },
     RunFinished {
@@ -85,6 +103,29 @@ pub(crate) enum Event {
         error: Option<String>,
         duration_ms: u64,
     },
+}
+
+impl Event {
+    /// The event's `type`, as written to the event file.
+    pub(crate) fn type_name(&self) -> &'static str {
+        match self {
+            Event::RunStarted { .. } => "run_started",
+            Event::ImageVerified { .. } => "image_verified",
+            Event::ImageUnverified { .. } => "image_unverified",
+            Event::ImageRejected { .. } => "image_rejected",
+            Event::Denial(_) => "denial",
+            Event::EgressAllowed(_) => "egress_allowed",
+            Event::PatchRejected { .. } => "patch_rejected",
+            Event::HookResult { .. } => "hook_result",
+            Event::LimitReached { .. } => "limit_reached",
+            Event::RunFinished { .. } => "run_finished",
+        }
+    }
+
+    /// Whether `on-violation` hooks are notified of this event (`denial`, `secret_violation`).
+    pub(crate) fn is_violation(&self) -> bool {
+        matches!(self, Event::Denial(_))
+    }
 }
 
 impl From<EgressEvent> for Event {
@@ -144,7 +185,8 @@ impl EventLog {
         &self.path
     }
 
-    pub(crate) fn write(&mut self, event: &Event) -> io::Result<()> {
+    /// Appends `event` and returns the record as written (one line of JSON, without the newline).
+    pub(crate) fn write(&mut self, event: &Event) -> io::Result<String> {
         let record = Record {
             schema_version: EVENT_SCHEMA_VERSION,
             run_id: self.run_id.as_str(),
@@ -152,9 +194,11 @@ impl EventLog {
             dev_image: self.dev_image,
             event,
         };
-        let mut line = serde_json::to_vec(&record)?;
-        line.push(b'\n');
-        self.file.write_all(&line)?;
-        self.file.flush()
+        let mut line = serde_json::to_string(&record)?;
+        line.push('\n');
+        self.file.write_all(line.as_bytes())?;
+        self.file.flush()?;
+        line.pop();
+        Ok(line)
     }
 }

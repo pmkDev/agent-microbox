@@ -9,8 +9,8 @@ use std::process::ExitCode as ProcessExitCode;
 use std::sync::Arc;
 
 use microbox::{
-    BaseCommit, CosignVerifier, EventsReport, ExitCode, ImageChoice, ImageRequest, KvmProbe,
-    Limits, PinnedImages, RunRequest, WorkspaceRequest, run, stop_all,
+    BaseCommit, CosignVerifier, DEFAULT_HOOK_TIMEOUT, EventsReport, ExitCode, ImageChoice,
+    ImageRequest, KvmProbe, Limits, PinnedImages, RunRequest, WorkspaceRequest, run, stop_all,
 };
 
 use crate::args::{Command, EventsArgs, RunArgs, StopArgs, USAGE};
@@ -89,6 +89,7 @@ fn run_command(args: RunArgs) -> ExitCode {
         events_dir: args.events_dir,
         // Always the real device: there is no way to run without KVM (INV-01).
         kvm: KvmProbe::default(),
+        hook_timeout: DEFAULT_HOOK_TIMEOUT,
         state_dir,
         limits: Limits::default(),
         workspace: WorkspaceRequest {

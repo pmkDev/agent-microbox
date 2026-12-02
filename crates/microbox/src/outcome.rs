@@ -31,6 +31,8 @@ pub enum ExitCode {
     PatchRejected,
     /// The agent inside the box exited non-zero.
     AgentFailed,
+    /// A `pre-start` hook blocked the start, failed or timed out. No box was started.
+    HookBlocked,
     /// The image is not pinned, its signature identity is not the release workflow on `main`,
     /// or `--dev-image` was given in CI (INV-02). No box was started.
     ImageRejected,
@@ -38,7 +40,7 @@ pub enum ExitCode {
 
 impl ExitCode {
     /// Every exit code, in numeric order.
-    pub const ALL: [ExitCode; 9] = [
+    pub const ALL: [ExitCode; 10] = [
         ExitCode::Success,
         ExitCode::InternalError,
         ExitCode::Usage,
@@ -47,6 +49,7 @@ impl ExitCode {
         ExitCode::LimitReached,
         ExitCode::PatchRejected,
         ExitCode::AgentFailed,
+        ExitCode::HookBlocked,
         ExitCode::ImageRejected,
     ];
 
@@ -61,6 +64,7 @@ impl ExitCode {
             ExitCode::LimitReached => "limit_reached",
             ExitCode::PatchRejected => "patch_rejected",
             ExitCode::AgentFailed => "agent_failed",
+            ExitCode::HookBlocked => "hook_blocked",
             ExitCode::ImageRejected => "image_rejected",
         }
     }
@@ -76,6 +80,7 @@ impl ExitCode {
             ExitCode::LimitReached => 5,
             ExitCode::PatchRejected => 6,
             ExitCode::AgentFailed => 7,
+            ExitCode::HookBlocked => 8,
             ExitCode::ImageRejected => 9,
         }
     }
@@ -92,6 +97,14 @@ pub enum RunStatus {
     PreflightFailed(PreflightError),
     /// The agent exited with a non-zero code.
     AgentFailed { exit_code: i32 },
+    /// A `pre-start` hook blocked the start, or failed or timed out (fail closed, INV-13). No box
+    /// was started.
+    HookBlocked {
+        /// The hook's argv list.
+        command: Vec<String>,
+        /// The hook's reason (its stderr) or why it failed.
+        reason: String,
+    },
     /// A wall-clock or idle limit was hit. The box was destroyed; the run yields no patch.
     LimitReached(LimitKind),
     /// The patch from the box was rejected by validation.
@@ -110,6 +123,7 @@ impl RunStatus {
             RunStatus::PolicyRejected(_) => "policy_rejected",
             RunStatus::PreflightFailed(_) => "preflight_failed",
             RunStatus::AgentFailed { .. } => "agent_failed",
+            RunStatus::HookBlocked { .. } => "hook_blocked",
             RunStatus::LimitReached(_) => "limit_reached",
             RunStatus::PatchRejected(_) => "patch_rejected",
             RunStatus::ImageRejected(_) => "image_rejected",
@@ -124,6 +138,7 @@ impl RunStatus {
             RunStatus::PolicyRejected(_) => ExitCode::PolicyRejected,
             RunStatus::PreflightFailed(_) => ExitCode::PreflightFailed,
             RunStatus::AgentFailed { .. } => ExitCode::AgentFailed,
+            RunStatus::HookBlocked { .. } => ExitCode::HookBlocked,
             RunStatus::LimitReached(_) => ExitCode::LimitReached,
             RunStatus::PatchRejected(_) => ExitCode::PatchRejected,
             RunStatus::ImageRejected(_) => ExitCode::ImageRejected,
@@ -140,6 +155,10 @@ impl RunStatus {
             RunStatus::AgentFailed { exit_code } => {
                 Some(format!("agent exited with code {exit_code}"))
             }
+            RunStatus::HookBlocked { command, reason } => Some(format!(
+                "pre-start hook `{}` blocked the start: {reason}",
+                command.join(" ")
+            )),
             RunStatus::LimitReached(kind) => {
                 Some(format!("{kind} limit reached; the box was destroyed"))
             }

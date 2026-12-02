@@ -5,6 +5,7 @@
 //! shell over it.
 
 mod events;
+mod hooks;
 mod image;
 mod lifecycle;
 mod limits;
@@ -21,6 +22,7 @@ pub use events::{
     Denial, DenialGroup, DenialKind, EVENT_SCHEMA_VERSION, EgressAllowed, EgressEvent,
     EventsReport, EventsReportError, RunId, RuntimeLogParser,
 };
+pub use hooks::{DEFAULT_HOOK_TIMEOUT, HookCommand, HookKind};
 pub use image::{
     BootImage, CosignVerifier, ImageChoice, ImageRef, ImageRefError, ImageRejection, ImageRequest,
     ImageVerifier, PinnedImages, PinnedImagesError, SIGNATURE_IDENTITY, SignatureIdentity,
