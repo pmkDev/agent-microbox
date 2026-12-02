@@ -91,6 +91,14 @@ fn a_pre_start_hook_exiting_2_blocks_the_start_with_the_reason_from_stderr() {
     assert!(!runtime.started());
     let error = outcome.status.error().unwrap();
     assert!(error.contains("task touches release files"), "{error}");
+    // The status names the configured hook: its argv list and where it comes from.
+    match &outcome.status {
+        RunStatus::HookBlocked { hook: blocked, .. } => {
+            assert_eq!(blocked.command(), [hook.display().to_string()]);
+            assert_eq!(blocked.origin(), "project");
+        }
+        other => panic!("expected hook_blocked, got {other:?}"),
+    }
     let results = events_of_type(&outcome, "hook_result");
     assert_eq!(results[0]["result"], "block");
     assert_eq!(results[0]["exit_code"], 2);

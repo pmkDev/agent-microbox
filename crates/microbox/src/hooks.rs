@@ -70,6 +70,14 @@ impl HookCommand {
     pub fn origin(&self) -> &str {
         &self.origin
     }
+
+    /// The hook with every known secret value removed from its argv list (INV-22).
+    pub(crate) fn redacted(&self, redactor: &crate::secrets::Redactor) -> Self {
+        Self {
+            command: self.command.iter().map(|c| redactor.redact(c)).collect(),
+            origin: self.origin.clone(),
+        }
+    }
 }
 
 /// The hooks of a profile, a project policy or the effective policy, per event.

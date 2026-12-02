@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::events::{EVENT_SCHEMA_VERSION, RunId};
+use crate::hooks::HookCommand;
 use crate::image::ImageRejection;
 use crate::limits::LimitKind;
 use crate::login_state::LoginStateLocation;
@@ -123,8 +124,8 @@ pub enum RunStatus {
     /// A `pre-start` hook blocked the start, or failed or timed out (fail closed, INV-13). No box
     /// was started.
     HookBlocked {
-        /// The hook's argv list.
-        command: Vec<String>,
+        /// The hook as configured: argv list and origin.
+        hook: HookCommand,
         /// The hook's reason (its stderr) or why it failed.
         reason: String,
     },
@@ -189,8 +190,8 @@ impl RunStatus {
                 paths: paths.iter().map(|p| redactor.redact(p)).collect(),
             },
             RunStatus::ImageRejected(r) => RunStatus::ImageRejected(r.redacted(redactor)),
-            RunStatus::HookBlocked { command, reason } => RunStatus::HookBlocked {
-                command: command.iter().map(|c| redactor.redact(c)).collect(),
+            RunStatus::HookBlocked { hook, reason } => RunStatus::HookBlocked {
+                hook: hook.redacted(redactor),
                 reason: redactor.redact(&reason),
             },
             other => other,
@@ -206,9 +207,9 @@ impl RunStatus {
             RunStatus::AgentFailed { exit_code } => {
                 Some(format!("agent exited with code {exit_code}"))
             }
-            RunStatus::HookBlocked { command, reason } => Some(format!(
+            RunStatus::HookBlocked { hook, reason } => Some(format!(
                 "pre-start hook `{}` blocked the start: {reason}",
-                command.join(" ")
+                hook.command().join(" ")
             )),
             RunStatus::LimitReached(kind) => {
                 Some(format!("{kind} limit reached; the box was destroyed"))

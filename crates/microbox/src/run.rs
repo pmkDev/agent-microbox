@@ -278,7 +278,7 @@ fn pre_start(hooks: &RunHooks, log: &mut EventLog) -> Result<(), RunStatus> {
         )?;
         if result.verdict != Verdict::Continue {
             return Err(RunStatus::HookBlocked {
-                command: hook.command().to_vec(),
+                hook: hook.clone(),
                 reason: result.reason.unwrap_or_default(),
             });
         }
