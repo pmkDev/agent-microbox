@@ -14,8 +14,9 @@ use std::sync::Arc;
 
 use microbox::{
     AgentCommand, BaseCommit, CosignVerifier, DEFAULT_HOOK_TIMEOUT, HostEnv, ImageChoice,
-    ImageRequest, KvmProbe, LimitKind, Limits, PinnedImages, PolicyRequest, RunOutcome, RunRequest,
-    RunStatus, SecretProviders, WorkspaceRequest, run,
+    ImageRequest, ImageVerifier, KvmProbe, LimitKind, Limits, PinnedImages, PolicyRequest,
+    RunOutcome, RunRequest, RunStatus, SIGNATURE_IDENTITY, SecretProviders, SignatureIdentity,
+    WorkspaceRequest, run,
 };
 use microbox_microsandbox::MicrosandboxRuntime;
 
@@ -426,4 +427,74 @@ fn no_secret_value_survives_a_rejected_patch() {
         outcome.status
     );
     assert_no_secret_residue(&dir);
+}
+
+/// alpine 3.24.3, the plain public image the contract test boots (see `tests/contract.rs`):
+/// pinned by digest, but carrying no cosign signature at all.
+const UNSIGNED_IMAGE: &str = "docker.io/library/alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a";
+
+#[test]
+fn an_unsigned_image_is_refused_by_the_real_signature_check() {
+    // INV-02: a pinned digest is not enough; without a signature of the release workflow the
+    // run starts no box and ends with image_rejected (exit 9).
+    let dir = Dir::new("unsigned");
+    let mut request = request(&dir, "true", &[]);
+    request.image.pinned = PinnedImages::from_json(&format!(
+        r#"{{"images": {{"alpine": "{UNSIGNED_IMAGE}"}}}}"#
+    ))
+    .unwrap();
+    request.image.choice = ImageChoice::Pinned("alpine".to_owned());
+
+    let outcome = run_l2(request);
+
+    assert!(
+        matches!(outcome.status, RunStatus::ImageRejected(_)),
+        "{:?}",
+        outcome.status
+    );
+    assert_eq!(outcome.exit_code().code(), 9);
+    let events = events(&outcome);
+    let rejected: Vec<_> = events
+        .iter()
+        .filter(|e| e["type"] == "image_rejected")
+        .collect();
+    assert_eq!(rejected.len(), 1, "{events:?}");
+    assert_eq!(rejected[0]["image"], "alpine");
+    assert!(
+        !events.iter().any(|e| e["type"] == "image_verified"),
+        "{events:?}"
+    );
+    let boxes = std::fs::read_dir(dir.0.join("state").join("boxes"))
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(boxes, 0, "a box was recorded for a refused image");
+}
+
+#[test]
+fn the_published_image_is_refused_for_any_other_signature_identity() {
+    // INV-02, wrong identity: the published microbox-base image is signed, but only a signature
+    // of this repository's images.yml on main counts. The same image, checked by the real
+    // cosign against another workflow, another ref or another issuer, is refused. `run()`
+    // always checks SIGNATURE_IDENTITY; this exercises the verifier it uses with it.
+    let image = pinned().get(IMAGE).unwrap().clone();
+    let verifier = CosignVerifier::new();
+
+    verifier
+        .verify(&image, &SIGNATURE_IDENTITY)
+        .unwrap_or_else(|e| panic!("positive control: {e}"));
+
+    for other in [
+        SignatureIdentity::new(
+            "https://github.com/pmkDev/agent-microbox/.github/workflows/images.yml@refs/heads/not-main",
+            SIGNATURE_IDENTITY.issuer(),
+        ),
+        SignatureIdentity::new(
+            "https://github.com/pmkDev/agent-microbox/.github/workflows/l2.yml@refs/heads/main",
+            SIGNATURE_IDENTITY.issuer(),
+        ),
+        SignatureIdentity::new(SIGNATURE_IDENTITY.identity(), "https://accounts.google.com"),
+    ] {
+        let result = verifier.verify(&image, &other);
+        assert!(result.is_err(), "{other:?} was accepted for {image}");
+    }
 }

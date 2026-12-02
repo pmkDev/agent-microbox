@@ -172,6 +172,13 @@ pub struct SignatureIdentity {
 }
 
 impl SignatureIdentity {
+    /// Another identity, for checking an [`ImageVerifier`] against it (the L2 wrong-identity
+    /// test). It cannot reach a run: `run()` always checks [`SIGNATURE_IDENTITY`] and
+    /// `RunRequest` has no identity to set (INV-02).
+    pub const fn new(identity: &'static str, issuer: &'static str) -> Self {
+        Self { identity, issuer }
+    }
+
     /// The certificate identity (subject), matched exactly.
     pub fn identity(&self) -> &'static str {
         self.identity
