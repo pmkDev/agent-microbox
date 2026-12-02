@@ -19,6 +19,7 @@ pub use report::{DenialGroup, EventsReport, EventsReportError};
 pub use runtime_log::{Denial, DenialKind, EgressAllowed, EgressEvent, RuntimeLogParser};
 
 use crate::policy::EffectivePolicy;
+use crate::runtime::SecretViolation;
 use crate::secrets::Redactor;
 
 /// Version of the event schema. A breaking change to any event bumps it (INV-51).
@@ -67,6 +68,8 @@ pub(crate) enum Event {
     Denial(Denial),
     /// A TLS connection the runtime allowed and intercepted (ADR-0010).
     EgressAllowed(EgressAllowed),
+    /// A placeholder sent to a destination its secret is not bound to; blocked (ADR-0006).
+    SecretViolation(SecretViolation),
     /// One hook invocation and what came of it (INV-13).
     HookResult {
         /// `pre-start` or `on-violation`.
@@ -103,6 +106,7 @@ impl Event {
             Event::RunStarted { .. } => "run_started",
             Event::Denial(_) => "denial",
             Event::EgressAllowed(_) => "egress_allowed",
+            Event::SecretViolation(_) => "secret_violation",
             Event::PatchRejected { .. } => "patch_rejected",
             Event::HookResult { .. } => "hook_result",
             Event::LimitReached { .. } => "limit_reached",
@@ -112,7 +116,7 @@ impl Event {
 
     /// Whether `on-violation` hooks are notified of this event (`denial`, `secret_violation`).
     pub(crate) fn is_violation(&self) -> bool {
-        matches!(self, Event::Denial(_))
+        matches!(self, Event::Denial(_) | Event::SecretViolation(_))
     }
 }
 

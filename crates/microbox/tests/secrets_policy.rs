@@ -166,6 +166,22 @@ fn unknown_sources_and_malformed_references_are_rejected() {
     }
 }
 
+// Child processes get PATH, HOME, locale and TMPDIR; a secret read from one would reach them.
+#[test]
+fn a_secret_read_from_a_variable_children_inherit_is_rejected() {
+    for (name, source) in [
+        ("MY_TOKEN", "env:PATH"),
+        ("HOME", "env"),
+        ("MY_TOKEN", "env:LANG"),
+    ] {
+        let text = format!(
+            "[secrets.{name}]\nsource = \"{source}\"\nhosts = [\"api.anthropic.com\"]\nheaders = [\"Authorization\"]\nreason = \"test\"\n"
+        );
+        let err = rejected(&text);
+        assert!(err.contains("child processes inherit"), "{source}: {err}");
+    }
+}
+
 #[test]
 fn secret_names_hosts_and_headers_are_validated() {
     let base = |name: &str, host: &str, header: &str| {

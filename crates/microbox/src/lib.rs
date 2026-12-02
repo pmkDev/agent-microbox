@@ -4,6 +4,7 @@
 //! [`RunRequest`] and a [`SandboxRuntime`] and returns a [`RunOutcome`]. The binary is a thin
 //! shell over it.
 
+mod child_env;
 mod events;
 mod hooks;
 mod lifecycle;
@@ -38,6 +39,7 @@ pub use preflight::{KvmProbe, PINNED_RUNTIME_VERSION, PreflightError};
 pub use run::{RunRequest, WorkspaceRequest, run};
 pub use runtime::{
     Activity, AgentCommand, BoxId, BoxSpec, ExecResult, RuntimeError, SandboxRuntime,
+    SecretViolation,
 };
 pub use secrets::{
     HostEnv, Keepassxc, KeepassxcUnlock, Redactor, SecretBinding, SecretError, SecretProviders,

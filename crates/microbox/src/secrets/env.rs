@@ -3,8 +3,8 @@
 //! Rust 2024 makes changing the process environment `unsafe`, and this workspace forbids
 //! `unsafe` code. So the CLI takes a snapshot of its environment once, at start, and the `env`
 //! provider removes each value it reads from that snapshot. Every process the secrets module
-//! starts gets the snapshot instead of the inherited environment ([`HostEnv::command`]), so no
-//! child inherits a value read by the `env` provider.
+//! starts gets only the allowlisted variables of the snapshot ([`HostEnv::command`]), never the
+//! inherited environment, so no child sees a value read by the `env` provider.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -46,10 +46,15 @@ impl HostEnv {
         self.vars.remove(name).map(SecretValue::new)
     }
 
-    /// A command for `program` that starts with this environment and nothing inherited.
+    /// A command for `program` with the allowlisted variables (`PATH`, `HOME`, locale, `TMPDIR`)
+    /// of this snapshot and nothing inherited.
     pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(program);
-        command.env_clear().envs(&self.vars);
+        command.env_clear().envs(
+            self.vars
+                .iter()
+                .filter(|(k, _)| crate::child_env::ALLOWED.contains(&k.as_str())),
+        );
         command
     }
 }

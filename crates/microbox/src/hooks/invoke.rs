@@ -1,7 +1,7 @@
 //! Spawning one hook: argv without a shell, event JSON on stdin, exit-code protocol, timeout.
 
 use std::io::{self, Read, Write};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -66,17 +66,11 @@ pub(crate) fn invoke(command: &[String], input: &[u8], timeout: Duration) -> Hoo
         return result(Verdict::Failed, None, Some("empty hook command".to_owned()));
     };
 
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::child_env::command_keeping(program, &INHERITED_ENV);
     cmd.args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .env_clear();
-    for key in INHERITED_ENV {
-        if let Some(value) = std::env::var_os(key) {
-            cmd.env(key, value);
-        }
-    }
+        .stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => return result(Verdict::Failed, None, Some(format!("cannot spawn: {e}"))),

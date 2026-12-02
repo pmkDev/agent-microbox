@@ -24,6 +24,10 @@ impl SecretSource {
             None => (source, None),
         };
         match (provider, reference) {
+            ("env", var) if crate::child_env::ALLOWED.contains(&var.unwrap_or(secret)) => reject(
+                "must not read a variable that child processes inherit (PATH, HOME, LANG, \
+                 LC_ALL, LC_CTYPE, TMPDIR)",
+            ),
             ("env", None) => Ok(Self::Env {
                 var: secret.to_owned(),
             }),

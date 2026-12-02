@@ -6,7 +6,9 @@
 
 mod support;
 
-use microbox::{BoxSpec, ExitCode, HostEnv, RunOutcome, RunRequest, run};
+use std::path::Path;
+
+use microbox::{BoxSpec, ExitCode, HostEnv, RunOutcome, RunRequest, SecretViolation, run};
 use support::{Call, FakeRuntime, Script, TempDir, kvm_present, request};
 
 const DUMMY: &str = "dummy-secret-0000";
@@ -183,4 +185,124 @@ fn neither_the_request_nor_the_box_spec_prints_a_value_in_debug_output() {
     let spec = started_spec(&runtime);
     assert!(!format!("{spec:?}").contains(DUMMY), "{spec:?}");
     assert!(!format!("{:?}", runtime.calls()).contains(DUMMY));
+}
+
+// ---- hooks ----------------------------------------------------------------------------------
+
+/// A run with `llm-anthropic` (so the dummy token is loaded) and the given hooks in the
+/// base-commit project policy.
+fn run_with_hooks(
+    dir: &TempDir,
+    pre_start: Option<&Path>,
+    on_violation: Option<&Path>,
+    runtime: &FakeRuntime,
+) -> RunOutcome {
+    let entry = |hook: Option<&Path>| {
+        hook.map(|p| format!("{{ command = [\"{}\"] }}", p.display()))
+            .unwrap_or_default()
+    };
+    let policy = format!(
+        "profiles = [\"llm-anthropic\"]\n[hooks]\npre_start = [{}]\non_violation = [{}]\n",
+        entry(pre_start),
+        entry(on_violation)
+    );
+    let mut req = anthropic_request(dir);
+    req.policy.base = Some(support::base_commit_with_policy(dir, &policy));
+    req.hook_timeout = std::time::Duration::from_secs(5);
+    run(req, runtime)
+}
+
+fn secret_violation() -> SecretViolation {
+    SecretViolation {
+        secret: "CLAUDE_CODE_OAUTH_TOKEN".to_owned(),
+        destination: "evil.example.com".to_owned(),
+        observed_at: "2026-12-01T22:06:13.037122Z".to_owned(),
+    }
+}
+
+fn events_of_type(outcome: &RunOutcome, kind: &str) -> Vec<serde_json::Value> {
+    support::read_events(outcome.events_file.as_ref().unwrap())
+        .into_iter()
+        .filter(|e| e["type"] == kind)
+        .collect()
+}
+
+#[test]
+fn a_secret_violation_is_recorded_and_on_violation_hooks_receive_it() {
+    let dir = TempDir::new("secret-violation-hook");
+    let received = dir.path().join("received.jsonl");
+    let hook = support::script(
+        &dir,
+        "on-violation.sh",
+        &format!("cat >> '{}'", received.display()),
+    );
+    let runtime = FakeRuntime::new(Script {
+        secret_violations: vec![secret_violation()],
+        ..Script::default()
+    });
+
+    let outcome = run_with_hooks(&dir, None, Some(&hook), &runtime);
+
+    assert_eq!(outcome.exit_code(), ExitCode::Success);
+    let recorded = events_of_type(&outcome, "secret_violation");
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0]["secret"], "CLAUDE_CODE_OAUTH_TOKEN");
+    assert_eq!(recorded[0]["destination"], "evil.example.com");
+    let received: Vec<serde_json::Value> = std::fs::read_to_string(&received)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(received, recorded);
+    let results = events_of_type(&outcome, "hook_result");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["trigger"], "secret_violation");
+}
+
+#[test]
+fn pre_start_hook_stderr_is_redacted_in_hook_result_events_and_the_outcome() {
+    let dir = TempDir::new("secret-hook-stderr");
+    let blocks = support::script(
+        &dir,
+        "pre-start.sh",
+        &format!("echo \"refused: token {DUMMY}\" >&2\nexit 2"),
+    );
+    let runtime = FakeRuntime::new(Script::default());
+
+    let outcome = run_with_hooks(&dir, Some(&blocks), None, &runtime);
+
+    assert_eq!(outcome.exit_code(), ExitCode::HookBlocked);
+    assert!(!runtime.started());
+    let results = events_of_type(&outcome, "hook_result");
+    assert_eq!(results.len(), 1);
+    assert_eq!(
+        results[0]["reason"],
+        "refused: token [redacted:CLAUDE_CODE_OAUTH_TOKEN]"
+    );
+    let output = all_output(&outcome);
+    assert!(!output.contains(DUMMY), "{output}");
+}
+
+#[test]
+fn on_violation_hook_stderr_is_redacted() {
+    let dir = TempDir::new("secret-violation-stderr");
+    let hook = support::script(
+        &dir,
+        "on-violation.sh",
+        &format!("echo \"saw {DUMMY}\" >&2\nexit 1"),
+    );
+    let runtime = FakeRuntime::new(Script {
+        secret_violations: vec![secret_violation()],
+        ..Script::default()
+    });
+
+    let outcome = run_with_hooks(&dir, None, Some(&hook), &runtime);
+
+    assert_eq!(outcome.exit_code(), ExitCode::Success);
+    let output = all_output(&outcome);
+    assert!(!output.contains(DUMMY), "{output}");
+    assert!(
+        output.contains("[redacted:CLAUDE_CODE_OAUTH_TOKEN]"),
+        "{output}"
+    );
 }

@@ -37,6 +37,17 @@ impl BoxSpec {
     }
 }
 
+/// A placeholder sent to a destination its secret is not bound to, blocked by the runtime.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SecretViolation {
+    /// The secret whose placeholder was sent (its name, never a value).
+    pub secret: String,
+    /// The host (or IP, when no name is known) the request went to.
+    pub destination: String,
+    /// The runtime's own timestamp of the violation, verbatim.
+    pub observed_at: String,
+}
+
 /// Opaque handle of a started box, issued by the runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct BoxId(String);
@@ -154,6 +165,15 @@ pub trait SandboxRuntime: Sync {
     /// agent ran, or when a limit was hit while `exec` still runs, and before the box is
     /// destroyed.
     fn runtime_log(&self, id: &BoxId) -> Result<Vec<String>, RuntimeError>;
+
+    /// Placeholders the runtime blocked because they were sent to a host or header their secret
+    /// is not bound to (secret violations, ADR-0003), so far. Read on the host, never from the
+    /// guest. Called right after [`SandboxRuntime::runtime_log`]. The default reports none: a
+    /// runtime that cannot observe them must say so in its contract test.
+    fn secret_violations(&self, id: &BoxId) -> Result<Vec<SecretViolation>, RuntimeError> {
+        let _ = id;
+        Ok(Vec::new())
+    }
 
     /// Destroys the box and its host-side state. Called on every exit path after a start, also
     /// while `exec` is still running (limit, `stop --all`) and for leftovers of earlier runs.

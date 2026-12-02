@@ -112,8 +112,10 @@ How a run uses them:
 
 | Provider | Where | Notes |
 |---|---|---|
-| `env` | CI | Set only for the CLI step. The CLI takes a snapshot of its environment at start and removes each value it reads from that snapshot; processes started for secrets (`keepassxc-cli`) get the snapshot, never the inherited environment. The CLI's own process environment is not changed: Rust 2024 makes that `unsafe`, which this repository forbids. |
+| `env` | CI | Set only for the CLI step. The CLI reads the value from a snapshot of its environment and removes it there. The CLI's own process environment is not changed (Rust 2024 makes that `unsafe`, which this repository forbids); instead no child process inherits it, see below. |
 | `keepassxc` | local | `keepassxc-cli` from `PATH`, database given with `--keepassxc-db <file>`. The CLI asks for the database password once on the terminal (input hidden), opens one `keepassxc-cli open` session and reads all referenced entries in it: one unlock per run. KeePassXC is not started when no secret references it. |
+
+**Child processes.** Every process the CLI starts (`git` for the policy, the workspace and patch application, hooks, `keepassxc-cli`) gets an empty environment plus at most `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE` and `TMPDIR` (hooks: `PATH` and `HOME` only). A secret may not be read from one of these variables (`env:PATH`, or a secret named `HOME` with `source = "env"`, is rejected at load time), so no child ever sees a loaded value.
 
 `--secret-source <NAME>=<source>` (repeatable) reads a secret the policy defines from a different source on this host, e.g. `--secret-source CLAUDE_CODE_OAUTH_TOKEN=keepassxc:Dev/Claude` with `--keepassxc-db ~/vault.kdbx`. Hosts, headers and reason stay as the policy says. Naming a secret the effective policy does not have rejects the run (exit 4); a malformed value is a usage error (exit 2).
 
@@ -134,7 +136,7 @@ on_violation = [
 | Event | Runs | Receives on stdin | Effect |
 |---|---|---|---|
 | `pre_start` | after preflight, cleanup of leftovers, the parallel slot and workspace creation; before the box starts | the `run_started` record | may block the start |
-| `on_violation` | once per `denial` record (and, with the secrets ticket, `secret_violation`), after the box is destroyed so a hook never delays its teardown | that record | notify only |
+| `on_violation` | once per `denial` and `secret_violation` record, after the box is destroyed so a hook never delays its teardown | that record | notify only |
 
 - `command` is an argv list: the program, then its arguments. It is spawned directly, **never through a shell**, so there is no quoting, globbing or variable expansion. The program must be an absolute path or a bare command name looked up in `PATH`; a relative path such as `./check.sh` is rejected at load time, as are an empty list, a string instead of a list and unknown keys.
 - The triggering event is written to stdin as one line of JSON (the record exactly as in the event file) and stdin is closed. stdout is discarded.
@@ -172,6 +174,7 @@ Implemented so far:
 | `run_started` | `policy` (the effective policy, see below), `cli_version`, `pinned_runtime_version` |
 | `denial` | `kind` (`dns` or `tcp`), `destination` (hostname, or the IP when no name is known), `ip` and `port` (`tcp` only), `observed_at` (the runtime's own timestamp, RFC 3339 UTC with microseconds) |
 | `egress_allowed` | `destination` (the allowed hostname, from the SNI), `ip`, `port`, `observed_at`: a TLS connection the runtime allowed and intercepted (ADR-0010) |
+| `secret_violation` | `secret` (the secret's name, never a value), `destination` (host, or IP when no name is known), `observed_at` (the runtime's timestamp): a placeholder sent to a host or header its secret is not bound to, blocked by the runtime. Reported by the runtime adapter (`SandboxRuntime::secret_violations`) after the runtime log is read; `on-violation` hooks receive it |
 | `hook_result` | `hook` (`pre-start` or `on-violation`), `command` (argv), `origin` (`profile:<name>` or `project`), `trigger` (type of the event on stdin), `result` (`continue`, `block`, `failed` or `timeout`), `exit_code` (only when the hook exited normally), `reason` (stderr for `block`, a description otherwise; absent for `continue`), `duration_ms` |
 | `limit_reached` | `limit` (`wall_clock` or `idle`), `limit_ms` (the configured limit). Written after the egress events of the box, which are read before the box is destroyed |
 | `patch_rejected` | `violations`: list of `{reason, path?, detail?}`, each (reason, path) once. `reason` is one of `too_large`, `git_dir`, `workflow`, `symlink`, `unsupported_mode`, `unsafe_path`, `malformed` (see "Patch rules") |

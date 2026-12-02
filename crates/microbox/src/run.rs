@@ -469,10 +469,17 @@ fn record_egress_events(
     let lines = runtime
         .runtime_log(id)
         .map_err(|e| format!("cannot read the runtime log: {e}"))?;
+    let secret_violations = runtime
+        .secret_violations(id)
+        .map_err(|e| format!("cannot read the secret violations: {e}"))?;
     let mut parser = RuntimeLogParser::new();
     let mut violations = Vec::new();
-    for event in parser.parse_lines(lines.iter().map(String::as_str)) {
-        let event = Event::from(event);
+    let events = parser
+        .parse_lines(lines.iter().map(String::as_str))
+        .into_iter()
+        .map(Event::from)
+        .chain(secret_violations.into_iter().map(Event::SecretViolation));
+    for event in events {
         let record = log
             .write(&event)
             .map_err(|e| format!("cannot write event file {}: {e}", log.path().display()))?;

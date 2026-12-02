@@ -221,7 +221,8 @@ const REDIRECTING_ENV: [&str; 7] = [
 ];
 
 fn git_command(dir: &Path) -> Command {
-    let mut cmd = Command::new("git");
+    // No inherited environment: a secret in the CLI's environment never reaches git.
+    let mut cmd = crate::child_env::command("git");
     cmd.arg("-C").arg(dir).args([
         "-c",
         "core.hooksPath=/dev/null",

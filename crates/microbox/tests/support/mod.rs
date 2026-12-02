@@ -39,6 +39,8 @@ pub struct Script {
     /// Lines of the box's host-side runtime log, verbatim (see
     /// `tests/fixtures/runtime-log/` for real ones), or the error reading it fails with.
     pub runtime_log: Result<Vec<String>, String>,
+    /// Secret violations the runtime reports for the box.
+    pub secret_violations: Vec<microbox::SecretViolation>,
     pub destroy: Result<(), String>,
     /// Box id handed out by `start`.
     pub box_id: String,
@@ -54,6 +56,7 @@ impl Default for Script {
             exec_mode: ExecMode::Return,
             patch: Ok(Vec::new()),
             runtime_log: Ok(Vec::new()),
+            secret_violations: Vec::new(),
             destroy: Ok(()),
             box_id: "fake-box-1".to_owned(),
         }
@@ -62,6 +65,8 @@ impl Default for Script {
 
 /// One observable call the run made against the runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
+// Test-only call log; boxing the spec would only make the assertions noisier.
+#[allow(clippy::large_enum_variant)]
 pub enum Call {
     Start(BoxSpec),
     CopyIn,
@@ -227,6 +232,13 @@ impl SandboxRuntime for FakeRuntime {
     fn runtime_log(&self, _id: &BoxId) -> Result<Vec<String>, RuntimeError> {
         self.record(Call::RuntimeLog);
         self.script.runtime_log.clone().map_err(RuntimeError::new)
+    }
+
+    fn secret_violations(
+        &self,
+        _id: &BoxId,
+    ) -> Result<Vec<microbox::SecretViolation>, RuntimeError> {
+        Ok(self.script.secret_violations.clone())
     }
 
     fn copy_in(&self, _id: &BoxId, archive: &mut dyn std::io::Read) -> Result<(), RuntimeError> {
