@@ -182,9 +182,9 @@ Implemented so far:
 | `image_unverified` | `image` (the `--dev-image` reference, booted without verification) |
 | `image_rejected` | `image` (as requested: pinned name or dev reference), `reason` |
 | `login_state_found` | `location` (`workspace` or `image`), `paths` (relative paths in the workspace, absolute guest paths in the image; at most 20, then `… and N more`): agent login state found before the agent ran (INV-24, see "Login state" below) |
-| `run_finished` | `status`, `exit_code`, `error` (only when not successful), `duration_ms` |
+| `run_finished` | `status`, `exit_code`, `error` (only when not successful), `duration_ms`, `denials` (`{"dns": n, "tcp": n, "secret_violation": n}`: how many `denial` events of each kind and `secret_violation` events this event file holds; all three keys always present, `0` included) |
 
-`denial` and `egress_allowed` events are parsed on the host from the runtime's own log after the agent ran (ADR-0003, INV-50); nothing the guest writes becomes an event. Each denied DNS query yields one event although the runtime logs it twice. `kind` `tcp` covers raw TCP and TLS (a TLS connection refused for its SNI names the SNI); a TCP denial whose log line has only an IP is named from known DNS answers where possible (gaps: [limits](limits.md)). Lines the parser does not recognise exactly produce no event. The envelope `ts` is when the host wrote the record. Adding these types did not change the schema version.
+`denial` and `egress_allowed` events are parsed on the host from the runtime's own log after the agent ran (ADR-0003, INV-50); nothing the guest writes becomes an event. Each denied DNS query yields one event although the runtime logs it twice. `kind` `tcp` covers raw TCP and TLS (a TLS connection refused for its SNI names the SNI); a TCP denial whose log line has only an IP is named from known DNS answers where possible (gaps: [limits](limits.md)). Lines the parser does not recognise exactly produce no event. The envelope `ts` is when the host wrote the record. Adding these types, and `denials` to `run_finished`, did not change the schema version: both are additive (INV-51).
 
 ```json
 {"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:01.002Z","type":"denial","kind":"dns","destination":"blocked.example.net","observed_at":"2026-12-01T21:55:44.317628Z"}
@@ -198,7 +198,7 @@ The event file is created before the policy is loaded; a run whose event file ca
 
 ```json
 {"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:00.123Z","type":"run_started","policy":{"profiles":["offline"],"project_policy":null,"egress_allow":[],"tls_interception":false},"cli_version":"0.1.0","pinned_runtime_version":"0.8.4"}
-{"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:00.125Z","type":"run_finished","status":"preflight_failed","exit_code":3,"error":"KVM is not available: ...","duration_ms":2}
+{"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:00.125Z","type":"run_finished","status":"preflight_failed","exit_code":3,"error":"KVM is not available: ...","duration_ms":2,"denials":{"dns":0,"tcp":0,"secret_violation":0}}
 ```
 
 ## Exit codes

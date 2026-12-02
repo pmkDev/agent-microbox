@@ -128,7 +128,31 @@ pub(crate) enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
         duration_ms: u64,
+        /// The denials recorded in this run's event file, by kind.
+        denials: DenialCounts,
     },
+}
+
+/// How many denials of each kind a run's event file holds (`run_finished.denials`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct DenialCounts {
+    dns: u64,
+    tcp: u64,
+    secret_violation: u64,
+}
+
+impl DenialCounts {
+    /// Counts `event` if it is a denial or a secret violation.
+    fn count(&mut self, event: &Event) {
+        match event {
+            Event::Denial(d) => match d.kind {
+                DenialKind::Dns => self.dns += 1,
+                DenialKind::Tcp => self.tcp += 1,
+            },
+            Event::SecretViolation(_) => self.secret_violation += 1,
+            _ => {}
+        }
+    }
 }
 
 impl Event {
@@ -186,6 +210,7 @@ pub(crate) struct EventLog {
     file: File,
     dev_image: bool,
     redactor: Redactor,
+    denials: DenialCounts,
 }
 
 impl EventLog {
@@ -208,11 +233,17 @@ impl EventLog {
             file,
             dev_image: false,
             redactor: Redactor::default(),
+            denials: DenialCounts::default(),
         })
     }
 
     pub(crate) fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The denials written so far.
+    pub(crate) fn denials(&self) -> DenialCounts {
+        self.denials
     }
 
     /// From now on, every record passes `redactor` before it is written (INV-22).
@@ -234,6 +265,7 @@ impl EventLog {
         line.push('\n');
         self.file.write_all(line.as_bytes())?;
         self.file.flush()?;
+        self.denials.count(event);
         line.pop();
         Ok(line)
     }

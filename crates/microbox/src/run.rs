@@ -227,6 +227,7 @@ fn finish(
         exit_code: status.exit_code().code(),
         error: status.error(),
         duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        denials: log.denials(),
     };
     if let Err(e) = log.write(&run_finished) {
         status = RunStatus::InternalError(format!(

@@ -95,6 +95,46 @@ fn runtime_log_denials_and_allowed_connections_are_recorded_as_events_of_the_run
 }
 
 #[test]
+fn run_finished_counts_the_denials_of_the_run_by_kind() {
+    let dir = TempDir::new("denials-counted");
+    let runtime = FakeRuntime::new(Script {
+        secret_violations: vec![microbox::SecretViolation {
+            secret: "CLAUDE_CODE_OAUTH_TOKEN".to_owned(),
+            destination: "evil.example.com".to_owned(),
+            observed_at: "2026-12-01T22:06:13.037122Z".to_owned(),
+        }],
+        // The duplicate DNS line is one query; the allowed connection is no denial.
+        ..script_with_log(&[DNS_DENIED, DNS_DENIED_DUPLICATE, TCP_DENIED, TLS_ALLOWED])
+    });
+
+    let outcome = run(request(&dir, kvm_present(&dir)), &runtime);
+
+    let events = read_events(&outcome.events_file.unwrap());
+    let finished = events.iter().find(|e| e["type"] == "run_finished").unwrap();
+    assert_eq!(
+        finished["denials"],
+        json!({"dns": 1, "tcp": 1, "secret_violation": 1}),
+        "{finished}"
+    );
+}
+
+#[test]
+fn a_run_without_denials_reports_zero_counts() {
+    let dir = TempDir::new("denials-none");
+    let runtime = FakeRuntime::new(script_with_log(&[TLS_ALLOWED]));
+
+    let outcome = run(request(&dir, kvm_present(&dir)), &runtime);
+
+    let events = read_events(&outcome.events_file.unwrap());
+    let finished = events.iter().find(|e| e["type"] == "run_finished").unwrap();
+    assert_eq!(
+        finished["denials"],
+        json!({"dns": 0, "tcp": 0, "secret_violation": 0}),
+        "{finished}"
+    );
+}
+
+#[test]
 fn the_runtime_log_is_read_before_the_box_is_destroyed() {
     let dir = TempDir::new("denials-order");
     let runtime = FakeRuntime::new(script_with_log(&[DNS_DENIED]));
