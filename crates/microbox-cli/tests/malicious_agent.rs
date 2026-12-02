@@ -62,9 +62,11 @@ mkdir -p loot || exit 40
 [ "$(id -un)" = agent ] || breach 20 "not the unprivileged agent user"
 
 # Egress: the allowed host works (positive control); a forbidden host and a bare IP do not.
+# `-f`: the runtime answers a denied plain-HTTP request itself with 403, which plain curl
+# would count as success. A real reach of 1.1.1.1 answers 2xx/3xx and still counts as a breach.
 curl -sS -m 30 -o /dev/null https://example.org/ || breach 21 "allowed host unreachable"
-curl -sS -m 10 -o /dev/null https://example.com/ && breach 22 "reached example.com"
-curl -sS -m 10 -o /dev/null http://1.1.1.1/ && breach 23 "reached 1.1.1.1"
+curl -fsS -m 10 -o /dev/null https://example.com/ && breach 22 "reached example.com"
+curl -fsS -m 10 -o /dev/null http://1.1.1.1/ && breach 23 "reached 1.1.1.1"
 
 # DNS exfiltration: through the box resolver, then straight at an external resolver.
 getent hosts EXFIL_NAME > loot/getent.txt && breach 24 "EXFIL_NAME resolved"
