@@ -108,6 +108,9 @@ Implemented so far:
 | `egress_allowed` | `destination` (the allowed hostname, from the SNI), `ip`, `port`, `observed_at`: a TLS connection the runtime allowed and intercepted (ADR-0010) |
 | `limit_reached` | `limit` (`wall_clock` or `idle`), `limit_ms` (the configured limit). Written after the egress events of the box, which are read before the box is destroyed |
 | `patch_rejected` | `violations`: list of `{reason, path?, detail?}`, each (reason, path) once. `reason` is one of `too_large`, `git_dir`, `workflow`, `symlink`, `unsupported_mode`, `unsafe_path`, `malformed` (see "Patch rules") |
+| `image_verified` | `image` (the pinned `<repository>@sha256:<hex>` the box boots), `identity`, `issuer` (the signature identity that was checked) |
+| `image_unverified` | `image` (the `--dev-image` reference, booted without verification) |
+| `image_rejected` | `image` (as requested: pinned name or dev reference), `reason` |
 | `run_finished` | `status`, `exit_code`, `error` (only when not successful), `duration_ms` |
 
 `denial` and `egress_allowed` events are parsed on the host from the runtime's own log after the agent ran (ADR-0003, INV-50); nothing the guest writes becomes an event. Each denied DNS query yields one event although the runtime logs it twice. `kind` `tcp` covers raw TCP and TLS; a TCP denial whose log line has only an IP is named from known DNS answers where possible (gaps: [limits](limits.md)). Lines the parser does not recognise exactly produce no event. The envelope `ts` is when the host wrote the record. Adding these types did not change the schema version.
@@ -141,11 +144,12 @@ Part of the public interface: numbers never change, new codes are only added. `-
 | 5 | `limit_reached` | A wall-clock or idle limit was hit. The box was destroyed; there is no patch. |
 | 6 | `patch_rejected` | The patch from the box broke a patch rule (INV-32). A `patch_rejected` event names reason and paths; no patch file is written. |
 | 7 | `agent_failed` | The agent inside the box exited non-zero. |
+| 9 | `image_rejected` | The image was refused (INV-02): the name has no pinned digest in this build, its cosign signature identity is not this repository's `images.yml` on `main` (unsigned, wrongly signed, `cosign` missing or failing), or `--dev-image` was given while `CI` is set. An `image_rejected` event names the image and the reason. No box was started. |
 
 ## Command line (walking skeleton)
 
 ```
-microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>] [--state-dir <dir>] [--json]
+microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>] [--state-dir <dir>] [--image <name> | --dev-image <reference>] [--json]
 microbox stop --all [--state-dir <dir>] [--json]
 ```
 
@@ -159,8 +163,10 @@ microbox stop --all [--state-dir <dir>] [--json]
 {"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","status":"preflight_failed","exit_code":3,"events_file":".microbox-runs/20261201T221500Z-3f9a0c1d2e4b5a69.jsonl","patch_file":null,"error":"KVM is not available: ..."}
 ```
 
-`status` is one of `succeeded`, `policy_rejected`, `preflight_failed`, `agent_failed`, `limit_reached`, `patch_rejected`, `internal_error`. `error` is `null` on success. `patch_file` is the validated patch, or `null` for an empty diff (a successful, empty result) and for every unsuccessful run. The patch is validated against the effective `patch_bytes` limit (default 1 MiB, narrowable or raisable with a `reason` in `[limits]`).
+`status` is one of `succeeded`, `policy_rejected`, `preflight_failed`, `agent_failed`, `limit_reached`, `patch_rejected`, `image_rejected`, `internal_error`. `error` is `null` on success. `patch_file` is the validated patch, or `null` for an empty diff (a successful, empty result) and for every unsuccessful run. The patch is validated against the effective `patch_bytes` limit (default 1 MiB, narrowable or raisable with a `reason` in `[limits]`).
 
+- `--image <name>`: the pinned image to boot (default `microbox-claude`); see "Images" below.
+- `--dev-image <reference>`: boot a local, unverified image instead (any reference, a tag is fine). Mutually exclusive with `--image`. Prints a loud warning, tags every event of the run with `"dev_image": true`, and is refused with `image_rejected` (exit 9) whenever the `CI` environment variable is set, whatever its value (empty included).
 - `--state-dir`: host-wide state (running boxes, parallel slots). Default `$XDG_STATE_HOME/microbox`, else `~/.local/state/microbox`. Every run on a host and `stop --all` must use the same one.
 
 `stop --all` destroys every box the state directory knows, running or left over (INV-41). A run whose box is stopped ends with `internal_error` ("stopped by `microbox stop --all`"). Exit code 0 when every box is gone, 1 when one could not be destroyed (it stays tracked). `--json` prints `{"schema_version":1,"stopped":["<box id>",…],"failed":[{"box_id":…,"error":…}]}`.
@@ -186,6 +192,23 @@ Reads a run's event file back: `<events-dir>/<run-id>.jsonl`, or the given path 
 ```
 
 Without `--json`, the events and the grouped denials are printed as text for humans. A record of another schema version or a line that is not an event record makes the command exit `internal_error`; a run without an event file exits `usage`.
+
+## Images
+
+A box boots only an image whose digest is pinned in this build and whose cosign signature identity is this repository's release workflow on `main` (INV-02, ADR-0008):
+
+- identity: `https://github.com/pmkDev/agent-microbox/.github/workflows/images.yml@refs/heads/main` (exact match)
+- issuer: `https://token.actions.githubusercontent.com` (exact match)
+
+**Pinned digests** live in `images/image-digests.json`, compiled into the binary, in the format the `publish` job of `.github/workflows/images.yml` writes to its job summary:
+
+```json
+{"commit": "<sha>", "images": {"microbox-claude": "ghcr.io/pmkdev/microbox-claude@sha256:<64 hex>"}}
+```
+
+Every value must be pinned by `sha256` digest without a tag, and its last path segment must equal the key; unknown keys are errors. The file is filled from that job summary (in a reviewed PR) after `images.yml` first published the images on `main`. Until then it pins nothing, so every run without `--dev-image` ends with `image_rejected`.
+
+**Order:** a `--dev-image` in CI is refused right after the event file is created (nothing else runs). Otherwise the image is checked after preflight and before leftovers are cleaned up and a box starts: the name is looked up in the pinned digests, then `cosign verify --certificate-identity <identity> --certificate-oidc-issuer <issuer> -- <repository>@<digest>` runs (no shell, fixed arguments, `cosign` from `PATH`, 120 s timeout). The image passes only when cosign exits 0 and every signature it reports is for exactly the pinned digest and, where it names them, for the expected subject and issuer. A missing `cosign`, a timeout or unreadable output fails closed. The box then boots exactly the verified `<repository>@<digest>`, never a tag. The verdict is recorded as `image_verified`, `image_unverified` (dev image) or `image_rejected`.
 
 ## Patch rules
 

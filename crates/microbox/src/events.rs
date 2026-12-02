@@ -60,6 +60,16 @@ pub(crate) enum Event {
         cli_version: &'static str,
         pinned_runtime_version: &'static str,
     },
+    /// The pinned image passed the signature check and is booted by this digest (INV-02).
+    ImageVerified {
+        image: String,
+        identity: &'static str,
+        issuer: &'static str,
+    },
+    /// A `--dev-image` is booted without verification (INV-02).
+    ImageUnverified { image: String },
+    /// The image was refused; no box was started (INV-02).
+    ImageRejected { image: String, reason: String },
     /// The patch from the box broke a patch rule; names every reason and path (INV-32).
     PatchRejected { violations: Vec<Violation> },
     /// A request the runtime refused, parsed from its log (INV-50).
@@ -91,6 +101,9 @@ struct Record<'a> {
     schema_version: u32,
     run_id: &'a str,
     ts: String,
+    /// Present (and `true`) on every record of a run with `--dev-image` (INV-02).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    dev_image: bool,
     #[serde(flatten)]
     event: &'a Event,
 }
@@ -102,9 +115,15 @@ pub(crate) struct EventLog {
     run_id: RunId,
     path: PathBuf,
     file: File,
+    dev_image: bool,
 }
 
 impl EventLog {
+    /// Tags every record written from now on with `dev_image: true`.
+    pub(crate) fn tag_dev_image(&mut self) {
+        self.dev_image = true;
+    }
+
     /// Creates `<dir>/<run_id>.jsonl`. Never overwrites an existing file.
     pub(crate) fn create(dir: &Path, run_id: &RunId) -> io::Result<Self> {
         std::fs::create_dir_all(dir)?;
@@ -117,6 +136,7 @@ impl EventLog {
             run_id: run_id.clone(),
             path,
             file,
+            dev_image: false,
         })
     }
 
@@ -129,6 +149,7 @@ impl EventLog {
             schema_version: EVENT_SCHEMA_VERSION,
             run_id: self.run_id.as_str(),
             ts: crate::time::rfc3339(SystemTime::now()),
+            dev_image: self.dev_image,
             event,
         };
         let mut line = serde_json::to_vec(&record)?;

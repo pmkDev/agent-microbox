@@ -9,6 +9,7 @@ use std::io::Read;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::image::BootImage;
 use crate::limits::Limits;
 use crate::patch::UntrustedPatch;
 use crate::policy::EffectivePolicy;
@@ -18,6 +19,8 @@ use crate::policy::EffectivePolicy;
 /// There is deliberately no field for host mounts: the workspace is copied in (ADR-0009, INV-30).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoxSpec {
+    /// The image to boot: a pinned, signature-verified digest, or a `--dev-image` (INV-02).
+    pub image: BootImage,
     /// Egress and related rules the runtime enforces for this box.
     pub policy: EffectivePolicy,
     /// Resource limits of the box. The host enforces wall-clock and idle limits itself too.

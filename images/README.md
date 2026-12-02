@@ -35,6 +35,8 @@ Signature identity the CLI verifies (INV-02):
 - identity: `https://github.com/pmkDev/agent-microbox/.github/workflows/images.yml@refs/heads/main`
 - issuer: `https://token.actions.githubusercontent.com`
 
+The CLI boots only digests listed in [`image-digests.json`](image-digests.json) (compiled into the binary). After a publish on `main`, copy the JSON from the job summary into that file in a PR. It is empty until the first publish, so until then only `--dev-image` runs work (outside CI). Details: [docs/configuration.md](../docs/configuration.md#images).
+
 ## Updating versions
 
 Change the pinned Debian or Node digest (`FROM` lines) or `CLAUDE_CODE_VERSION` in a PR; CI rebuilds and checks the images. The Claude Code build fails if the installed version differs from the pin.

@@ -5,6 +5,7 @@
 //! shell over it.
 
 mod events;
+mod image;
 mod lifecycle;
 mod limits;
 mod outcome;
@@ -19,6 +20,11 @@ mod workspace;
 pub use events::{
     Denial, DenialGroup, DenialKind, EVENT_SCHEMA_VERSION, EgressAllowed, EgressEvent,
     EventsReport, EventsReportError, RunId, RuntimeLogParser,
+};
+pub use image::{
+    BootImage, CosignVerifier, ImageChoice, ImageRef, ImageRefError, ImageRejection, ImageRequest,
+    ImageVerifier, PinnedImages, PinnedImagesError, SIGNATURE_IDENTITY, SignatureIdentity,
+    VerifyError,
 };
 pub use lifecycle::{LifecycleError, StopReport, cleanup_leftovers, running_boxes, stop_all};
 pub use limits::{LimitKind, Limits};

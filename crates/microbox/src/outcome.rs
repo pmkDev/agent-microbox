@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::events::{EVENT_SCHEMA_VERSION, RunId};
+use crate::image::ImageRejection;
 use crate::limits::LimitKind;
 use crate::patch::PatchRejection;
 use crate::policy::PolicyError;
@@ -30,11 +31,14 @@ pub enum ExitCode {
     PatchRejected,
     /// The agent inside the box exited non-zero.
     AgentFailed,
+    /// The image is not pinned, its signature identity is not the release workflow on `main`,
+    /// or `--dev-image` was given in CI (INV-02). No box was started.
+    ImageRejected,
 }
 
 impl ExitCode {
     /// Every exit code, in numeric order.
-    pub const ALL: [ExitCode; 8] = [
+    pub const ALL: [ExitCode; 9] = [
         ExitCode::Success,
         ExitCode::InternalError,
         ExitCode::Usage,
@@ -43,6 +47,7 @@ impl ExitCode {
         ExitCode::LimitReached,
         ExitCode::PatchRejected,
         ExitCode::AgentFailed,
+        ExitCode::ImageRejected,
     ];
 
     /// Stable machine-readable name, as documented.
@@ -56,6 +61,7 @@ impl ExitCode {
             ExitCode::LimitReached => "limit_reached",
             ExitCode::PatchRejected => "patch_rejected",
             ExitCode::AgentFailed => "agent_failed",
+            ExitCode::ImageRejected => "image_rejected",
         }
     }
 
@@ -70,6 +76,7 @@ impl ExitCode {
             ExitCode::LimitReached => 5,
             ExitCode::PatchRejected => 6,
             ExitCode::AgentFailed => 7,
+            ExitCode::ImageRejected => 9,
         }
     }
 }
@@ -89,6 +96,8 @@ pub enum RunStatus {
     LimitReached(LimitKind),
     /// The patch from the box was rejected by validation.
     PatchRejected(PatchRejection),
+    /// The image was refused (INV-02); no box was started.
+    ImageRejected(ImageRejection),
     /// The runtime or the CLI failed unexpectedly.
     InternalError(String),
 }
@@ -103,6 +112,7 @@ impl RunStatus {
             RunStatus::AgentFailed { .. } => "agent_failed",
             RunStatus::LimitReached(_) => "limit_reached",
             RunStatus::PatchRejected(_) => "patch_rejected",
+            RunStatus::ImageRejected(_) => "image_rejected",
             RunStatus::InternalError(_) => "internal_error",
         }
     }
@@ -116,6 +126,7 @@ impl RunStatus {
             RunStatus::AgentFailed { .. } => ExitCode::AgentFailed,
             RunStatus::LimitReached(_) => ExitCode::LimitReached,
             RunStatus::PatchRejected(_) => ExitCode::PatchRejected,
+            RunStatus::ImageRejected(_) => ExitCode::ImageRejected,
             RunStatus::InternalError(_) => ExitCode::InternalError,
         }
     }
@@ -133,6 +144,7 @@ impl RunStatus {
                 Some(format!("{kind} limit reached; the box was destroyed"))
             }
             RunStatus::PatchRejected(r) => Some(r.to_string()),
+            RunStatus::ImageRejected(r) => Some(r.to_string()),
             RunStatus::InternalError(e) => Some(e.clone()),
         }
     }

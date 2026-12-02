@@ -51,6 +51,7 @@ fn runtime_log_denials_and_allowed_connections_are_recorded_as_events_of_the_run
         types,
         [
             "run_started",
+            "image_verified",
             "denial",
             "denial",
             "egress_allowed",
@@ -62,7 +63,7 @@ fn runtime_log_denials_and_allowed_connections_are_recorded_as_events_of_the_run
         assert_eq!(event["run_id"], outcome.run_id.as_str());
     }
     assert_eq!(
-        body(&events[1]),
+        body(&events[2]),
         json!({
             "type": "denial",
             "kind": "dns",
@@ -71,7 +72,7 @@ fn runtime_log_denials_and_allowed_connections_are_recorded_as_events_of_the_run
         })
     );
     assert_eq!(
-        body(&events[2]),
+        body(&events[3]),
         json!({
             "type": "denial",
             "kind": "tcp",
@@ -82,7 +83,7 @@ fn runtime_log_denials_and_allowed_connections_are_recorded_as_events_of_the_run
         })
     );
     assert_eq!(
-        body(&events[3]),
+        body(&events[4]),
         json!({
             "type": "egress_allowed",
             "destination": "example.org",

@@ -6,10 +6,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use std::sync::Arc;
+
 use microbox::{
-    Activity, AgentCommand, BaseCommit, BoxId, BoxSpec, ExecResult, KvmProbe, Limits,
-    PINNED_RUNTIME_VERSION, PolicyRequest, RunRequest, RuntimeError, SandboxRuntime,
-    UntrustedPatch, WorkspaceRequest,
+    Activity, AgentCommand, BaseCommit, BoxId, BoxSpec, ExecResult, ImageChoice, ImageRef,
+    ImageRequest, ImageVerifier, KvmProbe, Limits, PINNED_RUNTIME_VERSION, PinnedImages,
+    PolicyRequest, RunRequest, RuntimeError, SandboxRuntime, SignatureIdentity, UntrustedPatch,
+    VerifyError, WorkspaceRequest,
 };
 
 /// How the fake agent behaves once `exec` is called.
@@ -308,6 +311,73 @@ pub fn request(dir: &TempDir, kvm: KvmProbe) -> RunRequest {
             },
             worktrees_dir: dir.path().join("worktrees"),
         },
+        image: image_request(Arc::new(FakeVerifier::accepting())),
+    }
+}
+
+/// A dummy digest; never a real image.
+pub const DUMMY_DIGEST: &str =
+    "sha256:0000000000000000000000000000000000000000000000000000000000000001";
+
+/// The pinned reference of `microbox-claude` in [`pinned_images`].
+pub fn pinned_claude() -> String {
+    format!("ghcr.io/pmkdev/microbox-claude@{DUMMY_DIGEST}")
+}
+
+/// A pinned-digests file in the format `images.yml` records, with one dummy image.
+pub fn pinned_images() -> PinnedImages {
+    PinnedImages::from_json(&format!(
+        r#"{{"commit":"0000000","images":{{"microbox-claude":"{}"}}}}"#,
+        pinned_claude()
+    ))
+    .unwrap()
+}
+
+/// The pinned `microbox-claude`, checked by `verifier`, outside CI.
+pub fn image_request(verifier: Arc<dyn ImageVerifier>) -> ImageRequest {
+    ImageRequest {
+        choice: ImageChoice::Pinned("microbox-claude".to_owned()),
+        pinned: pinned_images(),
+        verifier,
+        ci: false,
+    }
+}
+
+/// An `ImageVerifier` with a scripted verdict. Records every image it was asked about.
+#[derive(Debug)]
+pub struct FakeVerifier {
+    verdict: Result<(), String>,
+    calls: Mutex<Vec<(ImageRef, SignatureIdentity)>>,
+}
+
+impl FakeVerifier {
+    pub fn accepting() -> Self {
+        Self::with(Ok(()))
+    }
+
+    pub fn rejecting(reason: &str) -> Self {
+        Self::with(Err(reason.to_owned()))
+    }
+
+    fn with(verdict: Result<(), String>) -> Self {
+        Self {
+            verdict,
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn calls(&self) -> Vec<(ImageRef, SignatureIdentity)> {
+        self.calls.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl ImageVerifier for FakeVerifier {
+    fn verify(&self, image: &ImageRef, identity: &SignatureIdentity) -> Result<(), VerifyError> {
+        self.calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((image.clone(), *identity));
+        self.verdict.clone().map_err(VerifyError::new)
     }
 }
 

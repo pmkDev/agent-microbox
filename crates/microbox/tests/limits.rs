@@ -226,11 +226,19 @@ fn hitting_a_limit_writes_limit_reached_before_run_finished() {
 
     let events = read_events(&outcome.events_file.unwrap());
     let types: Vec<&str> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
-    assert_eq!(types, ["run_started", "limit_reached", "run_finished"]);
-    assert_eq!(events[1]["limit"], "wall_clock");
-    assert_eq!(events[1]["limit_ms"], 50);
-    assert_eq!(events[2]["status"], "limit_reached");
-    assert_eq!(events[2]["exit_code"], 5);
+    assert_eq!(
+        types,
+        [
+            "run_started",
+            "image_verified",
+            "limit_reached",
+            "run_finished"
+        ]
+    );
+    assert_eq!(events[2]["limit"], "wall_clock");
+    assert_eq!(events[2]["limit_ms"], 50);
+    assert_eq!(events[3]["status"], "limit_reached");
+    assert_eq!(events[3]["exit_code"], 5);
 }
 
 #[test]

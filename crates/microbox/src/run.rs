@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::events::{Event, EventLog, RunId, RuntimeLogParser};
+use crate::image::{BootImage, ImageRejection, ImageRequest, SIGNATURE_IDENTITY};
 use crate::lifecycle::{self, Ended, RunningBox, Slot};
 use crate::limits::Limits;
 use crate::outcome::{RunOutcome, RunStatus};
@@ -33,6 +34,8 @@ pub struct RunRequest {
     pub limits: Limits,
     /// Where the workspace comes from.
     pub workspace: WorkspaceRequest,
+    /// Which image to boot, the pinned digests and the signature check (INV-02).
+    pub image: ImageRequest,
 }
 
 /// The base commit the workspace is built from, and where its worktree lives during the run.
@@ -47,13 +50,15 @@ pub struct WorkspaceRequest {
 
 /// Executes one run against `runtime`.
 ///
-/// Order: open the event file, load the effective policy, record `run_started`, preflight,
-/// destroy leftovers of earlier runs, wait for a parallel slot, create the workspace, start the
+/// Order: open the event file (tagged throughout for a `--dev-image`), refuse a dev image in CI,
+/// load the effective policy, record `run_started`, preflight, resolve the pinned image digest
+/// and check its signature identity, destroy leftovers of earlier runs, wait for a parallel slot, create the workspace, start the
 /// box, copy the workspace in, run the agent under the wall-clock and idle limits, collect the
 /// patch of a successful agent, record egress events, destroy the box, remove the workspace,
 /// validate the patch against the patch size limit, record `run_finished`.
 ///
-/// A run that cannot record events or whose policy is rejected starts no box. The box and the
+/// A run that cannot record events, whose policy is rejected or whose image is refused starts no
+/// box. The box and the
 /// workspace are removed on every exit path after their creation, a panic included. A run that
 /// hits a limit collects no patch.
 pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
@@ -64,6 +69,13 @@ pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
         Ok(log) => log,
         Err(e) => return no_event_record(run_id, &request, e),
     };
+    if request.image.is_dev() {
+        log.tag_dev_image();
+    }
+    if let Err(rejection) = request.image.admit() {
+        let status = record_image_rejection(&mut log, &request.image, rejection);
+        return finish(log, run_id, started, status, None);
+    }
     let policy = match EffectivePolicy::resolve(&request.policy) {
         Ok(policy) => policy,
         Err(e) => {
@@ -88,32 +100,86 @@ pub fn run(request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome {
     }
 
     let version = || runtime.version().map_err(|e| e.to_string());
-    let spec = BoxSpec {
-        limits: policy.limits_over(request.limits),
-        policy,
-    };
-    let patch_limit = spec.limits.patch_bytes;
+    let limits = policy.limits_over(request.limits);
+    let patch_limit = limits.patch_bytes;
     let mut patch_file = None;
-    let status = match preflight::check(&request.kvm, version) {
-        Err(e) => RunStatus::PreflightFailed(e),
-        Ok(()) => match lifecycle::cleanup_leftovers(&request.state_dir, runtime) {
-            Err(e) => RunStatus::InternalError(e.to_string()),
-            Ok(_) => match with_workspace(&request, &run_id, spec, runtime, &mut log) {
-                Err(status) => status,
-                Ok(patch) => {
-                    let target = request.events_dir.join(format!("{run_id}.patch"));
-                    match accept_patch(patch, patch_limit, &target, &mut log) {
-                        Ok(file) => {
-                            patch_file = file;
-                            RunStatus::Succeeded
-                        }
-                        Err(status) => status,
+    let status = 'status: {
+        if let Err(e) = preflight::check(&request.kvm, version) {
+            break 'status RunStatus::PreflightFailed(e);
+        }
+        let image = match verify_image(&request.image, &mut log) {
+            Ok(image) => image,
+            Err(status) => break 'status status,
+        };
+        if let Err(e) = lifecycle::cleanup_leftovers(&request.state_dir, runtime) {
+            break 'status RunStatus::InternalError(e.to_string());
+        }
+        let spec = BoxSpec {
+            image,
+            policy,
+            limits,
+        };
+        match with_workspace(&request, &run_id, spec, runtime, &mut log) {
+            Err(status) => status,
+            Ok(patch) => {
+                let target = request.events_dir.join(format!("{run_id}.patch"));
+                match accept_patch(patch, patch_limit, &target, &mut log) {
+                    Ok(file) => {
+                        patch_file = file;
+                        RunStatus::Succeeded
                     }
+                    Err(status) => status,
                 }
-            },
-        },
+            }
+        }
     };
     finish(log, run_id, started, status, patch_file)
+}
+
+/// Resolves the image to boot (INV-02) and records the verdict: `image_verified` for a pinned
+/// image whose signature identity checked out, `image_unverified` for a `--dev-image`,
+/// `image_rejected` otherwise.
+fn verify_image(image: &ImageRequest, log: &mut EventLog) -> Result<BootImage, RunStatus> {
+    let boot = match image.resolve() {
+        Ok(boot) => boot,
+        Err(rejection) => return Err(record_image_rejection(log, image, rejection)),
+    };
+    let event = match &boot {
+        BootImage::Verified(verified) => Event::ImageVerified {
+            image: verified.to_string(),
+            identity: SIGNATURE_IDENTITY.identity(),
+            issuer: SIGNATURE_IDENTITY.issuer(),
+        },
+        BootImage::Dev(reference) => Event::ImageUnverified {
+            image: reference.clone(),
+        },
+    };
+    log.write(&event).map_err(|e| {
+        RunStatus::InternalError(format!(
+            "cannot write event file {}: {e}",
+            log.path().display()
+        ))
+    })?;
+    Ok(boot)
+}
+
+/// Records `image_rejected` and returns the run's status.
+fn record_image_rejection(
+    log: &mut EventLog,
+    image: &ImageRequest,
+    rejection: ImageRejection,
+) -> RunStatus {
+    let event = Event::ImageRejected {
+        image: image.requested(),
+        reason: rejection.to_string(),
+    };
+    match log.write(&event) {
+        Ok(()) => RunStatus::ImageRejected(rejection),
+        Err(e) => RunStatus::InternalError(format!(
+            "cannot write event file {}: {e}",
+            log.path().display()
+        )),
+    }
 }
 
 /// Records `run_finished` and builds the outcome.

@@ -18,6 +18,7 @@ fn exit_codes_have_stable_numbers_and_names() {
             (5, "limit_reached"),
             (6, "patch_rejected"),
             (7, "agent_failed"),
+            (9, "image_rejected"),
         ]
     );
 }

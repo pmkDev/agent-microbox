@@ -1,0 +1,191 @@
+//! L1: `CosignVerifier`, the production `ImageVerifier`, against a stand-in `cosign` executable
+//! that replays the fixtures in `tests/fixtures/cosign/` (INV-02). It must fail closed.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use microbox::{CosignVerifier, ImageRef, ImageVerifier, SIGNATURE_IDENTITY};
+use support::{TempDir, pinned_claude, set_executable};
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/cosign")
+        .join(name)
+}
+
+/// A stand-in `cosign` that records its arguments (one per line), prints `stdout` and `stderr`
+/// and exits with `exit`.
+fn fake_cosign(dir: &TempDir, stdout: &str, stderr: &str, exit: i32) -> PathBuf {
+    let out = dir.path().join("stdout");
+    let err = dir.path().join("stderr");
+    std::fs::write(&out, stdout).unwrap();
+    std::fs::write(&err, stderr).unwrap();
+    let program = dir.path().join("cosign");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args}'\ncat '{out}'\ncat '{err}' >&2\nexit {exit}\n",
+            args = dir.path().join("args").display(),
+            out = out.display(),
+            err = err.display(),
+        ),
+    )
+    .unwrap();
+    set_executable(&program);
+    program
+}
+
+fn recorded_args(dir: &TempDir) -> Vec<String> {
+    std::fs::read_to_string(dir.path().join("args"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn read(name: &str) -> String {
+    std::fs::read_to_string(fixture(name)).unwrap()
+}
+
+fn image() -> ImageRef {
+    ImageRef::parse(&pinned_claude()).unwrap()
+}
+
+#[test]
+fn a_signature_by_the_release_workflow_passes_and_cosign_gets_fixed_arguments() {
+    let dir = TempDir::new("cosign-ok");
+    let program = fake_cosign(
+        &dir,
+        &read("verify-ok.stdout"),
+        &read("verify-ok.stderr"),
+        0,
+    );
+
+    CosignVerifier::with_program(program)
+        .verify(&image(), &SIGNATURE_IDENTITY)
+        .unwrap();
+
+    assert_eq!(
+        recorded_args(&dir),
+        [
+            "verify",
+            "--certificate-identity",
+            "https://github.com/pmkDev/agent-microbox/.github/workflows/images.yml@refs/heads/main",
+            "--certificate-oidc-issuer",
+            "https://token.actions.githubusercontent.com",
+            "--",
+            &pinned_claude(),
+        ]
+    );
+}
+
+#[test]
+fn an_unsigned_image_is_refused_with_cosigns_reason() {
+    let dir = TempDir::new("cosign-unsigned");
+    let program = fake_cosign(&dir, "", &read("unsigned.stderr"), 1);
+
+    let err = CosignVerifier::with_program(program)
+        .verify(&image(), &SIGNATURE_IDENTITY)
+        .unwrap_err();
+
+    assert!(err.to_string().contains("no signatures found"), "{err}");
+}
+
+#[test]
+fn an_image_signed_by_another_identity_is_refused() {
+    let dir = TempDir::new("cosign-wrong-identity");
+    let program = fake_cosign(&dir, "", &read("wrong-identity.stderr"), 1);
+
+    let err = CosignVerifier::with_program(program)
+        .verify(&image(), &SIGNATURE_IDENTITY)
+        .unwrap_err();
+
+    assert!(
+        err.to_string()
+            .contains("none of the expected identities matched"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_success_for_another_digest_is_refused() {
+    let dir = TempDir::new("cosign-other-digest");
+    let stdout = read("verify-ok.stdout").replace(
+        "0000000000000000000000000000000000000000000000000000000000000001",
+        "0000000000000000000000000000000000000000000000000000000000000002",
+    );
+    let program = fake_cosign(&dir, &stdout, "", 0);
+
+    let err = CosignVerifier::with_program(program)
+        .verify(&image(), &SIGNATURE_IDENTITY)
+        .unwrap_err();
+
+    assert!(err.to_string().contains("digest"), "{err}");
+}
+
+#[test]
+fn a_success_naming_another_subject_or_issuer_is_refused() {
+    for (from, to) in [
+        (
+            "\"Subject\":\"https://github.com/pmkDev/",
+            "\"Subject\":\"https://github.com/someone-else/",
+        ),
+        (
+            "\"Issuer\":\"https://token.actions.githubusercontent.com\"",
+            "\"Issuer\":\"https://issuer.example.invalid\"",
+        ),
+    ] {
+        let dir = TempDir::new("cosign-other-subject");
+        let stdout = read("verify-ok.stdout").replace(from, to);
+        assert_ne!(stdout, read("verify-ok.stdout"));
+        let program = fake_cosign(&dir, &stdout, "", 0);
+
+        let result = CosignVerifier::with_program(program).verify(&image(), &SIGNATURE_IDENTITY);
+
+        assert!(result.is_err(), "accepted {to}");
+    }
+}
+
+#[test]
+fn a_success_without_readable_output_is_refused() {
+    for stdout in ["", "not json", "[]", "{}"] {
+        let dir = TempDir::new("cosign-garbage");
+        let program = fake_cosign(&dir, stdout, "", 0);
+
+        let result = CosignVerifier::with_program(program).verify(&image(), &SIGNATURE_IDENTITY);
+
+        assert!(result.is_err(), "accepted {stdout:?}");
+    }
+}
+
+#[test]
+fn a_missing_cosign_fails_closed() {
+    let dir = TempDir::new("cosign-missing");
+
+    let err = CosignVerifier::with_program(dir.path().join("no-such-cosign"))
+        .verify(&image(), &SIGNATURE_IDENTITY)
+        .unwrap_err();
+
+    assert!(err.to_string().contains("cosign"), "{err}");
+}
+
+#[test]
+fn a_hanging_cosign_is_stopped_and_fails_closed() {
+    let dir = TempDir::new("cosign-hang");
+    let program = dir.path().join("cosign");
+    std::fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    set_executable(&program);
+    let started = Instant::now();
+
+    let err = CosignVerifier::with_program(program)
+        .with_timeout(Duration::from_millis(300))
+        .verify(&image(), &SIGNATURE_IDENTITY)
+        .unwrap_err();
+
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(err.to_string().contains("did not finish"), "{err}");
+}

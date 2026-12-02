@@ -6,10 +6,11 @@ mod runtime;
 
 use std::path::PathBuf;
 use std::process::ExitCode as ProcessExitCode;
+use std::sync::Arc;
 
 use microbox::{
-    BaseCommit, EventsReport, ExitCode, KvmProbe, Limits, RunRequest, WorkspaceRequest, run,
-    stop_all,
+    BaseCommit, CosignVerifier, EventsReport, ExitCode, ImageChoice, ImageRequest, KvmProbe,
+    Limits, PinnedImages, RunRequest, WorkspaceRequest, run, stop_all,
 };
 
 use crate::args::{Command, EventsArgs, RunArgs, StopArgs, USAGE};
@@ -61,6 +62,27 @@ fn run_command(args: RunArgs) -> ExitCode {
         repo: ".".into(),
         rev: "HEAD".to_owned(),
     });
+    let pinned = match PinnedImages::builtin() {
+        Ok(pinned) => pinned,
+        Err(e) => {
+            eprintln!("microbox: {e}");
+            return ExitCode::InternalError;
+        }
+    };
+    if let ImageChoice::Dev(reference) = &args.image {
+        eprintln!(
+            "microbox: WARNING: --dev-image {reference}: this image is NOT verified (no pinned \
+             digest, no signature check). Every event of this run is tagged `dev_image`. Never \
+             use it for real work; it is refused when CI is set."
+        );
+    }
+    let image = ImageRequest {
+        choice: args.image,
+        pinned,
+        verifier: Arc::new(CosignVerifier::new()),
+        // Any value counts, empty included: a dev image must never slip into CI (INV-02).
+        ci: std::env::var_os("CI").is_some(),
+    };
     let request = RunRequest {
         task: args.task,
         policy: args.policy,
@@ -73,6 +95,7 @@ fn run_command(args: RunArgs) -> ExitCode {
             base,
             worktrees_dir: std::env::temp_dir().join("microbox-worktrees"),
         },
+        image,
     };
     let outcome = run(request, &runtime::HostRuntime);
     if args.json {

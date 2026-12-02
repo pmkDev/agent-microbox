@@ -3,22 +3,26 @@
 
 use std::path::PathBuf;
 
-use microbox::{AgentCommand, BaseCommit, PolicyRequest, profile_names};
+use microbox::{AgentCommand, BaseCommit, ImageChoice, PolicyRequest, profile_names};
 
 pub const USAGE: &str = "\
 Usage:
   microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>]
-               [--state-dir <dir>] [--json]
+               [--state-dir <dir>] [--image <name> | --dev-image <reference>] [--json]
   microbox stop --all [--state-dir <dir>] [--json]
   microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
   microbox --help
 
 Runs a coding agent inside a box (microVM). Profiles: offline (default), llm-anthropic.
 --base reads the project policy (.microbox.toml) from that commit of the current repository.
+--image picks a pinned, signature-verified image (default microbox-claude); --dev-image boots
+an unverified local image, warns, tags every event and is refused when CI is set.
 Exit codes: docs/configuration.md.
 ";
 
 const DEFAULT_EVENTS_DIR: &str = ".microbox-runs";
+/// The image a run boots unless `--image` or `--dev-image` says otherwise.
+const DEFAULT_IMAGE: &str = "microbox-claude";
 
 #[derive(Debug)]
 pub enum Command {
@@ -35,6 +39,7 @@ pub struct RunArgs {
     pub events_dir: PathBuf,
     /// `None`: the host default (see `main::default_state_dir`).
     pub state_dir: Option<PathBuf>,
+    pub image: ImageChoice,
     pub json: bool,
 }
 
@@ -82,10 +87,25 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
     let mut policy = PolicyRequest::default();
     let mut events_dir = PathBuf::from(DEFAULT_EVENTS_DIR);
     let mut state_dir = None;
+    let mut image = None;
     let mut json = false;
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or(format!("`{name}` needs a value"));
         match arg.as_str() {
+            "--image" | "--dev-image" => {
+                if image.is_some() {
+                    return Err("give at most one of `--image` and `--dev-image`".to_owned());
+                }
+                let reference = value(&arg)?;
+                if reference.is_empty() || reference.starts_with('-') {
+                    return Err(format!("`{arg}` needs an image, got `{reference}`"));
+                }
+                image = Some(if arg == "--image" {
+                    ImageChoice::Pinned(reference)
+                } else {
+                    ImageChoice::Dev(reference)
+                });
+            }
             "--task" => task = Some(AgentCommand::new(value("--task")?)),
             "--profile" => {
                 let name = value("--profile")?;
@@ -116,6 +136,7 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
         policy,
         events_dir,
         state_dir,
+        image: image.unwrap_or_else(|| ImageChoice::Pinned(DEFAULT_IMAGE.to_owned())),
         json,
     })
 }

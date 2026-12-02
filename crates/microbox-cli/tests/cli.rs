@@ -113,6 +113,91 @@ fn a_base_that_is_not_a_commit_is_a_policy_rejection() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Runs `microbox` with `CI` set to `ci`, or removed.
+fn microbox_ci(args: &[&str], ci: Option<&str>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_microbox"));
+    command.args(args).env_remove("CI");
+    if let Some(value) = ci {
+        command.env("CI", value);
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn a_dev_image_is_refused_when_ci_is_set() {
+    let dir = temp_dir("dev-image-ci");
+
+    let out = microbox_ci(
+        &[
+            "run",
+            "--task",
+            "x",
+            "--dev-image",
+            "microbox-claude:dev",
+            "--events-dir",
+            dir.to_str().unwrap(),
+            "--json",
+        ],
+        Some("true"),
+    );
+
+    assert_eq!(out.status.code(), Some(9), "{out:?}");
+    let summary: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(summary["status"], "image_rejected");
+    assert!(
+        summary["error"].as_str().unwrap().contains("CI"),
+        "{summary}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_dev_image_outside_ci_warns_loudly() {
+    let dir = temp_dir("dev-image-warn");
+
+    let out = microbox_ci(
+        &[
+            "run",
+            "--task",
+            "x",
+            "--dev-image",
+            "microbox-claude:dev",
+            "--events-dir",
+            dir.to_str().unwrap(),
+        ],
+        None,
+    );
+
+    // No runtime adapter yet: the run itself ends at preflight.
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("WARNING"), "{stderr}");
+    assert!(stderr.contains("microbox-claude:dev"), "{stderr}");
+    assert!(stderr.contains("NOT verified"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn image_options_that_conflict_or_look_like_options_are_usage_errors() {
+    for args in [
+        &[
+            "run",
+            "--task",
+            "x",
+            "--image",
+            "microbox-claude",
+            "--dev-image",
+            "a:dev",
+        ][..],
+        &["run", "--task", "x", "--dev-image", "--json"][..],
+        &["run", "--task", "x", "--dev-image", ""][..],
+        &["run", "--task", "x", "--image", ""][..],
+    ] {
+        let out = microbox_ci(args, None);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+    }
+}
+
 #[test]
 fn run_without_a_task_is_a_usage_error() {
     let out = microbox(&["run"]);

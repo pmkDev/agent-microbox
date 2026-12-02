@@ -32,9 +32,10 @@ fn a_run_writes_run_started_and_run_finished_to_its_own_jsonl_file() {
     let run_id = outcome.run_id.as_str();
     assert_eq!(file, events_dir.join(format!("{run_id}.jsonl")));
     let events = read_events(&file);
-    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events.len(), 3, "{events:?}");
     assert_envelope(&events[0], run_id, "run_started");
-    assert_envelope(&events[1], run_id, "run_finished");
+    assert_envelope(&events[1], run_id, "image_verified");
+    assert_envelope(&events[2], run_id, "run_finished");
     assert_eq!(
         events[0]["policy"],
         serde_json::json!({
@@ -44,8 +45,8 @@ fn a_run_writes_run_started_and_run_finished_to_its_own_jsonl_file() {
             "tls_interception": false,
         })
     );
-    assert_eq!(events[1]["status"], "succeeded");
-    assert_eq!(events[1]["exit_code"], 0);
+    assert_eq!(events[2]["status"], "succeeded");
+    assert_eq!(events[2]["exit_code"], 0);
 }
 
 #[test]

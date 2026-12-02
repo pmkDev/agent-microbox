@@ -63,6 +63,11 @@ Walking skeleton (ticket 02):
 - Egress events: `RuntimeLogParser` (in `events/runtime_log.rs`) turns the runtime-log lines of microsandbox 0.8.4 into `denial` and `egress_allowed` events after the agent ran; a runtime log that cannot be read makes the run an `internal_error`. `microbox events` reads an event file back (`events/report.rs`).
 - `crates/microbox-cli` (binary `microbox`): argument parsing, `--json` summary, exit codes. It has no runtime adapter yet, so every run stops at preflight (exit 3) until the microsandbox adapter lands (ticket 11).
 
+Image verification (ticket 10, #13), module `image`:
+
+- Step 3 runs after preflight and before leftovers are cleaned up: `ImageRequest` resolves a pinned name to its `<repository>@sha256:<digest>` from `images/image-digests.json` (compiled in) and asks an `ImageVerifier` to check the signature identity (`SIGNATURE_IDENTITY`: `images.yml` on `main`, GitHub OIDC issuer). The production `CosignVerifier` runs `cosign verify` without a shell, with fixed arguments and a timeout, and fails closed; L1 tests use fakes and a stand-in `cosign` replaying `tests/fixtures/cosign/`. `BoxSpec.image` (`BootImage::Verified` or `BootImage::Dev`) tells the runtime exactly which digest to boot. A refused image is `image_rejected` (exit 9) and starts no box.
+- `--dev-image` boots unverified, tags every event with `dev_image: true`, and is refused before anything else when `CI` is set.
+
 Limits and lifecycle (ticket 06), module `lifecycle`:
 
 - `Limits` (spec defaults) travels in `BoxSpec`. `exec` runs on a scoped thread and reports activity through `Activity`; the host watches wall clock and idle time and, when either runs out, reads the runtime log, destroys the box and records `limit_reached` (exit 5).
