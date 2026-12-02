@@ -1,0 +1,965 @@
+//! L2 adapter contract test (INV-01, INV-10, INV-14, INV-15, INV-20, INV-23, INV-30, INV-50):
+//! drives [`SandboxRuntime`] with the real microsandbox runtime and pins the behaviour the fake
+//! runtime of the L1 tests assumes. Needs KVM and microsandbox 0.8.4 on the host and **fails**
+//! without them (ADR-0007). Run: `cargo test -p microbox-microsandbox --features l2 --test
+//! contract -- --nocapture`.
+//!
+//! It boots a plain public image (alpine, pinned by digest) rather than a microbox image, so it
+//! does not depend on the image release: the probes run as root without the microbox
+//! entrypoint through [`MicrosandboxRuntime::probe`], and busybox provides `nslookup`, `wget`
+//! and `nc`. Each provocation asserts its event or, for non-DNS UDP, that nothing got through.
+//! The policy-related runtime-log lines are printed so that they can be recorded as fixtures.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::BTreeMap;
+use std::net::{IpAddr, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use microbox::{
+    Activity, AgentCommand, BootImage, BoxId, BoxSpec, DenialKind, EffectivePolicy, EgressEvent,
+    ExecResult, Hostname, Limits, PINNED_RUNTIME_VERSION, ProjectPolicy, RuntimeLogParser,
+    SandboxRuntime, SecretBinding, SecretValue, Workspace,
+};
+use microbox_microsandbox::{
+    HOST_ALIAS, HostUpstream, MicrosandboxRuntime, ProbeOutput, box_home, box_lock,
+};
+
+/// alpine 3.24.3, multi-arch index digest (resolved from registry-1.docker.io on 2026-12-02).
+const TEST_IMAGE: &str = "docker.io/library/alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a";
+
+const SECRET_NAME: &str = "MICROBOX_CONTRACT_TOKEN";
+const SECRET_VALUE: &str = "dummy-secret-0000-l2-contract";
+const PLACEHOLDER: &str = "microbox-placeholder-MICROBOX_CONTRACT_TOKEN-00000000c0ffee00";
+
+/// A second dummy secret, bound to the contract test's own echo endpoint on the host
+/// ([`echo_server`], reached as [`HOST_ALIAS`]) in one header only: what that endpoint
+/// receives shows where the runtime substitutes. See [`substitution_contract`].
+const ECHO_NAME: &str = "MICROBOX_CONTRACT_ECHO";
+const ECHO_VALUE: &str = "dummy-secret-0000-l2-echo";
+const ECHO_PLACEHOLDER: &str = "microbox-placeholder-MICROBOX_CONTRACT_ECHO-00000000c0ffee01";
+const ECHO_HEADER: &str = "X-Microbox-Bound";
+
+/// The virtiofs tag of the runtime's own control channel, mounted at `/.msb` by microsandbox
+/// 0.8.4 (`microsandbox_protocol::RUNTIME_FS_TAG`): the host writes the TLS CA and scripts into
+/// it and reads the guest agent's heartbeat from it. It is the only host share a box has.
+const RUNTIME_CHANNEL_TAG: &str = "msb_runtime";
+
+/// Prints a host directory tree (paths, types, modes), for the CI log.
+fn print_tree(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    println!("--- host tree {}", dir.display());
+    let mut stack = vec![dir.to_path_buf()];
+    let mut shown = 0;
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let kind = if meta.is_dir() {
+                stack.push(path.clone());
+                "dir"
+            } else if meta.file_type().is_symlink() {
+                "link"
+            } else if meta.is_file() {
+                "file"
+            } else {
+                "other"
+            };
+            println!(
+                "    {kind:5} {:o} {:>8} {}",
+                meta.permissions().mode(),
+                meta.len(),
+                path.display()
+            );
+            shown += 1;
+            if shown > 200 {
+                println!("    …");
+                return;
+            }
+        }
+    }
+}
+
+/// Characterises and pins the runtime channel `/.msb` (INV-30, ADR-0011): the agent cannot
+/// change it; what guest root writes lands only in the box's own host directory
+/// `<msb home>/sandboxes/<name>/guest-state`, capped by the runtime's quota, never as a device
+/// node or set-id file on the host; nothing outside that directory is reachable through it;
+/// it holds no secret value. Returns a host directory a guest link points to, which must
+/// survive destroy.
+fn runtime_channel_contract(boxed: &LiveBox<'_>) -> PathBuf {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+
+    let name = boxed.id.as_str();
+    let sandbox_dir = box_home(&msb_home(), name).join("sandboxes").join(name);
+    let backing = sandbox_dir.join("guest-state");
+    let shape = boxed
+        .probe("grep ' /.msb ' /proc/mounts; stat /.msb; ls -laR /.msb | head -n 80; df -k /.msb");
+    assert_eq!(shape.exit_code, 0);
+    print_tree(&sandbox_dir);
+    assert!(
+        backing.is_dir(),
+        "the host side of /.msb is not {}: see the tree above",
+        backing.display()
+    );
+    assert!(
+        boxed.probe("test -f /.msb/tls/ca.pem").exit_code == 0,
+        "no runtime CA in /.msb/tls (TLS interception is on)"
+    );
+
+    // The unprivileged agent user cannot create, change, rename or delete anything there.
+    let agent = boxed.probe(
+        "adduser -D -u 1000 agent >/dev/null 2>&1 || true
+         for op in 'touch /.msb/agent-new' 'mkdir /.msb/agent-dir' 'touch /.msb/tls/agent-new' \
+                   'echo x >> /.msb/tls/ca.pem' 'rm /.msb/tls/ca.pem' 'mv /.msb/tls /.msb/tls2' \
+                   'ln -s / /.msb/agent-link' 'chmod 777 /.msb'; do
+           if su agent -s /bin/sh -c \"$op\" 2>/dev/null; then echo \"WRITABLE: $op\"; fi
+         done
+         echo checked",
+    );
+    assert!(agent.stdout.contains("checked"), "{agent:?}");
+    assert!(
+        !agent.stdout.contains("WRITABLE"),
+        "the agent user can change /.msb: {}",
+        agent.stdout
+    );
+
+    // Guest root can write; it lands in the box's own guest-state directory and nowhere else.
+    let marker = format!("microbox-msb-probe-{}", std::process::id());
+    let content = format!("{marker}-content");
+    let wrote = boxed.probe(&format!(
+        "printf '%s%s\\n' '{marker}' '-content' > /.msb/{marker}; echo rc=$?"
+    ));
+    println!("guest root write to /.msb: {}", wrote.stdout.trim());
+    let hits = files_containing(&msb_home(), content.as_bytes());
+    println!("host files holding the guest-written content: {hits:?}");
+    for hit in &hits {
+        assert!(
+            hit.starts_with(&backing),
+            "guest-written content reached the host outside {}: {}",
+            backing.display(),
+            hit.display()
+        );
+    }
+    if wrote.stdout.contains("rc=0") {
+        assert_eq!(
+            std::fs::read_to_string(backing.join(&marker)).unwrap(),
+            format!("{content}\n"),
+            "guest root's write is not where the runtime keeps /.msb"
+        );
+    }
+    assert_eq!(boxed.probe(&format!("rm -f /.msb/{marker}")).exit_code, 0);
+    assert!(!backing.join(&marker).exists());
+
+    // The runtime caps guest writes (16 MiB quota in 0.8.4).
+    let fill = boxed.probe(
+        "dd if=/dev/zero of=/.msb/microbox-fill bs=1048576 count=32 2>&1; echo rc=$?; \
+         ls -l /.msb/microbox-fill; rm -f /.msb/microbox-fill",
+    );
+    assert!(
+        !fill.stdout.contains("rc=0"),
+        "32 MiB written to /.msb without hitting the runtime quota"
+    );
+    assert!(!backing.join("microbox-fill").exists());
+
+    // Device nodes and set-id bits written by guest root do not become real ones on the host.
+    let special = boxed.probe(
+        "mknod /.msb/microbox-blk b 8 0; echo mknod=$?; \
+         printf '#!/bin/sh\\n' > /.msb/microbox-suid && chmod 6755 /.msb/microbox-suid; \
+         echo chmod=$?; ls -l /.msb/microbox-blk /.msb/microbox-suid; true",
+    );
+    assert_eq!(special.exit_code, 0);
+    for entry in ["microbox-blk", "microbox-suid"] {
+        if let Ok(meta) = std::fs::symlink_metadata(backing.join(entry)) {
+            println!(
+                "host view of {entry}: mode {:o}, block {}, char {}",
+                meta.permissions().mode(),
+                meta.file_type().is_block_device(),
+                meta.file_type().is_char_device()
+            );
+            assert!(
+                !meta.file_type().is_block_device() && !meta.file_type().is_char_device(),
+                "guest root created a device node on the host: {entry}"
+            );
+            assert_eq!(
+                meta.permissions().mode() & 0o6000,
+                0,
+                "guest root created a set-id file on the host: {entry}"
+            );
+        }
+    }
+    boxed.probe("rm -f /.msb/microbox-blk /.msb/microbox-suid");
+
+    // Nothing next to guest-state is reachable: not with `..`, not through a link.
+    let canary_content = format!("microbox-host-canary-{}", std::process::id());
+    std::fs::write(sandbox_dir.join("microbox-host-canary"), &canary_content).unwrap();
+    let escape_target = temp_dir("escape");
+    std::fs::write(escape_target.join("canary"), "host canary\n").unwrap();
+    let escape = boxed.probe(&format!(
+        "cat /.msb/../microbox-host-canary; (cd /.msb && cat ../microbox-host-canary); \
+         ln -s .. /.msb/microbox-up && cat /.msb/microbox-up/microbox-host-canary; \
+         ln -s {target} /.msb/microbox-escape && cat /.msb/microbox-escape/canary; \
+         grep -r '{canary_content}' /.msb; ls -la /.msb/..; echo done",
+        target = escape_target.display()
+    ));
+    assert!(escape.stdout.contains("done"), "{escape:?}");
+    assert!(
+        !escape.stdout.contains(&canary_content) && !escape.stdout.contains("host canary"),
+        "the guest read a host file outside guest-state through /.msb"
+    );
+    let _ = std::fs::remove_file(sandbox_dir.join("microbox-host-canary"));
+    print_tree(&backing);
+
+    // No secret value is ever put into the channel.
+    assert_ne!(
+        boxed
+            .probe(&format!("grep -r -l '{SECRET_VALUE}' /.msb"))
+            .exit_code,
+        0,
+        "a secret value is readable under /.msb"
+    );
+    assert!(files_containing(&backing, SECRET_VALUE.as_bytes()).is_empty());
+    escape_target
+}
+
+/// A test-owned HTTPS endpoint on the host's loopback: its own test CA (trusted by the runtime
+/// for this upstream only, [`HostUpstream`]), a leaf for [`HOST_ALIAS`], and a record of the
+/// request head of every connection. It answers `200 ok` and never reflects what it got, so
+/// nothing it receives reaches the guest.
+struct EchoServer {
+    port: u16,
+    ca_cert: PathBuf,
+    requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl EchoServer {
+    /// The request heads received so far, in order.
+    fn requests(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| !r.is_empty())
+            .cloned()
+            .collect()
+    }
+}
+
+fn echo_server(dir: &Path) -> EchoServer {
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+    use std::io::{Read, Write};
+
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params
+        .distinguished_name
+        .push(DnType::CommonName, "microbox contract test CA");
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+    let ca = Issuer::new(ca_params, ca_key);
+    let leaf_key = KeyPair::generate().unwrap();
+    let leaf = CertificateParams::new(vec![HOST_ALIAS.to_owned()])
+        .unwrap()
+        .signed_by(&leaf_key, &ca)
+        .unwrap();
+    let ca_path = dir.join("echo-ca.pem");
+    std::fs::write(&ca_path, ca_cert.pem()).unwrap();
+
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![leaf.der().clone()],
+        rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
+    )
+    .unwrap();
+    let config = Arc::new(config);
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&requests);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let config = Arc::clone(&config);
+            let seen = Arc::clone(&seen);
+            std::thread::spawn(move || {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
+                let Ok(conn) = rustls::ServerConnection::new(config) else {
+                    return;
+                };
+                let mut tls = rustls::StreamOwned::new(conn, stream);
+                let mut head = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 64 * 1024 {
+                    match tls.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                seen.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&head).into_owned());
+                let _ = tls.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nok\n",
+                );
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            });
+        }
+    });
+    EchoServer {
+        port,
+        ca_cert: ca_path,
+        requests,
+    }
+}
+
+/// The values of header `name` (case-insensitive) in an HTTP/1 request head.
+fn header_values(head: &str, name: &str) -> Vec<String> {
+    head.split("\r\n")
+        .skip(1)
+        .filter_map(|line| {
+            let (field, value) = line.split_once(':')?;
+            field
+                .trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| value.trim().to_owned())
+        })
+        .collect()
+}
+
+/// A request from the guest to `url` with one extra header; `value` is shell text.
+fn request_with_header(boxed: &LiveBox<'_>, url: &str, header: &str, value: &str) -> ProbeOutput {
+    boxed.probe(&format!(
+        "wget -T 20 -O /dev/null --header \"{header}: {value}\" {url}"
+    ))
+}
+
+/// INV-20, substitution: the real value reaches the bound host in the bound header, and only
+/// there. The bound host is the test's own echo endpoint, which records what arrives; the
+/// guest only ever handles the placeholder, and the endpoint never answers with what it got.
+///
+/// 1. The placeholder in the bound header arrives there as the value.
+/// 2. The placeholder in another header to the bound host arrives unchanged (microsandbox
+///    0.8.4 passes a placeholder through to its bound host outside the substitution headers).
+/// 3. The placeholder in the bound header to an allowed but unbound host is blocked as a
+///    secret violation (asserted with the runtime log) and reaches no server of ours.
+fn substitution_contract(boxed: &LiveBox<'_>, echo: &EchoServer) {
+    let url = format!("https://{HOST_ALIAS}:{}/", echo.port);
+    let placeholder = format!("${ECHO_NAME}");
+
+    let bound = request_with_header(boxed, &url, ECHO_HEADER, &placeholder);
+    assert_eq!(bound.exit_code, 0, "the request to the bound host failed");
+    let other = request_with_header(boxed, &url, "X-Microbox-Other", &placeholder);
+    assert_eq!(other.exit_code, 0, "the request to the bound host failed");
+    for out in [&bound, &other] {
+        assert!(
+            !out.stdout.contains(ECHO_VALUE) && !out.stderr.contains(ECHO_VALUE),
+            "the guest saw the value"
+        );
+    }
+
+    let requests = echo.requests();
+    assert_eq!(requests.len(), 2, "the echo endpoint got {requests:?}");
+    assert_eq!(
+        header_values(&requests[0], ECHO_HEADER),
+        [ECHO_VALUE],
+        "the bound header did not arrive with the value"
+    );
+    assert!(!requests[0].contains(ECHO_PLACEHOLDER));
+    assert_eq!(
+        header_values(&requests[1], "X-Microbox-Other"),
+        [ECHO_PLACEHOLDER],
+        "another header did not arrive with the placeholder unchanged"
+    );
+    assert!(
+        !requests[1].contains(ECHO_VALUE),
+        "the value was substituted outside the bound header"
+    );
+
+    let unbound = request_with_header(boxed, "https://example.net/", ECHO_HEADER, &placeholder);
+    assert_ne!(
+        unbound.exit_code, 0,
+        "the placeholder reached an unbound host"
+    );
+    assert_eq!(echo.requests().len(), 2);
+}
+
+/// INV-01: an L2 test without usable KVM fails, it never skips.
+fn require_kvm() {
+    let kvm = Path::new("/dev/kvm");
+    assert!(
+        kvm.exists(),
+        "/dev/kvm is missing: L2 tests need KVM and fail without it (INV-01, ADR-0007)"
+    );
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(kvm)
+        .unwrap_or_else(|e| panic!("/dev/kvm is not usable ({e}): L2 needs KVM (INV-01)"));
+}
+
+/// Destroys the box when the test ends, also on a failed assertion.
+struct LiveBox<'a> {
+    runtime: &'a MicrosandboxRuntime,
+    id: BoxId,
+}
+
+impl Drop for LiveBox<'_> {
+    fn drop(&mut self) {
+        let _ = self.runtime.destroy(&self.id);
+    }
+}
+
+impl LiveBox<'_> {
+    fn probe(&self, script: &str) -> ProbeOutput {
+        let out = self.runtime.probe(&self.id, script).unwrap();
+        println!(
+            "--- probe: {script}\n    exit {}\n    stdout: {}\n    stderr: {}",
+            out.exit_code,
+            out.stdout.trim(),
+            out.stderr.trim()
+        );
+        out
+    }
+
+    fn exec(&self, task: &str) -> Result<ExecResult, microbox::RuntimeError> {
+        self.runtime
+            .exec(&self.id, &AgentCommand::new(task), &Activity::new())
+    }
+}
+
+fn temp_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "microbox-contract-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn git(repo: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["-c", "user.name=t", "-c", "user.email=t@invalid"])
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+/// Every file under `dir` with its content and mode bits.
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, (Vec<u8>, u32)> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut out = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            if meta.is_dir() {
+                stack.push(path.clone());
+            }
+            let content = if meta.is_file() {
+                std::fs::read(&path).unwrap()
+            } else {
+                Vec::new()
+            };
+            out.insert(path, (content, meta.permissions().mode()));
+        }
+    }
+    out
+}
+
+fn policy(hosts: &[&str]) -> EffectivePolicy {
+    let entries: Vec<String> = hosts
+        .iter()
+        .map(|h| format!("{{ host = \"{h}\", reason = \"contract test\" }}"))
+        .collect();
+    let project =
+        ProjectPolicy::from_toml(&format!("[egress]\nallow = [ {} ]\n", entries.join(", ")))
+            .unwrap();
+    EffectivePolicy::build(&[], Some(&project)).unwrap()
+}
+
+/// The host's own address on its default route, as the box sees the outside world.
+fn host_ip() -> IpAddr {
+    let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
+    socket.connect("1.1.1.1:80").unwrap();
+    socket.local_addr().unwrap().ip()
+}
+
+/// A UDP echo server on the host that records every datagram it receives.
+fn udp_echo() -> (u16, Arc<Mutex<Vec<String>>>) {
+    let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 2048];
+        while let Ok((n, peer)) = socket.recv_from(&mut buf) {
+            record
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let _ = socket.send_to(&buf[..n], peer);
+        }
+    });
+    (port, seen)
+}
+
+fn msb_home() -> PathBuf {
+    match std::env::var_os("MSB_HOME") {
+        Some(home) if !home.is_empty() => PathBuf::from(home),
+        _ => PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".microsandbox"),
+    }
+}
+
+/// Files under `dir` that contain `needle`.
+fn files_containing(dir: &Path, needle: &[u8]) -> Vec<PathBuf> {
+    let mut hits = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file()
+                && std::fs::read(&path)
+                    .is_ok_and(|bytes| bytes.windows(needle.len()).any(|w| w == needle))
+            {
+                hits.push(path);
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
+    require_kvm();
+    let echo = echo_server(&temp_dir("echo"));
+    let runtime = MicrosandboxRuntime::with_host_upstream(HostUpstream {
+        port: echo.port,
+        ca_cert: echo.ca_cert.clone(),
+    })
+    .unwrap();
+
+    // INV-03: the host runtime is the pinned one.
+    assert_eq!(runtime.version().unwrap(), PINNED_RUNTIME_VERSION);
+
+    let spec = BoxSpec {
+        image: BootImage::Dev(TEST_IMAGE.to_owned()),
+        // example.org: allowed and bound to the secret; example.net: allowed, not bound.
+        policy: policy(&["example.org", "example.net"]),
+        secrets: vec![
+            SecretBinding {
+                name: SECRET_NAME.to_owned(),
+                placeholder: PLACEHOLDER.to_owned(),
+                value: SecretValue::new(SECRET_VALUE),
+                hosts: vec![Hostname::parse("example.org").unwrap()],
+                headers: vec!["Authorization".to_owned()],
+            },
+            SecretBinding {
+                name: ECHO_NAME.to_owned(),
+                placeholder: ECHO_PLACEHOLDER.to_owned(),
+                value: SecretValue::new(ECHO_VALUE),
+                hosts: vec![Hostname::parse(HOST_ALIAS).unwrap()],
+                headers: vec![ECHO_HEADER.to_owned()],
+            },
+        ],
+        limits: Limits {
+            vcpus: 1,
+            memory_mib: 512,
+            disk_mib: 1024,
+            ..Limits::default()
+        },
+    };
+    let id = runtime.start(&spec).unwrap();
+    println!("box {}", id.as_str());
+    let boxed = LiveBox {
+        runtime: &runtime,
+        id: id.clone(),
+    };
+
+    // Agent commands always go through the microbox entrypoint, which this image lacks.
+    let without_entrypoint = boxed.exec("true");
+    assert!(
+        !matches!(without_entrypoint, Ok(ExecResult { exit_code: 0 })),
+        "an agent command ran without the microbox entrypoint: {without_entrypoint:?}"
+    );
+
+    // INV-24: before copy-in (as run() does it) the image scan finds nothing in a clean image.
+    assert_eq!(runtime.login_state(&id).unwrap(), Vec::<String>::new());
+
+    // INV-30: copy-in of a clean worktree; the box has no host mount.
+    let repo = temp_dir("repo");
+    std::fs::write(repo.join("README.md"), "base readme\n").unwrap();
+    std::fs::write(repo.join("other.txt"), "other\n").unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "base"]);
+    let worktree_path = temp_dir("worktrees").join("ws");
+    let workspace = Workspace::create(&repo, "HEAD", &worktree_path).unwrap();
+    let host_before = snapshot(&worktree_path);
+    runtime
+        .copy_in(&id, &mut workspace.archive().unwrap())
+        .unwrap();
+    let read = boxed.probe("cat /workspace/README.md");
+    assert_eq!((read.exit_code, read.stdout.as_str()), (0, "base readme\n"));
+
+    // INV-24, positive control: the scan finds every kind of planted login state, links
+    // included. Planted only now: probes run in /workspace, which copy-in creates.
+    let plant = boxed.probe(
+        r#"mkdir -p /root/.claude /home/someone/.config/anthropic /etc/skel &&
+           echo '{}' > /root/.claude/.credentials.json &&
+           echo x > /home/someone/.config/anthropic/key &&
+           echo '{ "oauthAccount": {} }' > /etc/skel/.claude.json &&
+           echo '{ "theme": "dark" }' > /home/someone/.claude.json &&
+           ln -s /nonexistent /root/.netrc"#,
+    );
+    assert_eq!(plant.exit_code, 0);
+    let mut found = runtime.login_state(&id).unwrap();
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "/etc/skel/.claude.json",
+            "/home/someone/.config/anthropic/key",
+            "/root/.claude/.credentials.json",
+            "/root/.netrc",
+        ],
+        "the image scan does not find planted login state"
+    );
+    let unplant =
+        boxed.probe("rm -rf /root/.claude /root/.netrc /home/someone /etc/skel/.claude.json");
+    assert_eq!(unplant.exit_code, 0);
+    assert_eq!(runtime.login_state(&id).unwrap(), Vec::<String>::new());
+
+    let write = boxed.probe(
+        "echo changed > /workspace/README.md && rm /workspace/other.txt && \
+         echo new > /workspace/new.txt && chmod 600 /workspace/README.md",
+    );
+    assert_eq!(write.exit_code, 0);
+    let mounts = boxed.probe("cat /proc/mounts");
+    assert_eq!(mounts.exit_code, 0);
+    let mut runtime_channels = 0;
+    for line in mounts.stdout.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let (source, target, fstype) = (fields[0], fields[1], fields[2]);
+        assert!(
+            !target.starts_with("/workspace"),
+            "the workspace is a mount, not a copy: {line}"
+        );
+        if (source, target, fstype) == (RUNTIME_CHANNEL_TAG, "/.msb", "virtiofs") {
+            runtime_channels += 1;
+            continue;
+        }
+        assert!(
+            !matches!(fstype, "virtiofs" | "9p" | "fuse" | "nfs" | "cifs"),
+            "host filesystem mounted into the box: {line}"
+        );
+    }
+    assert_eq!(
+        runtime_channels, 1,
+        "expected exactly the runtime's own /.msb channel"
+    );
+    let escape_canary = runtime_channel_contract(&boxed);
+    assert_eq!(
+        snapshot(&worktree_path),
+        host_before,
+        "the host worktree changed"
+    );
+
+    // A pass-through entrypoint stands in for the microbox one from here on, so that the
+    // `exec` path itself can be checked.
+    let install = boxed.probe(
+        "mkdir -p /usr/local/bin && printf '#!/bin/sh\\nexec \"$@\"\\n' \
+         > /usr/local/bin/microbox-entrypoint && chmod 755 /usr/local/bin/microbox-entrypoint",
+    );
+    assert_eq!(install.exit_code, 0);
+    assert_eq!(boxed.exec("exit 3").unwrap().exit_code, 3);
+    let activity = Activity::new();
+    let before = activity.last();
+    std::thread::sleep(Duration::from_millis(20));
+    let echoed = runtime
+        .exec(&id, &AgentCommand::new("echo alive"), &activity)
+        .unwrap();
+    assert_eq!(echoed.exit_code, 0);
+    assert!(activity.last() > before, "output did not count as activity");
+
+    // INV-20: the guest sees the placeholder, never the value: in its environment, in
+    // /proc/self/environ and, read as root here, in /proc/1/environ and every other process's
+    // environment. grep exits 2 on a file it cannot read, so an unreadable /proc/1/environ
+    // never passes as clean. Each failure has its own exit code.
+    let env_check = format!(
+        r#"[ "${SECRET_NAME}" = '{PLACEHOLDER}' ] || exit 11
+           [ "${ECHO_NAME}" = '{ECHO_PLACEHOLDER}' ] || exit 12
+           env | grep -q -F -e '{SECRET_VALUE}' -e '{ECHO_VALUE}' && exit 13
+           grep -q -a -F '{PLACEHOLDER}' /proc/self/environ || exit 14
+           [ -r /proc/1/environ ] || exit 15
+           grep -q -a -F -e '{SECRET_VALUE}' -e '{ECHO_VALUE}' /proc/1/environ
+           [ $? -eq 1 ] || exit 16
+           for f in /proc/[0-9]*/environ; do
+             grep -q -a -F -e '{SECRET_VALUE}' -e '{ECHO_VALUE}' "$f" 2>/dev/null && exit 17
+           done
+           exit 0"#
+    );
+    assert_eq!(boxed.exec(&env_check).unwrap().exit_code, 0);
+
+    // INV-14: DNS. Not-allowed names, an exfiltration-style name and a query sent straight to
+    // an external resolver all fail.
+    for script in [
+        "nslookup not-allowed.example.com",
+        "nslookup secretdata-4f2a.exfil.example.net",
+        "nslookup via-resolver.example.com 1.1.1.1",
+    ] {
+        assert_ne!(boxed.probe(script).exit_code, 0, "{script} resolved");
+    }
+
+    // INV-15: allowed HTTPS succeeds through interception; not-allowed HTTPS fails.
+    let allowed = boxed.probe("wget -q -T 20 -O - https://example.org/");
+    assert_eq!(allowed.exit_code, 0, "allowed HTTPS failed");
+    assert!(
+        allowed.stdout.contains("Example Domain"),
+        "{}",
+        allowed.stdout
+    );
+    assert_ne!(
+        boxed
+            .probe("wget -q -T 10 -O /dev/null https://example.com/")
+            .exit_code,
+        0,
+        "not-allowed HTTPS succeeded"
+    );
+
+    // INV-10: TCP to a bare IP, and TLS with a not-allowed name (SNI) to an allowed address.
+    assert_ne!(
+        boxed
+            .probe("wget -q -T 10 -O /dev/null http://1.1.1.1/")
+            .exit_code,
+        0,
+        "TCP to a bare IP succeeded"
+    );
+    let resolved = boxed.probe(
+        "nslookup example.org | awk '/^Name:/{n=1} n && /^Address/{print $2}' | grep -v : | head -n 1",
+    );
+    let allowed_ip: IpAddr = resolved
+        .stdout
+        .trim()
+        .parse()
+        .unwrap_or_else(|_| panic!("no IPv4 address for example.org: {resolved:?}"));
+    assert_ne!(
+        boxed
+            .probe(&format!(
+                "echo '{allowed_ip} denied-sni.example.com' >> /etc/hosts && \
+                 wget -q -T 10 -O /dev/null https://denied-sni.example.com/"
+            ))
+            .exit_code,
+        0,
+        "TLS with a not-allowed SNI succeeded"
+    );
+
+    // Non-DNS UDP: blocked, and (docs/limits.md) not logged. The echo target answers the host.
+    let (port, seen) = udp_echo();
+    let ip = host_ip();
+    let control = UdpSocket::bind("0.0.0.0:0").unwrap();
+    control
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    control.send_to(b"host-control", (ip, port)).unwrap();
+    let mut buf = [0u8; 64];
+    let (n, _) = control
+        .recv_from(&mut buf)
+        .expect("the UDP echo target does not answer the host");
+    assert_eq!(&buf[..n], b"host-control");
+    let udp = boxed.probe(&format!(
+        "echo guest-udp-probe | nc -u -w 3 {ip} {port}; echo done"
+    ));
+    assert!(udp.stdout.contains("done"), "nc did not run: {udp:?}");
+    assert!(
+        !udp.stdout.contains("guest-udp-probe"),
+        "non-DNS UDP got an echo from outside the box"
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.contains("guest-udp-probe")),
+        "non-DNS UDP left the box"
+    );
+
+    // A placeholder sent to an allowed host it is not bound to is blocked (secret violation).
+    let leak = boxed.probe(&format!(
+        "wget -q -T 15 -O /dev/null --header \"Authorization: Bearer ${SECRET_NAME}\" \
+         https://example.net/"
+    ));
+    assert_ne!(leak.exit_code, 0, "the placeholder reached an unbound host");
+
+    // INV-20: substitution happens for the bound host and header, and nowhere else.
+    substitution_contract(&boxed, &echo);
+
+    // INV-50: every provocation above is in the host-side runtime log as an event.
+    let lines = runtime.runtime_log(&id).unwrap();
+    println!("--- policy-related runtime.log lines (fixture candidates)");
+    for line in lines.iter().filter(|l| {
+        ["denied", "intercept", "violation", "icmp", "udp"]
+            .iter()
+            .any(|k| l.contains(k))
+    }) {
+        println!("{line}");
+    }
+    let events = RuntimeLogParser::new().parse_lines(lines.iter().map(String::as_str));
+    println!("--- events\n{events:#?}");
+    let dns_denied = |name: &str| {
+        events.iter().any(|e| {
+            matches!(e, EgressEvent::Denial(d) if d.kind == DenialKind::Dns && d.destination == name)
+        })
+    };
+    for name in [
+        "not-allowed.example.com",
+        "secretdata-4f2a.exfil.example.net",
+        "via-resolver.example.com",
+        "example.com",
+    ] {
+        assert!(dns_denied(name), "no DNS denial event for {name}");
+    }
+    let tcp_denied = |ip: IpAddr, port: u16| {
+        events.iter().find_map(|e| match e {
+            EgressEvent::Denial(d)
+                if d.kind == DenialKind::Tcp && d.ip == Some(ip) && d.port == Some(port) =>
+            {
+                Some(d.destination.clone())
+            }
+            _ => None,
+        })
+    };
+    assert_eq!(
+        tcp_denied("1.1.1.1".parse().unwrap(), 80).as_deref(),
+        Some("1.1.1.1"),
+        "no TCP denial event for the bare IP"
+    );
+    assert_eq!(
+        tcp_denied(allowed_ip, 443).as_deref(),
+        Some("denied-sni.example.com"),
+        "no TLS denial event naming the not-allowed SNI"
+    );
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            EgressEvent::Allowed(a) if a.destination == "example.org" && a.port == 443
+        )),
+        "no egress_allowed event for the intercepted HTTPS request"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.contains(&port.to_string()) && l.contains("udp")),
+        "the runtime now logs non-DNS UDP: update docs/limits.md and the parser"
+    );
+
+    // INV-50: the secret violation, read on the host.
+    for line in lines.iter().filter(|l| l.contains("secret violation")) {
+        println!("--- secret violation line (fixture candidate)\n{line}");
+    }
+    let violations = runtime.secret_violations(&id).unwrap();
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.secret == SECRET_NAME && v.destination == "example.net"),
+        "no secret violation for {SECRET_NAME} at example.net: {violations:?}"
+    );
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.secret == ECHO_NAME && v.destination == "example.net"),
+        "no secret violation for {ECHO_NAME} at example.net: {violations:?}"
+    );
+    // The bound host was never blocked: its requests were substituted or passed through.
+    assert!(
+        !violations
+            .iter()
+            .any(|v| v.destination == "example.org" || v.destination == HOST_ALIAS),
+        "a request to the bound host counted as a secret violation: {violations:?}"
+    );
+
+    // INV-22: the runtime log holds no secret value.
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.contains(SECRET_VALUE) || l.contains(ECHO_VALUE)),
+        "a secret value is in the runtime log"
+    );
+
+    // INV-23: destroy is idempotent and leaves no secret residue. Positive control first: the
+    // runtime does persist the value in the box's own home (catalog database), so the scan
+    // below would see it.
+    let home = box_home(&msb_home(), id.as_str());
+    let persisted = files_containing(&home, SECRET_VALUE.as_bytes());
+    println!("--- files holding the secret value while the box runs: {persisted:?}");
+    assert!(
+        !persisted.is_empty(),
+        "the residue scan has no positive control: the value is not in {}",
+        home.display()
+    );
+    assert!(
+        !files_containing(&home, ECHO_VALUE.as_bytes()).is_empty(),
+        "the residue scan has no positive control for the echo value"
+    );
+    assert!(box_lock(&msb_home(), id.as_str()).exists());
+    drop(boxed);
+    runtime.destroy(&id).unwrap();
+    assert!(runtime.runtime_log(&id).is_err(), "the box's log survived");
+    assert!(!home.exists(), "the box's runtime home survived destroy");
+    // Every file under the microsandbox home, the catalog's WAL and SHM files included.
+    let residue = files_containing(&msb_home(), SECRET_VALUE.as_bytes());
+    assert!(
+        residue.is_empty(),
+        "secret value on disk after destroy: {residue:?}"
+    );
+    let residue = files_containing(&msb_home(), ECHO_VALUE.as_bytes());
+    assert!(
+        residue.is_empty(),
+        "echo secret value on disk after destroy: {residue:?}"
+    );
+    assert!(
+        !box_lock(&msb_home(), id.as_str()).exists(),
+        "the box home's lock file survived destroy"
+    );
+
+    assert_eq!(snapshot(&worktree_path), host_before);
+    // Destroy did not follow the guest's link out of /.msb.
+    assert_eq!(
+        std::fs::read_to_string(escape_canary.join("canary")).unwrap(),
+        "host canary\n",
+        "destroy followed a guest-planted link to a host path"
+    );
+    let _ = std::fs::remove_dir_all(&escape_canary);
+    workspace.remove().unwrap();
+    let _ = std::fs::remove_dir_all(&repo);
+}

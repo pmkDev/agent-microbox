@@ -1,0 +1,212 @@
+//! Command-line parsing with the standard library only (keeps argument parsers out of the TCB
+//! while the surface is this small).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use microbox::{AgentCommand, BaseCommit, ImageChoice, PolicyRequest, SecretSource, profile_names};
+
+pub const USAGE: &str = "\
+Usage:
+  microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>]
+               [--keepassxc-db <file>] [--secret-source <NAME>=<source>]...
+               [--state-dir <dir>] [--image <name> | --dev-image <reference>] [--json]
+  microbox stop --all [--state-dir <dir>] [--json]
+  microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
+  microbox --help
+
+Runs a coding agent inside a box (microVM). Profiles: offline (default), llm-anthropic.
+--base reads the project policy (.microbox.toml) from that commit of the current repository.
+--image picks a pinned, signature-verified image (default microbox-claude); --dev-image boots
+an unverified local image, warns, tags every event and is refused when CI is set.
+--secret-source reads a policy secret from another source on this host (env:<VAR>,
+keepassxc:<entry>); --keepassxc-db names the database for keepassxc sources.
+Exit codes: docs/configuration.md.
+";
+
+const DEFAULT_EVENTS_DIR: &str = ".microbox-runs";
+/// The image a run boots unless `--image` or `--dev-image` says otherwise.
+const DEFAULT_IMAGE: &str = "microbox-claude";
+
+#[derive(Debug)]
+pub enum Command {
+    Help,
+    Run(RunArgs),
+    StopAll(StopArgs),
+    Events(EventsArgs),
+}
+
+#[derive(Debug)]
+pub struct RunArgs {
+    pub task: AgentCommand,
+    pub policy: PolicyRequest,
+    pub events_dir: PathBuf,
+    pub keepassxc_db: Option<PathBuf>,
+    pub secret_sources: BTreeMap<String, SecretSource>,
+    /// `None`: the host default (see `main::default_state_dir`).
+    pub state_dir: Option<PathBuf>,
+    pub image: ImageChoice,
+    pub json: bool,
+}
+
+#[derive(Debug)]
+pub struct StopArgs {
+    pub state_dir: Option<PathBuf>,
+    pub json: bool,
+}
+
+#[derive(Debug)]
+pub struct EventsArgs {
+    /// A run id (looked up in `events_dir`) or the path of an event file.
+    pub run: String,
+    /// Keep only events of these types; empty keeps all.
+    pub types: Vec<String>,
+    pub events_dir: PathBuf,
+    pub json: bool,
+}
+
+impl EventsArgs {
+    /// The event file to read: `run` itself if it names an existing file, otherwise
+    /// `<events_dir>/<run>.jsonl`.
+    pub fn event_file(&self) -> PathBuf {
+        let path = PathBuf::from(&self.run);
+        if path.is_file() {
+            path
+        } else {
+            self.events_dir.join(format!("{}.jsonl", self.run))
+        }
+    }
+}
+
+pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
+    match args.next().as_deref() {
+        None | Some("--help" | "-h" | "help") => Ok(Command::Help),
+        Some("run") => parse_run(args).map(Command::Run),
+        Some("stop") => parse_stop(args).map(Command::StopAll),
+        Some("events") => parse_events(args).map(Command::Events),
+        Some(other) => Err(format!("unknown command `{other}`")),
+    }
+}
+
+fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> {
+    let mut task = None;
+    let mut policy = PolicyRequest::default();
+    let mut events_dir = PathBuf::from(DEFAULT_EVENTS_DIR);
+    let mut keepassxc_db = None;
+    let mut secret_sources = BTreeMap::new();
+    let mut state_dir = None;
+    let mut image = None;
+    let mut json = false;
+    while let Some(arg) = args.next() {
+        let mut value = |name: &str| args.next().ok_or(format!("`{name}` needs a value"));
+        match arg.as_str() {
+            "--image" | "--dev-image" => {
+                if image.is_some() {
+                    return Err("give at most one of `--image` and `--dev-image`".to_owned());
+                }
+                let reference = value(&arg)?;
+                if reference.is_empty() || reference.starts_with('-') {
+                    return Err(format!("`{arg}` needs an image, got `{reference}`"));
+                }
+                image = Some(if arg == "--image" {
+                    ImageChoice::Pinned(reference)
+                } else {
+                    ImageChoice::Dev(reference)
+                });
+            }
+            "--keepassxc-db" => keepassxc_db = Some(PathBuf::from(value("--keepassxc-db")?)),
+            "--secret-source" => {
+                let spec = value("--secret-source")?;
+                let (name, source) = spec
+                    .split_once('=')
+                    .ok_or("`--secret-source` needs `<NAME>=<source>`")?;
+                let source = SecretSource::parse(source, name)?;
+                if secret_sources.insert(name.to_owned(), source).is_some() {
+                    return Err(format!("`--secret-source` names `{name}` twice"));
+                }
+            }
+            "--task" => task = Some(AgentCommand::new(value("--task")?)),
+            "--profile" => {
+                let name = value("--profile")?;
+                if !profile_names().any(|known| known == name) {
+                    let known: Vec<&str> = profile_names().collect();
+                    return Err(format!(
+                        "unknown profile `{name}` (known: {})",
+                        known.join(", ")
+                    ));
+                }
+                policy.profiles.push(name);
+            }
+            "--base" => {
+                policy.base = Some(BaseCommit {
+                    repo: PathBuf::from("."),
+                    rev: value("--base")?,
+                })
+            }
+            "--events-dir" => events_dir = PathBuf::from(value("--events-dir")?),
+            "--state-dir" => state_dir = Some(PathBuf::from(value("--state-dir")?)),
+            "--json" => json = true,
+            other => return Err(format!("unknown option `{other}` for `run`")),
+        }
+    }
+    let task = task.ok_or("`run` needs `--task <command>`")?;
+    Ok(RunArgs {
+        task,
+        policy,
+        events_dir,
+        keepassxc_db,
+        secret_sources,
+        state_dir,
+        image: image.unwrap_or_else(|| ImageChoice::Pinned(DEFAULT_IMAGE.to_owned())),
+        json,
+    })
+}
+
+fn parse_stop(mut args: impl Iterator<Item = String>) -> Result<StopArgs, String> {
+    let mut all = false;
+    let mut state_dir = None;
+    let mut json = false;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--all" => all = true,
+            "--state-dir" => {
+                state_dir = Some(PathBuf::from(
+                    args.next().ok_or("`--state-dir` needs a value")?,
+                ));
+            }
+            "--json" => json = true,
+            other => return Err(format!("unknown option `{other}` for `stop`")),
+        }
+    }
+    if !all {
+        return Err("`stop` needs `--all` (stopping single boxes is not supported)".to_owned());
+    }
+    Ok(StopArgs { state_dir, json })
+}
+
+fn parse_events(mut args: impl Iterator<Item = String>) -> Result<EventsArgs, String> {
+    let mut run = None;
+    let mut types = Vec::new();
+    let mut events_dir = PathBuf::from(DEFAULT_EVENTS_DIR);
+    let mut json = false;
+    while let Some(arg) = args.next() {
+        let mut value = |name: &str| args.next().ok_or(format!("`{name}` needs a value"));
+        match arg.as_str() {
+            "--type" => types.push(value("--type")?),
+            "--events-dir" => events_dir = PathBuf::from(value("--events-dir")?),
+            "--json" => json = true,
+            other if other.starts_with('-') => {
+                return Err(format!("unknown option `{other}` for `events`"));
+            }
+            other if run.is_none() => run = Some(other.to_owned()),
+            other => return Err(format!("unexpected argument `{other}` for `events`")),
+        }
+    }
+    let run = run.ok_or("`events` needs a run id or an event file")?;
+    Ok(EventsArgs {
+        run,
+        types,
+        events_dir,
+        json,
+    })
+}

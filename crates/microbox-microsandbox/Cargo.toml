@@ -1,0 +1,44 @@
+[package]
+name = "microbox-microsandbox"
+description = "The microsandbox runtime adapter: the only place that knows the microsandbox SDK (ADR-0002)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# L2: tests that boot real boxes. They need KVM and an installed microsandbox runtime and fail
+# (never skip) without them (INV-01, ADR-0007): `cargo test -p microbox-microsandbox --features l2`.
+# It also compiles `MicrosandboxRuntime::with_host_upstream` (host access for the contract test's
+# own echo endpoint); no production crate may enable it (INV-10, tests/architecture.rs).
+l2 = []
+
+[dependencies]
+microbox = { path = "../microbox" }
+# Pinned exactly (ADR-0002). Only `local` (the local runtime) and `net` (network policy, TLS
+# interception, secrets): no cloud backend, no keyring, no runtime download at build time.
+microsandbox = { version = "=0.8.4", default-features = false, features = ["local", "net"] }
+# The SDK is async; the adapter drives it from the synchronous `SandboxRuntime` interface.
+# Already in the tree through the SDK.
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "sync", "macros", "time"] }
+
+[dev-dependencies]
+serde_json = "1.0.154"
+# The L2 contract test runs its own HTTPS echo endpoint on the host (test CA and server), to see
+# what the runtime substitutes. Both are already in the tree through the SDK.
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "contract"
+path = "tests/contract.rs"
+required-features = ["l2"]
+
+[[test]]
+name = "run_l2"
+path = "tests/run_l2.rs"
+required-features = ["l2"]

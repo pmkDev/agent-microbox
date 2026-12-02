@@ -1,4 +1,7 @@
 {
-  "commit": null,
-  "images": {}
+  "commit": "81345deb871a54b96a4e49e24adf8f7ebe47e90a",
+  "images": {
+    "microbox-base": "ghcr.io/pmkdev/microbox-base@sha256:c8b98f00b17ad31d9a4c33d38661b62d19d9aca1ee25600146c8cd55203c4b86",
+    "microbox-claude": "ghcr.io/pmkdev/microbox-claude@sha256:8c3615ca32521dc7465087c31a222f53d663d5e4c01a0bbf30b6cef4cd6f7fd5"
+  }
 }

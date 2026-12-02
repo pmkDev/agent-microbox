@@ -32,14 +32,14 @@ Test layers: **L1** unit (no KVM), **L2** integration (real VM, KVM required), *
 | INV-20 | The guest only ever sees placeholders. Real values are substituted on the host, only in the configured header(s), only for the bound host(s). | L2: guest reads its environment and `/proc/1/environ`, finds placeholders only |
 | INV-21 | Config files hold secret references, never values. Token-shaped strings in config are rejected at load time. | L1 |
 | INV-22 | No secret value appears in any log, event, error message or metric. Every event passes the redactor. | L1: redactor; L2: run with a known dummy secret, grep all outputs |
-| INV-23 | No secret value survives a run on disk. Every sandbox is destroyed after the run, including after timeout, OOM or a CLI crash. | L2: grep the microsandbox data directory after each exit path |
-| INV-24 | No interactive login state (e.g. agent OAuth credential files) enters an image or the workspace copy. | L2: image and workspace scan |
+| INV-23 | No secret value survives a run on disk. Every sandbox is destroyed after the run, including after a limit, a failed agent or OOM. After a CLI crash the box's runtime home (and the value in it) stays until the next run's startup cleanup destroys it (INV-42); the OOM path is not tested at L2. Both are accepted limits ([docs/limits.md](docs/limits.md)). | L2: grep the microsandbox data directory after a normal run, a wall-clock limit, a failed agent, a rejected patch and a killed CLI followed by the next run |
+| INV-24 | No interactive login state (e.g. agent OAuth credential files) enters the workspace copy, and an image holding it never receives the workspace or runs the agent. The workspace copy is scanned on the host before any box starts; the image is scanned inside the booted box, as root, before copy-in (accepted limit: the box boots before the image scan, [docs/limits.md](docs/limits.md)). Signed images are also scanned at build time. | L1: scan rules and order; L2: image and workspace scan |
 
 ## Workspace and output
 
 | ID | Invariant | Proven by |
 |---|---|---|
-| INV-30 | The workspace is a clean worktree of the base commit, copied into the box. The box has no host mount. | L1: runtime request carries no mounts; L2: guest sees no virtiofs/host mount, host worktree unchanged after the run |
+| INV-30 | The workspace is a clean worktree of the base commit, copied into the box. The box has no host mount, with one accepted exception: the runtime's own control channel `/.msb`, characterised in [ADR-0011](docs/adr/0011-runtime-channel-msb.md). | L1: runtime request carries no mounts; L2: guest sees no virtiofs/host mount but `/.msb`, host worktree unchanged after the run; the contract test (`runtime_channel_contract`) pins every property of `/.msb` that ADR-0011 relies on |
 | INV-31 | The only artefact leaving the box is a patch against the base commit. | L2 |
 | INV-32 | Patches touching `.git/` or `.github/workflows/`, creating symlinks, or exceeding the size limit are rejected. | L1: patch validator; L2: agent plants a git hook, edits `.git/config`, creates a symlink to `/etc`; none reaches the host |
 | INV-33 | A patch is applied only in a separate clean checkout with hooks disabled, never in the directory the box saw. | L1 |

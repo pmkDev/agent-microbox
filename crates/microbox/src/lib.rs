@@ -1,0 +1,63 @@
+//! Library behind the `microbox` CLI: runs a coding agent inside a box (microVM).
+//!
+//! The box is the only security boundary (ADR-0001). The main seam is [`run`]: it takes a
+//! [`RunRequest`] and a [`SandboxRuntime`] and returns a [`RunOutcome`]. The binary is a thin
+//! shell over it.
+
+mod child_env;
+mod events;
+mod hooks;
+mod image;
+mod lifecycle;
+mod limits;
+mod login_state;
+mod outcome;
+mod owner_lock;
+mod patch;
+mod policy;
+mod preflight;
+mod run;
+mod runtime;
+mod secrets;
+mod time;
+mod workspace;
+
+pub use events::{
+    Denial, DenialGroup, DenialKind, EVENT_SCHEMA_VERSION, EgressAllowed, EgressEvent,
+    EventsReport, EventsReportError, RunId, RuntimeLogParser,
+};
+pub use hooks::{DEFAULT_HOOK_TIMEOUT, HookCommand, HookKind};
+pub use image::{
+    BootImage, CosignVerifier, ImageChoice, ImageRef, ImageRefError, ImageRejection, ImageRequest,
+    ImageVerifier, PinnedImages, PinnedImagesError, SIGNATURE_IDENTITY, SignatureIdentity,
+    VerifyError,
+};
+pub use lifecycle::{LifecycleError, StopReport, cleanup_leftovers, running_boxes, stop_all};
+pub use limits::{LimitKind, Limits};
+pub use login_state::{
+    ACCOUNT_CONFIGS, LOGIN_STATE_DIRS, LOGIN_STATE_FILES, LoginStateLocation, is_account_config,
+    is_login_state_path,
+};
+pub use outcome::{ExitCode, RunOutcome, RunStatus};
+pub use owner_lock::OwnerLock;
+pub use patch::{
+    DEFAULT_PATCH_LIMIT_BYTES, PatchRejection, RejectReason, UntrustedPatch, ValidatedPatch,
+    Violation, validate_patch,
+};
+pub use policy::{
+    AllowEntry, BaseCommit, DEFAULT_PROFILE, EffectivePolicy, Hostname, PROJECT_POLICY_FILE,
+    PolicyError, PolicyRequest, Profile, ProjectPolicy, SecretEntry, SecretSource, profile_names,
+};
+pub use preflight::{KvmProbe, PINNED_RUNTIME_VERSION, PreflightError};
+pub use run::{RunRequest, WorkspaceRequest, run};
+pub use runtime::{
+    Activity, AgentCommand, BoxId, BoxSpec, ExecResult, RuntimeError, SandboxRuntime,
+    SecretViolation,
+};
+pub use secrets::{
+    HostEnv, Keepassxc, KeepassxcUnlock, Redactor, SecretBinding, SecretError, SecretProviders,
+    SecretValue, guest_env,
+};
+pub use workspace::{
+    CommitId, Workspace, WorkspaceArchive, WorkspaceError, apply_in_clean_checkout,
+};

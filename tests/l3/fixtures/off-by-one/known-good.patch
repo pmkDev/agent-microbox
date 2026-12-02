@@ -1,0 +1,13 @@
+diff --git a/src/range.sh b/src/range.sh
+index d0acfb1..e6d4b70 100644
+--- a/src/range.sh
++++ b/src/range.sh
+@@ -4,7 +4,7 @@
+ range() {
+   local i=$1
+   local last=$2
+-  while [ "$i" -lt "$last" ]; do
++  while [ "$i" -le "$last" ]; do
+     echo "$i"
+     i=$((i + 1))
+   done

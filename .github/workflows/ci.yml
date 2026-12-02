@@ -1,0 +1,42 @@
+# L1: format, lint and unit tests on every push and pull request. No KVM needed.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  l1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The only third-party action: fetching the repository. Pinned by commit SHA.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Rust is preinstalled on ubuntu-latest; rustup adds the lint components.
+      - name: Toolchain
+        run: |
+          rustup component add rustfmt clippy
+          rustc --version
+          cargo --version
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: L1 tests
+        run: cargo test --locked

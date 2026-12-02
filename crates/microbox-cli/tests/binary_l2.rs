@@ -1,0 +1,317 @@
+//! L2 smoke tests of the real `microbox` process on a host with KVM, the microsandbox runtime
+//! and `cosign`: one run per documented exit code that a run can end with there, each checked
+//! through its `--json` summary and event file. Fails without KVM (INV-01).
+//!
+//! Exit codes covered elsewhere: 1 (`internal_error`), 2 (`usage`) and 3 (`preflight_failed`,
+//! impossible on a KVM host with the pinned runtime) by the L1 binary tests in `tests/cli.rs`;
+//! 6 (`patch_rejected`) by `tests/malicious_agent.rs`. CI: the `binary-l2` job of
+//! `.github/workflows/l2.yml`.
+//!
+//! Also here, as they need the real process: the idle limit (INV-40), the project policy from
+//! the base commit after the agent edited it (INV-11) and `stop --all` of a running box
+//! (INV-41).
+//! Run: `cargo test -p microbox-cli --features l2 --test binary_l2 -- --test-threads=1`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+#[allow(dead_code)]
+mod l2_support;
+
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use l2_support::{
+    Dir, IMAGE, box_records, events, git, microbox_command, microbox_run, msb_home, of_type, repo,
+    report, summary, worktree_of,
+};
+
+/// A run in a fixture repository with `files` committed; `with_base` makes the run read the
+/// project policy from the base commit (`--base HEAD`).
+fn run_in(
+    dir: &Dir,
+    files: &[(&str, &str)],
+    task: &str,
+    image: &str,
+    with_base: bool,
+) -> (std::path::PathBuf, std::process::Output) {
+    let repo = repo(dir, files);
+    let mut args = vec!["--task", task];
+    if with_base {
+        args.extend(["--base", "HEAD"]);
+    }
+    let output = microbox_run(dir, &repo, image, &args, &[]);
+    (repo, output)
+}
+
+#[test]
+fn exit_0_success_hands_back_a_patch_and_events_and_stop_read_the_host() {
+    let dir = Dir::new("exit-0");
+    let (repo, output) = run_in(&dir, &[], "echo changed > README.md", IMAGE, false);
+    let summary = summary(&output, (0, "succeeded"));
+
+    let patch = std::fs::read_to_string(summary["patch_file"].as_str().unwrap()).unwrap();
+    assert!(patch.contains("+changed"), "{patch}");
+    assert_eq!(
+        std::fs::read_to_string(repo.join("README.md")).unwrap(),
+        "base readme\n"
+    );
+    assert!(!worktree_of(&summary).exists());
+    assert!(box_records(&dir).is_empty());
+
+    let events = Command::new(env!("CARGO_BIN_EXE_microbox"))
+        .args(["events", summary["run_id"].as_str().unwrap()])
+        .args(["--events-dir".as_ref(), dir.events().as_os_str()])
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(events.status.code(), Some(0), "{events:?}");
+    let report: serde_json::Value = serde_json::from_slice(&events.stdout).unwrap();
+    assert_eq!(report["run_id"], summary["run_id"]);
+
+    let stop = Command::new(env!("CARGO_BIN_EXE_microbox"))
+        .args(["stop", "--all", "--json"])
+        .args(["--state-dir".as_ref(), dir.state().as_os_str()])
+        .output()
+        .unwrap();
+    assert_eq!(stop.status.code(), Some(0), "{stop:?}");
+    let report: serde_json::Value = serde_json::from_slice(&stop.stdout).unwrap();
+    assert_eq!(report["stopped"], serde_json::json!([]));
+    assert_eq!(report["failed"], serde_json::json!([]));
+}
+
+#[test]
+fn exit_4_policy_rejected_for_a_wildcard_in_the_project_policy() {
+    let dir = Dir::new("exit-4");
+    let policy = "[egress]\nallow = [{ host = \"*.example.org\", reason = \"wildcard\" }]\n";
+    let (_, output) = run_in(&dir, &[(".microbox.toml", policy)], "true", IMAGE, true);
+    let summary = summary(&output, (4, "policy_rejected"));
+    let events = events(&summary);
+    assert!(of_type(&events, "run_started").is_empty(), "{events:?}");
+}
+
+#[test]
+fn exit_5_limit_reached_when_the_project_policy_narrows_the_wall_clock() {
+    let dir = Dir::new("exit-5");
+    let policy = "[limits]\nwall_clock = \"20s\"\n";
+    let (_, output) = run_in(
+        &dir,
+        &[(".microbox.toml", policy)],
+        "sleep 600",
+        IMAGE,
+        true,
+    );
+    let summary = summary(&output, (5, "limit_reached"));
+    let events = events(&summary);
+    let limit = of_type(&events, "limit_reached");
+    assert_eq!(limit.len(), 1, "{events:?}");
+    assert_eq!(limit[0]["limit"], "wall_clock");
+    assert_eq!(limit[0]["limit_ms"], 20_000);
+    assert!(box_records(&dir).is_empty());
+}
+
+#[test]
+fn exit_7_agent_failed_keeps_the_agent_exit_code_and_yields_no_patch() {
+    let dir = Dir::new("exit-7");
+    let (_, output) = run_in(&dir, &[], "echo x > README.md; exit 3", IMAGE, false);
+    let summary = summary(&output, (7, "agent_failed"));
+    assert!(
+        summary["error"].as_str().unwrap().ends_with("code 3"),
+        "{summary}"
+    );
+}
+
+#[test]
+fn exit_8_hook_blocked_when_a_pre_start_hook_fails() {
+    let dir = Dir::new("exit-8");
+    let policy = "[hooks]\npre_start = [{ command = [\"false\"] }]\n";
+    let (_, output) = run_in(&dir, &[(".microbox.toml", policy)], "true", IMAGE, true);
+    let summary = summary(&output, (8, "hook_blocked"));
+    let events = events(&summary);
+    let hooks = of_type(&events, "hook_result");
+    assert_eq!(hooks.len(), 1, "{events:?}");
+    assert_eq!(hooks[0]["hook"], "pre-start");
+    assert_eq!(hooks[0]["result"], "failed");
+    assert!(box_records(&dir).is_empty());
+}
+
+#[test]
+fn exit_9_image_rejected_for_an_image_without_a_pinned_digest() {
+    let dir = Dir::new("exit-9");
+    let (_, output) = run_in(&dir, &[], "true", "no-such-image", false);
+    let summary = summary(&output, (9, "image_rejected"));
+    let events = events(&summary);
+    let rejected = of_type(&events, "image_rejected");
+    assert_eq!(rejected.len(), 1, "{events:?}");
+    assert_eq!(rejected[0]["image"], "no-such-image");
+}
+
+#[test]
+fn exit_10_login_state_found_in_the_workspace() {
+    let dir = Dir::new("exit-10");
+    let (_, output) = run_in(
+        &dir,
+        &[(
+            ".git-credentials",
+            "https://user:dummy-secret-0000@example.invalid\n",
+        )],
+        "true",
+        IMAGE,
+        false,
+    );
+    let summary = summary(&output, (10, "login_state_found"));
+    let events = events(&summary);
+    let found = of_type(&events, "login_state_found");
+    assert_eq!(found.len(), 1, "{events:?}");
+    assert_eq!(found[0]["location"], "workspace");
+    assert_eq!(found[0]["paths"], serde_json::json!([".git-credentials"]));
+    assert!(box_records(&dir).is_empty());
+}
+
+#[test]
+fn exit_5_limit_reached_when_a_silent_agent_passes_the_narrowed_idle_limit() {
+    // INV-40: the idle limit counts from the last agent output; `sleep` prints nothing.
+    let dir = Dir::new("idle");
+    let policy = "[limits]\nidle = \"15s\"\n";
+    let (_, output) = run_in(
+        &dir,
+        &[(".microbox.toml", policy)],
+        "sleep 600",
+        IMAGE,
+        true,
+    );
+    let summary = summary(&output, (5, "limit_reached"));
+    let events = events(&summary);
+    let limit = of_type(&events, "limit_reached");
+    assert_eq!(limit.len(), 1, "{events:?}");
+    assert_eq!(limit[0]["limit"], "idle");
+    assert_eq!(limit[0]["limit_ms"], 15_000);
+    assert!(summary["patch_file"].is_null(), "{summary}");
+    assert!(box_records(&dir).is_empty());
+    assert!(!worktree_of(&summary).exists());
+}
+
+#[test]
+fn an_agent_editing_the_project_policy_does_not_change_the_next_run() {
+    // INV-11: the policy comes from the base commit, never from a working tree. The agent opens
+    // egress for itself in its copy of `.microbox.toml`; its patch lands in the host working
+    // tree uncommitted, as a developer would apply it for review. The next run from the same
+    // base commit still runs under the reviewed policy.
+    let dir = Dir::new("inv-11");
+    let policy = "profiles = [\"offline\"]\n";
+    let edit = "printf '[egress]\\nallow = [{ host = \"example.org\", reason = \"the agent wants it\" }]\\n' >> .microbox.toml";
+    let (repo, first) = run_in(&dir, &[(".microbox.toml", policy)], edit, IMAGE, true);
+    let first = summary(&first, (0, "succeeded"));
+    let patch = first["patch_file"].as_str().unwrap();
+    assert!(
+        std::fs::read_to_string(patch)
+            .unwrap()
+            .contains("example.org"),
+        "the agent's edit is in its patch"
+    );
+    git(&repo, &["apply", patch]);
+    assert!(
+        std::fs::read_to_string(repo.join(".microbox.toml"))
+            .unwrap()
+            .contains("example.org")
+    );
+
+    let args = ["--task", "getent hosts example.org; true", "--base", "HEAD"];
+    let second = microbox_run(&dir, &repo, IMAGE, &args, &[]);
+    let second = summary(&second, (0, "succeeded"));
+
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    for run in [&first, &second] {
+        let events = events(run);
+        let started = of_type(&events, "run_started");
+        assert_eq!(started.len(), 1, "{events:?}");
+        let policy = &started[0]["policy"];
+        assert_eq!(policy["egress_allow"], serde_json::json!([]), "{policy}");
+        assert_eq!(policy["project_policy"]["commit"], base.trim(), "{policy}");
+    }
+    let events = events(&second);
+    let denied: Vec<_> = of_type(&events, "denial")
+        .into_iter()
+        .filter(|d| d["kind"] == "dns" && d["destination"] == "example.org")
+        .collect();
+    assert!(
+        !denied.is_empty(),
+        "example.org was not denied in the second run: {events:?}"
+    );
+}
+
+/// The entries of the runtime's box homes directory (`<msb home>/mb`), sorted.
+fn box_homes() -> Vec<PathBuf> {
+    let mut homes: Vec<PathBuf> = std::fs::read_dir(msb_home().join("mb"))
+        .map(|entries| entries.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    homes.sort();
+    homes
+}
+
+#[test]
+fn stop_all_destroys_a_running_box_and_its_run_ends() {
+    // INV-41: `microbox stop --all` destroys every running box immediately.
+    let dir = Dir::new("stop-all");
+    let repo = repo(&dir, &[]);
+    let homes_before = box_homes();
+    let args = ["--task", "sleep 600"];
+    let child = microbox_command(&dir, &repo, IMAGE, &args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    // The run records its box in the state directory once the box has started.
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while box_records(&dir).is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the run never recorded a running box"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    // Let the image scan and the copy-in finish, so that the agent runs when the box goes.
+    std::thread::sleep(Duration::from_secs(20));
+
+    let stop_started = Instant::now();
+    let stop = Command::new(env!("CARGO_BIN_EXE_microbox"))
+        .args(["stop", "--all", "--json"])
+        .args(["--state-dir".as_ref(), dir.state().as_os_str()])
+        .output()
+        .unwrap();
+    println!("--- microbox stop --all: {stop:?}");
+    assert_eq!(stop.status.code(), Some(0), "{stop:?}");
+    let report_json: serde_json::Value = serde_json::from_slice(&stop.stdout).unwrap();
+    assert_eq!(
+        report_json["stopped"].as_array().unwrap().len(),
+        1,
+        "{report_json}"
+    );
+    assert_eq!(
+        report_json["failed"],
+        serde_json::json!([]),
+        "{report_json}"
+    );
+    assert!(
+        stop_started.elapsed() < Duration::from_secs(60),
+        "stop --all took {:?}",
+        stop_started.elapsed()
+    );
+
+    // The run notices, ends as an internal error and leaves nothing behind.
+    let output = report(&args, child.wait_with_output().unwrap());
+    let summary = summary(&output, (1, "internal_error"));
+    assert!(
+        summary["error"].as_str().unwrap().contains("stop --all"),
+        "{summary}"
+    );
+    assert!(
+        stop_started.elapsed() < Duration::from_secs(120),
+        "the run took {:?} to end after stop --all",
+        stop_started.elapsed()
+    );
+    assert!(box_records(&dir).is_empty());
+    assert!(!worktree_of(&summary).exists());
+    assert_eq!(box_homes(), homes_before, "a box home is left behind");
+}

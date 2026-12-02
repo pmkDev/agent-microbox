@@ -22,7 +22,17 @@ agent-microbox is a Rust CLI that runs vendor-neutral coding agents inside micro
 
 ## Commands
 
-Defined once the Cargo workspace exists (milestone M1). Until then there is nothing to build.
+Cargo workspace: `crates/microbox` (library, main seam `run()`) and `crates/microbox-cli` (the `microbox` binary, a thin shell over `run()`).
+
+```sh
+cargo build                                   # build
+cargo fmt --all --check                       # format check (cargo fmt to fix)
+cargo clippy --all-targets -- -D warnings     # lint
+cargo test                                    # L1 tests (no KVM needed)
+cargo run -p microbox-cli -- run --task "echo hi" --json
+```
+
+CI (`.github/workflows/ci.yml`) runs the format check, lint and L1 tests on every push and pull request.
 
 ## Agent skills
 

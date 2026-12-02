@@ -1,0 +1,238 @@
+//! The fixed commands the adapter runs inside a box, and the names and host paths of boxes.
+//!
+//! Nothing here interpolates a value into a shell script: the agent's task is passed as one
+//! argument, the scripts are constants.
+
+use std::path::{Path, PathBuf};
+
+use microbox::{AgentCommand, BoxId, RuntimeError};
+
+/// Every agent command runs through this entrypoint of the microbox images: it trusts the
+/// runtime CA and drops to the unprivileged user `agent` (images/README.md).
+pub const ENTRYPOINT: &str = "/usr/local/bin/microbox-entrypoint";
+
+/// The guest directory the workspace is copied into and the agent runs in.
+pub const WORKSPACE: &str = "/workspace";
+
+/// The level the runtime logs at. Denials appear only as debug lines (ADR-0003).
+pub const RUNTIME_LOG_LEVEL: &str = "debug";
+
+const BOX_NAME_PREFIX: &str = "microbox-";
+
+/// A command inside the box: program, arguments, working directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestCommand {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: String,
+}
+
+/// The agent's task: `<entrypoint> /bin/sh -c <task>` in the workspace.
+pub fn agent_command(task: &AgentCommand) -> GuestCommand {
+    GuestCommand {
+        program: ENTRYPOINT.to_owned(),
+        args: vec![
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            task.as_str().to_owned(),
+        ],
+        cwd: WORKSPACE.to_owned(),
+    }
+}
+
+/// Copy-in, run as root with the workspace tar archive on stdin (ADR-0009). Keeps the archive
+/// as the root-only baseline for the patch, then unpacks it into the workspace for the agent.
+const COPY_IN_SCRIPT: &str = "set -eu
+umask 077
+mkdir -p /var/lib/microbox
+cat > /var/lib/microbox/base.tar
+umask 022
+mkdir -p /workspace
+tar -x -f /var/lib/microbox/base.tar -C /workspace
+if id agent >/dev/null 2>&1; then chown -R agent:agent /workspace; fi
+";
+
+/// Patch collection, run as root after the agent exited (INV-31): `git diff --binary` of the
+/// workspace against the baseline archive. The git directory lives outside the workspace and
+/// only the repository's own config is read, so nothing the agent wrote configures git; the
+/// output is untrusted on the host anyway. Needs git in the image.
+const COLLECT_PATCH_SCRIPT: &str = "set -eu
+export GIT_DIR=/var/lib/microbox/baseline.git GIT_CONFIG_NOSYSTEM=1 HOME=/var/lib/microbox
+export GIT_AUTHOR_NAME=microbox GIT_AUTHOR_EMAIL=microbox@invalid
+export GIT_COMMITTER_NAME=microbox GIT_COMMITTER_EMAIL=microbox@invalid
+g() { git -c safe.directory='*' -c core.hooksPath=/dev/null -c core.fsmonitor=false \"$@\"; }
+rm -rf \"$GIT_DIR\" /var/lib/microbox/base
+mkdir -p /var/lib/microbox/base
+tar -x -f /var/lib/microbox/base.tar -C /var/lib/microbox/base
+g init -q
+GIT_WORK_TREE=/var/lib/microbox/base g add -A -f
+base=$(g commit-tree -m base \"$(g write-tree)\")
+GIT_WORK_TREE=/workspace g add -A
+g diff --cached --binary --no-ext-diff --no-textconv --no-color \"$base\"
+";
+
+/// The copy-in command; the archive goes to its stdin.
+pub fn copy_in_command() -> GuestCommand {
+    shell(COPY_IN_SCRIPT)
+}
+
+/// The patch collection command; the patch comes from its stdout.
+pub fn collect_patch_command() -> GuestCommand {
+    shell(COLLECT_PATCH_SCRIPT)
+}
+
+/// The image's login state scan (INV-24), run as root right after start, before copy-in and
+/// before the agent runs: one `find` over the root filesystem (other filesystems, `/proc`,
+/// `/sys`, `/dev` and the runtime channel `/.msb` excluded) for the files and directories of
+/// [`microbox::LOGIN_STATE_FILES`] and [`microbox::LOGIN_STATE_DIRS`], links included, and
+/// the account configs of [`microbox::ACCOUNT_CONFIGS`] that hold one of their markers. Prints
+/// one absolute path per hit. Built only from those constants, never from run input.
+pub fn login_state_command() -> GuestCommand {
+    let mut script = String::from(
+        "set -u\ncommand -v find >/dev/null || { echo 'find is missing' >&2; exit 3; }\n\
+         f() { find / -xdev \\( -path /proc -o -path /sys -o -path /dev -o -path /.msb \\) \
+         -prune -o \"$@\"; }\n",
+    );
+    let mut paths: Vec<String> = microbox::LOGIN_STATE_FILES
+        .iter()
+        .map(|file| format!("-path '*/{file}'"))
+        .collect();
+    paths.extend(
+        microbox::LOGIN_STATE_DIRS
+            .iter()
+            .map(|dir| format!("-path '*/{dir}/*'")),
+    );
+    script.push_str(&format!(
+        "f \\( -type f -o -type l \\) \\( {} \\) -print 2>/dev/null\n",
+        paths.join(" -o ")
+    ));
+    for (config, markers) in microbox::ACCOUNT_CONFIGS {
+        let patterns: Vec<String> = markers.iter().map(|m| format!("-e '{m}'")).collect();
+        script.push_str(&format!(
+            "f -type f -name '{config}' -exec grep -l -F {} {{}} + 2>/dev/null\n",
+            patterns.join(" ")
+        ));
+    }
+    script.push_str("exit 0\n");
+    shell(&script)
+}
+
+/// The paths a [`login_state_command`] printed: one per non-empty line, control characters
+/// replaced, so guest-chosen names cannot forge output lines or terminal sequences.
+pub fn parse_login_state(stdout: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stdout)
+        .split('\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            line.chars()
+                .map(|c| if c.is_control() { '?' } else { c })
+                .collect()
+        })
+        .collect()
+}
+
+fn shell(script: &str) -> GuestCommand {
+    GuestCommand {
+        program: "/bin/sh".to_owned(),
+        args: vec!["-c".to_owned(), script.to_owned()],
+        cwd: "/".to_owned(),
+    }
+}
+
+/// A fresh sandbox name: `microbox-` and 16 lowercase hex digits.
+pub fn new_box_name() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    // RandomState is seeded from the OS per process; the counter and the clock make names of
+    // one process distinct. Names need to be unique, not secret.
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+    hasher.write_u128(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default(),
+    );
+    hasher.write_u32(std::process::id());
+    format!("{BOX_NAME_PREFIX}{:016x}", hasher.finish())
+}
+
+/// The sandbox name behind `id`. Only names this adapter hands out are accepted: an id read
+/// back from the state directory must not lead to another sandbox or another path.
+pub fn box_name(id: &BoxId) -> Result<&str, RuntimeError> {
+    let name = id.as_str();
+    let valid = name.strip_prefix(BOX_NAME_PREFIX).is_some_and(|hex| {
+        hex.len() == 16
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    });
+    if valid {
+        Ok(name)
+    } else {
+        Err(RuntimeError::new(format!(
+            "`{}` is not a box id of this adapter",
+            name.escape_debug()
+        )))
+    }
+}
+
+/// The runtime home of the box `name` (a name from [`box_name`]): `<msb home>/mb/<hex>`. Each
+/// box gets its own catalog database, sandbox directory and TLS CA there, so that all of it,
+/// the secret values the runtime persists included, goes away with the box (INV-23). Kept
+/// short because the runtime derives Unix socket paths from it.
+pub fn box_home(msb_home: &Path, name: &str) -> PathBuf {
+    let hex = name.strip_prefix(BOX_NAME_PREFIX).unwrap_or(name);
+    msb_home.join("mb").join(hex)
+}
+
+/// The lock file guarding the runtime home of box `name`: `<msb home>/mb/<hex>.lock`. The
+/// adapter creates and locks it before it creates the home and holds it while the box lives in
+/// this process ([`microbox::OwnerLock`]).
+pub fn box_lock(msb_home: &Path, name: &str) -> PathBuf {
+    let hex = name.strip_prefix(BOX_NAME_PREFIX).unwrap_or(name);
+    msb_home.join("mb").join(format!("{hex}.lock"))
+}
+
+/// Boxes whose runtime home (or lock file) exists under `msb_home` but whose lock no live
+/// process holds: what a killed CLI left behind (INV-23). Only names of this adapter count;
+/// anything else under `mb/` is ignored. In name order.
+pub fn abandoned_boxes(msb_home: &Path) -> std::io::Result<Vec<BoxId>> {
+    let entries = match std::fs::read_dir(msb_home.join("mb")) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut names = std::collections::BTreeSet::new();
+    for entry in entries {
+        let file_name = entry?.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        let hex = file_name.strip_suffix(".lock").unwrap_or(file_name);
+        let name = format!("{BOX_NAME_PREFIX}{hex}");
+        if box_name(&BoxId::new(name.as_str())).is_ok() {
+            names.insert(name);
+        }
+    }
+    let mut abandoned = Vec::new();
+    for name in names {
+        // Claimed only to look; the lock goes again at once. Destroy removes the lock file.
+        if microbox::OwnerLock::claim_abandoned(&box_lock(msb_home, &name))?.is_some() {
+            abandoned.push(BoxId::new(name));
+        }
+    }
+    Ok(abandoned)
+}
+
+/// The host-side runtime log of the sandbox `name` in its runtime home `home`.
+pub fn runtime_log_path(home: &Path, name: &str) -> PathBuf {
+    home.join("sandboxes")
+        .join(name)
+        .join("logs")
+        .join("runtime.log")
+}
