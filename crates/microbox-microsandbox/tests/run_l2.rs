@@ -2,10 +2,9 @@
 //! images (INV-02 stays fully on: pinned digest plus cosign identity check, no `--dev-image`).
 //! Needs KVM, microsandbox 0.8.4 and `cosign`, and fails without them (INV-01).
 //!
-//! These tests need `images/image-digests.json` to pin `microbox-base`. Until the first image
-//! publish on `main` it pins nothing and every test here fails with that message; the CI job
-//! that runs this target is added together with the first pinned digests (ticket 11 report).
-//! Run: `cargo test -p microbox-microsandbox --features l2 --test run_l2`.
+//! These tests need `images/image-digests.json` to pin `microbox-base`; without it every test
+//! fails with that message. CI: the `run-l2` job of `.github/workflows/l2.yml`.
+//! Run: `cargo test -p microbox-microsandbox --features l2 --test run_l2 -- --test-threads=1`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -29,6 +28,11 @@ fn require_kvm() {
         kvm.exists(),
         "/dev/kvm is missing: L2 tests need KVM and fail without it (INV-01, ADR-0007)"
     );
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(kvm)
+        .unwrap_or_else(|e| panic!("/dev/kvm is not usable ({e}): L2 needs KVM (INV-01)"));
 }
 
 fn pinned() -> PinnedImages {
@@ -37,7 +41,7 @@ fn pinned() -> PinnedImages {
         pinned.get(IMAGE).is_some(),
         "images/image-digests.json pins no `{IMAGE}` yet: run()-level L2 tests need the \
          published, signed microbox images (INV-02). Pin the digests from the first `images` \
-         publish on main, then add the run-l2 job to .github/workflows/l2.yml."
+         publish on main."
     );
     pinned
 }
