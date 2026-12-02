@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use microbox::{CosignVerifier, ImageRef, ImageVerifier, SIGNATURE_IDENTITY};
-use support::{TempDir, pinned_claude, set_executable};
+use support::{TempDir, pinned_claude};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -25,17 +25,15 @@ fn fake_cosign(dir: &TempDir, stdout: &str, stderr: &str, exit: i32) -> PathBuf 
     std::fs::write(&out, stdout).unwrap();
     std::fs::write(&err, stderr).unwrap();
     let program = dir.path().join("cosign");
-    std::fs::write(
+    support::write_executable(
         &program,
-        format!(
+        &format!(
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args}'\ncat '{out}'\ncat '{err}' >&2\nexit {exit}\n",
             args = dir.path().join("args").display(),
             out = out.display(),
             err = err.display(),
         ),
-    )
-    .unwrap();
-    set_executable(&program);
+    );
     program
 }
 
@@ -177,8 +175,7 @@ fn a_missing_cosign_fails_closed() {
 fn a_hanging_cosign_is_stopped_and_fails_closed() {
     let dir = TempDir::new("cosign-hang");
     let program = dir.path().join("cosign");
-    std::fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
-    set_executable(&program);
+    support::write_executable(&program, "#!/bin/sh\nexec sleep 30\n");
     let started = Instant::now();
 
     let err = CosignVerifier::with_program(program)

@@ -541,8 +541,7 @@ pub fn set_executable(path: &Path) {
 /// Installs a hook that leaves a marker file when git runs it.
 pub fn install_hook(repo: &Path, name: &str, marker: &Path) {
     let hook = repo.join(".git/hooks").join(name);
-    std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
-    set_executable(&hook);
+    write_executable(&hook, &format!("#!/bin/sh\ntouch '{}'\n", marker.display()));
 }
 
 /// Extracts a tar archive with the system `tar` into `into` and returns it.
