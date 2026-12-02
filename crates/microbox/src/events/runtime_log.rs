@@ -187,9 +187,30 @@ impl RuntimeLogParser {
     }
 }
 
+/// `TLS egress denied by domain policy sni=<name> dst=<ip>:<port>`: a TLS connection whose SNI
+/// the policy does not allow (recorded by the L2 contract test). A TCP denial naming the SNI.
+fn tls_denied(line: &Line<'_>) -> Option<EgressEvent> {
+    let rest = line
+        .message
+        .strip_prefix("TLS egress denied by domain policy sni=")?;
+    let (sni, dst) = rest.split_once(" dst=")?;
+    let sni = hostname(sni)?;
+    let dst = socket_addr(dst)?;
+    Some(EgressEvent::Denial(Denial {
+        kind: DenialKind::Tcp,
+        destination: sni.to_owned(),
+        ip: Some(dst.ip()),
+        port: Some(dst.port()),
+        observed_at: line.ts.to_owned(),
+    }))
+}
+
 /// `TLS intercept sni=<name> dst=<ip>:<port>` followed by further `key=value` fields
-/// (0.8.4: `guest_dst=<ip>:<port>`).
+/// (0.8.4: `guest_dst=<ip>:<port>`), or a TLS denial ([`tls_denied`]).
 fn tls(line: &Line<'_>) -> Option<EgressEvent> {
+    if line.message.starts_with("TLS egress denied ") {
+        return tls_denied(line);
+    }
     let rest = line.message.strip_prefix("TLS intercept ")?;
     let mut fields = rest.split(' ');
     let sni = hostname(fields.next()?.strip_prefix("sni=")?)?;

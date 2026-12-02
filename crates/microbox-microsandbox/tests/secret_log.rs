@@ -2,9 +2,10 @@
 //!
 //! microsandbox 0.8.4 logs a blocked placeholder as a `WARN` tracing line of
 //! `microsandbox_network::engine::secrets::handler` (see `log_violation` in the
-//! `microsandbox-network` 0.8.4 sources). The lines below follow that format; no real line has
-//! been recorded yet, so the L2 contract test provokes one and asserts that this parser reads
-//! it (INV-50).
+//! `microsandbox-network` 0.8.4 sources). The synthesized lines below follow that format; the
+//! fixture `secret-violation.log` holds the lines the L2 contract test recorded (the warning
+//! there is cut off after the placeholder in the CI report it was copied from), and the contract
+//! test asserts that this parser reads the live ones (INV-50).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -130,4 +131,46 @@ fn lines_that_do_not_match_a_bound_secret_exactly_yield_nothing() {
         String::new(),
     ];
     assert_eq!(parse_secret_violations(&lines, &secrets()), []);
+}
+
+fn fixture(name: &str) -> Vec<String> {
+    let path = format!(
+        "{}/../../tests/fixtures/runtime-log/microsandbox-0.8.4/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_recorded_violation_without_destination_fields_is_named_by_the_proxy_task_it_ended() {
+    // The recorded warning ends after the placeholder; the next line is the TLS proxy task the
+    // runtime ended for that violation, with its destination address.
+    let secrets = [SecretRef {
+        name: "MICROBOX_CONTRACT_TOKEN".to_owned(),
+        placeholder: "microbox-placeholder-MICROBOX_CONTRACT_TOKEN-00000000c0f".to_owned(),
+    }];
+    assert_eq!(
+        parse_secret_violations(&fixture("secret-violation.log"), &secrets),
+        [SecretViolation {
+            secret: "MICROBOX_CONTRACT_TOKEN".to_owned(),
+            destination: "172.66.175.59".to_owned(),
+            observed_at: "2026-12-02T05:48:26.809939Z".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn a_proxy_task_that_ended_for_another_reason_names_no_violation() {
+    let warning = line("2026-12-02T10:00:00.1Z", "API_TOKEN", PLACEHOLDER, "", "");
+    let lines = vec![
+        warning.split(" protocol=").next().unwrap().to_owned(),
+        "2026-12-02T10:00:00.2Z DEBUG microsandbox_network::engine::tls::proxy: TLS proxy task ended dst=1.2.3.4:443 guest_dst=1.2.3.4:443 error=connection reset".to_owned(),
+    ];
+    let found = parse_secret_violations(&lines, &secrets());
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].destination, "unknown");
 }

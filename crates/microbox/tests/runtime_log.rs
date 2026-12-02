@@ -217,3 +217,38 @@ fn guest_chosen_text_cannot_forge_or_bend_an_event() {
         assert_eq!(parse(line), [], "{line}");
     }
 }
+
+#[test]
+fn a_tls_connection_with_a_not_allowed_sni_is_a_tcp_denial_naming_the_sni() {
+    // Recorded by the L2 contract test: TLS to an allowed address with a not-allowed SNI.
+    assert_eq!(
+        parse(&fixture("tls-denied.log")),
+        [tcp(
+            "denied-sni.example.com",
+            "104.20.26.136",
+            443,
+            "2026-12-02T05:48:19.718146Z"
+        )]
+    );
+}
+
+#[test]
+fn a_tls_denial_line_with_a_malformed_sni_or_trailing_text_yields_nothing() {
+    let base = "2026-12-02T05:48:19.718146Z DEBUG microsandbox_network::engine::tls::proxy: \
+                TLS egress denied by domain policy";
+    for line in [
+        format!("{base} sni=bad\"name dst=104.20.26.136:443"),
+        format!("{base} sni=denied.example.com dst=not-an-address"),
+        format!("{base} sni=denied.example.com dst=104.20.26.136:443 extra"),
+        format!("{base} sni= dst=104.20.26.136:443"),
+        format!("{base} sni=a.example dst=1.2.3.4:443 sni=b.example dst=5.6.7.8:443"),
+    ] {
+        assert_eq!(parse(&line), [], "{line}");
+    }
+}
+
+#[test]
+fn the_end_of_a_proxy_task_blocked_for_a_secret_is_not_an_egress_event() {
+    // The secret violation itself is reported by the runtime adapter, not by this parser.
+    assert_eq!(parse(&fixture("secret-violation.log")), []);
+}

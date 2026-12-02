@@ -1,0 +1,1 @@
+2026-12-02T05:48:19.718146Z DEBUG microsandbox_network::engine::tls::proxy: TLS egress denied by domain policy sni=denied-sni.example.com dst=104.20.26.136:443
