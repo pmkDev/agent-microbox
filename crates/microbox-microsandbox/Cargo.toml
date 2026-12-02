@@ -10,6 +10,8 @@ publish.workspace = true
 [features]
 # L2: tests that boot real boxes. They need KVM and an installed microsandbox runtime and fail
 # (never skip) without them (INV-01, ADR-0007): `cargo test -p microbox-microsandbox --features l2`.
+# It also compiles `MicrosandboxRuntime::with_host_upstream` (host access for the contract test's
+# own echo endpoint); no production crate may enable it (INV-10, tests/architecture.rs).
 l2 = []
 
 [dependencies]

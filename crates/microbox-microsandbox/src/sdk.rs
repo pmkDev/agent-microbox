@@ -49,11 +49,13 @@ const LOGIN_STATE_OUTPUT: usize = 64 * 1024;
 pub struct MicrosandboxRuntime {
     tokio: tokio::runtime::Runtime,
     boxes: Mutex<HashMap<String, Arc<LiveBox>>>,
-    /// Only for the adapter contract test; `None` for every box `run()` starts.
+    /// Only for the adapter contract test; exists only with the `l2` feature.
+    #[cfg(feature = "l2")]
     host_upstream: Option<HostUpstream>,
 }
 
 /// The name under which a box reaches its host (microsandbox's host alias).
+#[cfg(feature = "l2")]
 pub const HOST_ALIAS: &str = "host.microsandbox.internal";
 
 /// A TLS server on the host's loopback that boxes may reach as [`HOST_ALIAS`]`:<port>`, with
@@ -61,8 +63,10 @@ pub const HOST_ALIAS: &str = "host.microsandbox.internal";
 ///
 /// **For the adapter contract test only**, which needs an endpoint it owns to see what the
 /// runtime substitutes. It is an IP-group rule (the runtime's host group) that the policy
-/// loader never produces: the CLI uses [`MicrosandboxRuntime::new`], whose boxes reach
-/// allowed hostnames only (INV-10).
+/// loader never produces. It exists only with the `l2` feature, which only the L2 test targets
+/// enable: a production build, the CLI included, cannot construct a runtime with host access
+/// (INV-10). The architecture test fails if another crate enables `l2` on this one.
+#[cfg(feature = "l2")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostUpstream {
     pub port: u16,
@@ -104,12 +108,14 @@ impl MicrosandboxRuntime {
         Ok(Self {
             tokio,
             boxes: Mutex::new(HashMap::new()),
+            #[cfg(feature = "l2")]
             host_upstream: None,
         })
     }
 
     /// An adapter whose boxes may also reach `upstream` on the host. For the adapter contract
-    /// test only; see [`HostUpstream`].
+    /// test only, and only with the `l2` feature; see [`HostUpstream`].
+    #[cfg(feature = "l2")]
     pub fn with_host_upstream(upstream: HostUpstream) -> Result<Self, RuntimeError> {
         Ok(Self {
             host_upstream: Some(upstream),
@@ -228,15 +234,28 @@ fn box_context(home: &Path) -> Result<LocalContext, RuntimeError> {
         .map_err(err("cannot set up the box's runtime home"))
 }
 
+impl MicrosandboxRuntime {
+    /// Builds the SDK sandbox for `plan` in its own runtime home.
+    async fn create(&self, plan: &BoxPlan, home: &Path) -> Result<Sandbox, RuntimeError> {
+        #[cfg(feature = "l2")]
+        return create(plan, home, self.host_upstream.as_ref()).await;
+        #[cfg(not(feature = "l2"))]
+        return create(plan, home).await;
+    }
+}
+
 /// Builds the SDK sandbox for `plan` in its own runtime home.
 async fn create(
     plan: &BoxPlan,
     home: &Path,
-    host_upstream: Option<&HostUpstream>,
+    #[cfg(feature = "l2")] host_upstream: Option<&HostUpstream>,
 ) -> Result<Sandbox, RuntimeError> {
+    #[cfg_attr(not(feature = "l2"), allow(unused_mut))]
     let mut policy = NetworkPolicy::builder()
         .default_deny()
         .egress(|rule| rule.allow_domains(plan.allowed_hosts.iter().cloned()));
+    // Contract test only (feature `l2`): the host group on one port, see `HostUpstream`.
+    #[cfg(feature = "l2")]
     if let Some(upstream) = host_upstream {
         let port = upstream.port;
         policy = policy.egress(|rule| rule.tcp().port(port).allow_host());
@@ -244,6 +263,7 @@ async fn create(
     let policy = policy
         .build()
         .map_err(|e| RuntimeError::new(format!("cannot build the network policy: {e}")))?;
+    #[cfg(feature = "l2")]
     let host_upstream = host_upstream.cloned();
     let log_level = match RUNTIME_LOG_LEVEL {
         "debug" => LogLevel::Debug,
@@ -267,12 +287,14 @@ async fn create(
             n.policy(policy)
                 .tls(|t| {
                     let t = t.enabled(tls);
-                    match host_upstream {
+                    #[cfg(feature = "l2")]
+                    let t = match host_upstream {
                         Some(upstream) => t
                             .intercepted_ports(vec![443, upstream.port])
                             .upstream_ca_cert_for(HOST_ALIAS, upstream.ca_cert),
                         None => t,
-                    }
+                    };
+                    t
                 })
                 .rate_limiter(|r| r.egress(|b| b.bandwidth(egress_bytes, Duration::from_secs(1))))
         });
@@ -324,10 +346,7 @@ impl SandboxRuntime for MicrosandboxRuntime {
             let _ = home_lock.release();
             return Err(e);
         }
-        let sandbox = match self
-            .tokio
-            .block_on(create(&plan, &home, self.host_upstream.as_ref()))
-        {
+        let sandbox = match self.tokio.block_on(self.create(&plan, &home)) {
             Ok(sandbox) => sandbox,
             Err(e) => {
                 // Nothing of a box that never started may stay behind (INV-23).

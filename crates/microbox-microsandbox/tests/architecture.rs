@@ -219,6 +219,43 @@ fn sdk_types_appear_only_in_the_adapter_module() {
 }
 
 #[test]
+fn no_production_crate_can_enable_the_contract_test_host_access() {
+    // INV-10: `MicrosandboxRuntime::with_host_upstream` (host group access for the contract
+    // test's own echo endpoint) exists only with the adapter's `l2` feature. It must stay off
+    // by default, and no other crate (the CLI above all) may turn it on.
+    let adapter = fs::read_to_string(workspace_root().join(ADAPTER_MANIFEST)).unwrap();
+    let default = adapter
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("default"))
+        .unwrap_or("");
+    assert!(
+        !default.contains("l2"),
+        "the adapter enables `l2` by default: {default}"
+    );
+    for dir in crate_dirs() {
+        let manifest = dir.join("Cargo.toml");
+        let name = relative(&manifest);
+        if name == ADAPTER_MANIFEST {
+            continue;
+        }
+        let text = fs::read_to_string(&manifest).unwrap();
+        assert!(
+            !text.contains("dependencies.microbox-microsandbox]"),
+            "{name}: declare the adapter inline, so this test can see its features"
+        );
+        for line in text.lines().map(str::trim) {
+            assert!(
+                !line.contains("microbox-microsandbox/l2")
+                    && !(line.starts_with("microbox-microsandbox") && line.contains("features")),
+                "{name} enables features of the adapter (the `l2` host access must never reach \
+                 a production build, INV-10): {line}"
+            );
+        }
+    }
+}
+
+#[test]
 fn only_the_adapter_crate_depends_on_the_sdk() {
     for dir in crate_dirs() {
         let manifest = dir.join("Cargo.toml");
