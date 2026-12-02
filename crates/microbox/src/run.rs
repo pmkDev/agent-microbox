@@ -9,7 +9,7 @@ use crate::events::{Event, EventLog, RunId, RuntimeLogParser};
 use crate::hooks::{self, HookCommand, HookKind, Verdict};
 use crate::image::{BootImage, ImageRejection, ImageRequest, SIGNATURE_IDENTITY};
 use crate::lifecycle::{self, Ended, RunningBox, Slot};
-use crate::limits::Limits;
+use crate::limits::{LimitKind, Limits};
 use crate::login_state::{self, LoginStateLocation};
 use crate::outcome::{RunOutcome, RunStatus};
 use crate::owner_lock::OwnerLock;
@@ -499,71 +499,14 @@ fn drive_box(
     // On a limit the host destroys the box while the agent still runs: read its log first.
     let mut egress: Option<Result<Vec<Violation>, String>> = None;
     let mut stopped = false;
-    let result: Result<UntrustedPatch, RunStatus> = 'run: {
-        // INV-24: the image is checked before the workspace goes in and the agent runs.
-        match runtime.login_state(&id) {
-            Ok(paths) => {
-                if let Err(status) = record_login_state(LoginStateLocation::Image, paths, log) {
-                    break 'run Err(status);
-                }
-            }
-            Err(e) => {
-                break 'run Err(RunStatus::InternalError(format!(
-                    "runtime failed to scan the image for login state: {e}"
-                )));
-            }
-        }
-        let mut archive = match workspace.archive() {
-            Ok(archive) => archive,
-            Err(e) => {
-                break 'run Err(RunStatus::InternalError(format!(
-                    "cannot archive the workspace: {e}"
-                )));
-            }
-        };
-        if let Err(e) = runtime.copy_in(&id, &mut archive) {
-            break 'run Err(RunStatus::InternalError(format!(
-                "runtime failed to copy the workspace in: {e}"
-            )));
-        }
-        let ended = running.supervise(&request.task, &limits, || {
-            egress = Some(record_egress_events(runtime, &id, log));
-        });
-        match ended {
-            Ended::Exited(Ok(r)) if r.exit_code == 0 => {
-                runtime.collect_patch(&id, limits.patch_bytes).map_err(|e| {
-                    RunStatus::InternalError(format!("runtime failed to collect the patch: {e}"))
-                })
-            }
-            Ended::Exited(Ok(r)) => Err(RunStatus::AgentFailed {
-                exit_code: r.exit_code,
-            }),
-            Ended::Exited(Err(e)) => Err(RunStatus::InternalError(format!(
-                "runtime failed to run the agent: {e}"
-            ))),
-            Ended::Panicked(message) => Err(RunStatus::InternalError(format!(
-                "runtime panicked while running the agent: {message}"
-            ))),
-            Ended::Stopped => {
-                stopped = true;
-                Err(RunStatus::InternalError(
-                    "the box was stopped by `microbox stop --all`".to_owned(),
-                ))
-            }
-            // No patch: the box is gone and partial work is never a result (INV-40).
-            Ended::Limit(kind) => {
-                let event = Event::LimitReached {
-                    limit: kind.as_str(),
-                    limit_ms: u64::try_from(kind.of(&limits).as_millis()).unwrap_or(u64::MAX),
-                };
-                Err(match log.write(&event) {
-                    Ok(_) => RunStatus::LimitReached(kind),
-                    Err(e) => RunStatus::InternalError(format!(
-                        "cannot write event file {}: {e}",
-                        log.path().display()
-                    )),
-                })
-            }
+    let result = match prepare_box(runtime, &id, workspace, log) {
+        Err(status) => Err(status),
+        Ok(()) => {
+            let ended = running.supervise(&request.task, &limits, || {
+                egress = Some(record_egress_events(runtime, &id, log));
+            });
+            stopped = matches!(ended, Ended::Stopped);
+            agent_result(ended, runtime, &id, &limits, log)
         }
     };
 
@@ -577,17 +520,95 @@ fn drive_box(
         Ok(violations) => (result, violations),
         Err(error) => (Err(first_error(result.err(), error)), Vec::new()),
     };
-    let result = match running.finish() {
+    let result = destroy_box(running, &id, result);
+    match notify_violations(hooks, &violations, log) {
         Ok(()) => result,
-        // A box that may still exist outweighs whatever the agent did (INV-23).
+        Err(error) => Err(first_error(result.err(), error)),
+    }
+}
+
+/// Gets the started box ready for the agent: refuses an image with agent login state before
+/// anything goes in (INV-24), then copies the workspace in.
+fn prepare_box(
+    runtime: &dyn SandboxRuntime,
+    id: &BoxId,
+    workspace: &Workspace,
+    log: &mut EventLog,
+) -> Result<(), RunStatus> {
+    let paths = runtime.login_state(id).map_err(|e| {
+        RunStatus::InternalError(format!(
+            "runtime failed to scan the image for login state: {e}"
+        ))
+    })?;
+    record_login_state(LoginStateLocation::Image, paths, log)?;
+    let mut archive = workspace
+        .archive()
+        .map_err(|e| RunStatus::InternalError(format!("cannot archive the workspace: {e}")))?;
+    runtime.copy_in(id, &mut archive).map_err(|e| {
+        RunStatus::InternalError(format!("runtime failed to copy the workspace in: {e}"))
+    })
+}
+
+/// What the way the agent ended means for the run: the collected patch of an agent that exited
+/// 0, otherwise the status. A limit is recorded as `limit_reached` and yields no patch.
+fn agent_result(
+    ended: Ended,
+    runtime: &dyn SandboxRuntime,
+    id: &BoxId,
+    limits: &Limits,
+    log: &mut EventLog,
+) -> Result<UntrustedPatch, RunStatus> {
+    match ended {
+        Ended::Exited(Ok(r)) if r.exit_code == 0 => {
+            runtime.collect_patch(id, limits.patch_bytes).map_err(|e| {
+                RunStatus::InternalError(format!("runtime failed to collect the patch: {e}"))
+            })
+        }
+        Ended::Exited(Ok(r)) => Err(RunStatus::AgentFailed {
+            exit_code: r.exit_code,
+        }),
+        Ended::Exited(Err(e)) => Err(RunStatus::InternalError(format!(
+            "runtime failed to run the agent: {e}"
+        ))),
+        Ended::Panicked(message) => Err(RunStatus::InternalError(format!(
+            "runtime panicked while running the agent: {message}"
+        ))),
+        Ended::Stopped => Err(RunStatus::InternalError(
+            "the box was stopped by `microbox stop --all`".to_owned(),
+        )),
+        // No patch: the box is gone and partial work is never a result (INV-40).
+        Ended::Limit(kind) => Err(record_limit(kind, limits, log)),
+    }
+}
+
+/// Records `limit_reached` for `kind` and returns the run's status.
+fn record_limit(kind: LimitKind, limits: &Limits, log: &mut EventLog) -> RunStatus {
+    let event = Event::LimitReached {
+        limit: kind.as_str(),
+        limit_ms: u64::try_from(kind.of(limits).as_millis()).unwrap_or(u64::MAX),
+    };
+    match log.write(&event) {
+        Ok(_) => RunStatus::LimitReached(kind),
+        Err(e) => RunStatus::InternalError(format!(
+            "cannot write event file {}: {e}",
+            log.path().display()
+        )),
+    }
+}
+
+/// Destroys the box and stops tracking it. A box that may still exist outweighs whatever the
+/// agent did (INV-23).
+fn destroy_box(
+    running: RunningBox<'_>,
+    id: &BoxId,
+    result: Result<UntrustedPatch, RunStatus>,
+) -> Result<UntrustedPatch, RunStatus> {
+    match running.finish() {
+        Ok(()) => result,
         Err(e) => Err(RunStatus::InternalError(format!(
             "runtime failed to destroy box {}: {e}",
             id.as_str()
         ))),
-    };
-    match notify_violations(hooks, &violations, log) {
-        Ok(()) => result,
-        Err(error) => Err(first_error(result.err(), error)),
     }
 }
 
