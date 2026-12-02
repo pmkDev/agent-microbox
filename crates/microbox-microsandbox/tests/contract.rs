@@ -526,9 +526,27 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
         "an agent command ran without the microbox entrypoint: {without_entrypoint:?}"
     );
 
-    // INV-24: the image scan finds nothing in a clean image and every kind of login state
-    // once it is planted (positive control), links included.
+    // INV-24: before copy-in (as run() does it) the image scan finds nothing in a clean image.
     assert_eq!(runtime.login_state(&id).unwrap(), Vec::<String>::new());
+
+    // INV-30: copy-in of a clean worktree; the box has no host mount.
+    let repo = temp_dir("repo");
+    std::fs::write(repo.join("README.md"), "base readme\n").unwrap();
+    std::fs::write(repo.join("other.txt"), "other\n").unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "base"]);
+    let worktree_path = temp_dir("worktrees").join("ws");
+    let workspace = Workspace::create(&repo, "HEAD", &worktree_path).unwrap();
+    let host_before = snapshot(&worktree_path);
+    runtime
+        .copy_in(&id, &mut workspace.archive().unwrap())
+        .unwrap();
+    let read = boxed.probe("cat /workspace/README.md");
+    assert_eq!((read.exit_code, read.stdout.as_str()), (0, "base readme\n"));
+
+    // INV-24, positive control: the scan finds every kind of planted login state, links
+    // included. Planted only now: probes run in /workspace, which copy-in creates.
     let plant = boxed.probe(
         r#"mkdir -p /root/.claude /home/someone/.config/anthropic /etc/skel &&
            echo '{}' > /root/.claude/.credentials.json &&
@@ -555,21 +573,6 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
     assert_eq!(unplant.exit_code, 0);
     assert_eq!(runtime.login_state(&id).unwrap(), Vec::<String>::new());
 
-    // INV-30: copy-in of a clean worktree; the box has no host mount.
-    let repo = temp_dir("repo");
-    std::fs::write(repo.join("README.md"), "base readme\n").unwrap();
-    std::fs::write(repo.join("other.txt"), "other\n").unwrap();
-    git(&repo, &["init", "-q"]);
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "-q", "-m", "base"]);
-    let worktree_path = temp_dir("worktrees").join("ws");
-    let workspace = Workspace::create(&repo, "HEAD", &worktree_path).unwrap();
-    let host_before = snapshot(&worktree_path);
-    runtime
-        .copy_in(&id, &mut workspace.archive().unwrap())
-        .unwrap();
-    let read = boxed.probe("cat /workspace/README.md");
-    assert_eq!((read.exit_code, read.stdout.as_str()), (0, "base readme\n"));
     let write = boxed.probe(
         "echo changed > /workspace/README.md && rm /workspace/other.txt && \
          echo new > /workspace/new.txt && chmod 600 /workspace/README.md",
