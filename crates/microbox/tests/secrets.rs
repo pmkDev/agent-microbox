@@ -64,9 +64,9 @@ fn fake_keepassxc(dir: &TempDir) -> PathBuf {
     let script = dir.path().join("keepassxc-cli");
     let invocations = dir.path().join("invocations");
     let environment = dir.path().join("environment");
-    std::fs::write(
+    support::write_executable(
         &script,
-        format!(
+        &format!(
             r#"#!/bin/sh
 echo "$*" >> '{invocations}'
 export -p > '{environment}'
@@ -87,10 +87,7 @@ done
             invocations = invocations.display(),
             environment = environment.display(),
         ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     script
 }
 

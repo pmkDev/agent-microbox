@@ -410,11 +410,40 @@ pub fn read_events(path: &Path) -> Vec<serde_json::Value> {
 
 /// Writes an executable shell script `name` into `dir` and returns its absolute path.
 pub fn script(dir: &TempDir, name: &str, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let path = dir.path().join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&path, &format!("#!/bin/sh\n{body}\n"));
     path
+}
+
+/// Writes `contents` to `path` and makes it executable, without this test process
+/// ever holding a writable descriptor to the file.
+///
+/// Tests run in parallel threads. If this process wrote the file itself, a child
+/// forked by another test thread at that moment would inherit the write descriptor
+/// until its own exec, and executing the script would fail with ETXTBSY
+/// ("Text file busy"). A short-lived `sh` does the write instead, so only that
+/// process ever has the file open for writing, and it has exited before we return.
+pub fn write_executable(path: &Path, contents: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("spawn sh to write an executable");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(contents.as_bytes())
+        .expect("write script");
+    let status = child.wait().expect("wait for sh");
+    assert!(
+        status.success(),
+        "writing {} failed: {status}",
+        path.display()
+    );
 }
 
 /// The fixture repository with `.microbox.toml` holding `policy` committed on top; its HEAD is
