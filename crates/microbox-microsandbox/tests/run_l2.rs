@@ -135,8 +135,22 @@ fn run_l2(request: RunRequest) -> RunOutcome {
     let outcome = run(request, &runtime);
     if let Some(file) = &outcome.events_file {
         println!("{}", std::fs::read_to_string(file).unwrap_or_default());
+        export_events(file);
     }
     outcome
+}
+
+/// With `MICROBOX_L2_EVENTS_OUT` set (CI), keeps a copy of a run's event file there for the job
+/// summary and the uploaded artefact; the test directories are removed after each test.
+fn export_events(file: &Path) {
+    let Some(out) = std::env::var_os("MICROBOX_L2_EVENTS_OUT").filter(|o| !o.is_empty()) else {
+        return;
+    };
+    let out = PathBuf::from(out);
+    std::fs::create_dir_all(&out).unwrap();
+    if let Some(name) = file.file_name() {
+        let _ = std::fs::copy(file, out.join(name));
+    }
 }
 
 fn events(outcome: &RunOutcome) -> Vec<serde_json::Value> {

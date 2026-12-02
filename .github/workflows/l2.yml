@@ -11,6 +11,10 @@
 # - binary-l2: the real microbox binary with the same images: a malicious agent
 #   tries to break out (INV-10, INV-14, INV-20, INV-22, INV-23, INV-30 to
 #   INV-33), and one run per exit code a KVM host can produce, with --json.
+#
+# run-l2 and binary-l2 keep every run's event file (MICROBOX_L2_EVENTS_OUT), write
+# a short summary of each run to the job summary and upload the files, after
+# checking that no dummy secret value is in them (.github/scripts/l2-events.sh).
 name: l2
 
 on:
@@ -141,9 +145,27 @@ jobs:
 
       # One box at a time: the runner has 4 vCPUs and each box takes 2.
       - name: run() with the real adapter and the signed images
+        env:
+          MICROBOX_L2_EVENTS_OUT: ${{ runner.temp }}/l2-events
         run: |
           set -o pipefail
           cargo test --locked -p microbox-microsandbox --features l2 --test run_l2 -- --nocapture --test-threads=1 2>&1 | tee -a "$RUNNER_TEMP/l2.log"
+
+      # INV-22: the event files are summarised and uploaded only when no dummy secret value
+      # is in any of them.
+      - name: Event summary and redaction check
+        id: events
+        if: success() || failure()
+        run: sh .github/scripts/l2-events.sh "$RUNNER_TEMP/l2-events" "L2 run()"
+
+      - name: Upload the event files
+        if: (success() || failure()) && steps.events.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: run-l2-events
+          path: ${{ runner.temp }}/l2-events
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Report failure on the PR
         if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
@@ -211,15 +233,35 @@ jobs:
 
       # One box at a time: the runner has 4 vCPUs and each box takes 2.
       - name: Malicious agent against the real microbox binary
+        env:
+          MICROBOX_L2_EVENTS_OUT: ${{ runner.temp }}/l2-events
         run: |
           set -o pipefail
           cargo test --locked -p microbox-cli --features l2 --test malicious_agent -- --nocapture --test-threads=1 2>&1 | tee -a "$RUNNER_TEMP/l2.log"
 
       - name: Exit codes and --json of the real microbox binary
         if: success() || failure()
+        env:
+          MICROBOX_L2_EVENTS_OUT: ${{ runner.temp }}/l2-events
         run: |
           set -o pipefail
           cargo test --locked -p microbox-cli --features l2 --test binary_l2 -- --nocapture --test-threads=1 2>&1 | tee -a "$RUNNER_TEMP/l2.log"
+
+      # INV-22: the event files are summarised and uploaded only when no dummy secret value
+      # is in any of them.
+      - name: Event summary and redaction check
+        id: events
+        if: success() || failure()
+        run: sh .github/scripts/l2-events.sh "$RUNNER_TEMP/l2-events" "L2 binary"
+
+      - name: Upload the event files
+        if: (success() || failure()) && steps.events.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-l2-events
+          path: ${{ runner.temp }}/l2-events
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Report failure on the PR
         if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository

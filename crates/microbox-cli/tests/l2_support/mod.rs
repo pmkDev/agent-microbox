@@ -114,8 +114,22 @@ pub fn microbox_run(
         && let Some(file) = summary["events_file"].as_str()
     {
         println!("{}", std::fs::read_to_string(file).unwrap_or_default());
+        export_events(Path::new(file));
     }
     output
+}
+
+/// With `MICROBOX_L2_EVENTS_OUT` set (CI), keeps a copy of a run's event file there for the job
+/// summary and the uploaded artefact; the test directories are removed after each test.
+pub fn export_events(file: &Path) {
+    let Some(out) = std::env::var_os("MICROBOX_L2_EVENTS_OUT").filter(|o| !o.is_empty()) else {
+        return;
+    };
+    let out = PathBuf::from(out);
+    std::fs::create_dir_all(&out).unwrap();
+    if let Some(name) = file.file_name() {
+        let _ = std::fs::copy(file, out.join(name));
+    }
 }
 
 /// The `--json` summary of `output`, after checking its shape: exactly one line, exactly the
