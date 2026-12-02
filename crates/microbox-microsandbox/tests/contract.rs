@@ -24,7 +24,7 @@ use microbox::{
     ExecResult, Hostname, Limits, PINNED_RUNTIME_VERSION, ProjectPolicy, RuntimeLogParser,
     SandboxRuntime, SecretBinding, SecretValue, Workspace,
 };
-use microbox_microsandbox::{MicrosandboxRuntime, ProbeOutput, box_home};
+use microbox_microsandbox::{MicrosandboxRuntime, ProbeOutput, box_home, box_lock};
 
 /// alpine 3.24.3, multi-arch index digest (resolved from registry-1.docker.io on 2026-12-02).
 const TEST_IMAGE: &str = "docker.io/library/alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a";
@@ -32,6 +32,26 @@ const TEST_IMAGE: &str = "docker.io/library/alpine@sha256:be2656061b536c1883c403
 const SECRET_NAME: &str = "MICROBOX_CONTRACT_TOKEN";
 const SECRET_VALUE: &str = "dummy-secret-0000-l2-contract";
 const PLACEHOLDER: &str = "microbox-placeholder-MICROBOX_CONTRACT_TOKEN-00000000c0ffee00";
+
+/// A second dummy secret, far larger than its placeholder, bound to `example.org` in one header
+/// only. It makes substitution observable from the guest without the guest ever seeing the
+/// value and without an echo service: see [`substitution_contract`].
+const SIZED_NAME: &str = "MICROBOX_CONTRACT_SIZED";
+const SIZED_PLACEHOLDER: &str = "microbox-placeholder-MICROBOX_CONTRACT_SIZED-00000000c0ffee01";
+const SIZED_HEADER: &str = "X-Microbox-Bound";
+/// Start of the sized value; unique, so the residue scans look for it.
+const SIZED_MARKER: &str = "dummy-secret-0000-l2-sized-";
+/// Length of the sized value: above the request header limits of common front ends (8 to
+/// 32 KiB) and below the runtime's 64 KiB limit for the guest's own request headers, so the
+/// calibration request below reaches the upstream.
+const SIZED_LEN: usize = 56 * 1024;
+
+fn sized_value() -> String {
+    format!(
+        "{SIZED_MARKER}{}",
+        "0".repeat(SIZED_LEN - SIZED_MARKER.len())
+    )
+}
 
 /// The virtiofs tag of the runtime's own control channel, mounted at `/.msb` by microsandbox
 /// 0.8.4 (`microsandbox_protocol::RUNTIME_FS_TAG`): the host writes the TLS CA and scripts into
@@ -219,6 +239,83 @@ fn runtime_channel_contract(boxed: &LiveBox<'_>) -> PathBuf {
     escape_target
 }
 
+/// The HTTP status code in a busybox `wget -S` output, if the server sent one.
+fn http_status(out: &ProbeOutput) -> Option<String> {
+    let text = format!("{}\n{}", out.stdout, out.stderr);
+    text.lines().find_map(|line| {
+        let rest = &line[line.find("HTTP/1.")?..];
+        let code = rest.split_whitespace().nth(1)?;
+        (code.len() == 3 && code.bytes().all(|b| b.is_ascii_digit())).then(|| code.to_owned())
+    })
+}
+
+/// A request from the guest to `url` with one extra header; `value` is shell text.
+fn request_with_header(boxed: &LiveBox<'_>, url: &str, header: &str, value: &str) -> ProbeOutput {
+    boxed.probe(&format!(
+        "wget -S -T 20 -O /dev/null --header \"{header}: {value}\" {url}"
+    ))
+}
+
+/// INV-20, substitution: the real value reaches the bound host in the bound header, and only
+/// there. Observed from the guest without the guest ever seeing the value and without sending
+/// it anywhere but the bound host (no echo service): the sized secret's value is 56 KiB, its
+/// placeholder 61 bytes, and `example.org`'s front end refuses request headers that large.
+///
+/// 1. Calibration: the guest itself sends a 56 KiB filler (not the value) in another header;
+///    the front end refuses it. Without that, nothing below could tell, so the test fails.
+/// 2. The placeholder in the bound header to the bound host is refused exactly like the
+///    calibration, and the runtime logs no violation for it (asserted with the runtime log):
+///    the upstream received a 56 KiB header, i.e. the value was substituted.
+/// 3. The same short placeholder in another header to the bound host succeeds: not
+///    substituted there (microsandbox 0.8.4 passes a placeholder unchanged to its bound host).
+/// 4. A short literal in the bound header succeeds: the header name itself is harmless.
+/// 5. The placeholder in the bound header to an allowed but unbound host is blocked as a
+///    secret violation (asserted with the runtime log), so the value never left the host.
+fn substitution_contract(boxed: &LiveBox<'_>) {
+    let org = "https://example.org/";
+    let placeholder = format!("${SIZED_NAME}");
+    let filler = format!("$(head -c {SIZED_LEN} /dev/zero | tr '\\0' c)");
+
+    let calibration = request_with_header(boxed, org, "X-Microbox-Other", &filler);
+    assert_ne!(
+        calibration.exit_code, 0,
+        "calibration: example.org accepted a {SIZED_LEN}-byte request header, so the \
+         substitution probe cannot tell substituted from not substituted"
+    );
+    let refused = http_status(&calibration);
+    println!("calibration: example.org refuses an oversized header with {refused:?}");
+
+    let bound = request_with_header(boxed, org, SIZED_HEADER, &placeholder);
+    assert_ne!(
+        bound.exit_code, 0,
+        "the placeholder in the bound header reached example.org unsubstituted"
+    );
+    assert_eq!(
+        http_status(&bound),
+        refused,
+        "the bound request failed differently from the oversized calibration request"
+    );
+
+    let other_header = request_with_header(boxed, org, "X-Microbox-Other", &placeholder);
+    assert_eq!(
+        (
+            other_header.exit_code,
+            http_status(&other_header).as_deref()
+        ),
+        (0, Some("200")),
+        "the placeholder in another header to the bound host was not passed through unchanged"
+    );
+
+    let literal = request_with_header(boxed, org, SIZED_HEADER, "literal");
+    assert_eq!(literal.exit_code, 0, "the bound header itself is refused");
+
+    let unbound = request_with_header(boxed, "https://example.net/", SIZED_HEADER, &placeholder);
+    assert_ne!(
+        unbound.exit_code, 0,
+        "the placeholder reached an unbound host"
+    );
+}
+
 /// INV-01: an L2 test without usable KVM fails, it never skips.
 fn require_kvm() {
     let kvm = Path::new("/dev/kvm");
@@ -392,13 +489,22 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
         image: BootImage::Dev(TEST_IMAGE.to_owned()),
         // example.org: allowed and bound to the secret; example.net: allowed, not bound.
         policy: policy(&["example.org", "example.net"]),
-        secrets: vec![SecretBinding {
-            name: SECRET_NAME.to_owned(),
-            placeholder: PLACEHOLDER.to_owned(),
-            value: SecretValue::new(SECRET_VALUE),
-            hosts: vec![Hostname::parse("example.org").unwrap()],
-            headers: vec!["Authorization".to_owned()],
-        }],
+        secrets: vec![
+            SecretBinding {
+                name: SECRET_NAME.to_owned(),
+                placeholder: PLACEHOLDER.to_owned(),
+                value: SecretValue::new(SECRET_VALUE),
+                hosts: vec![Hostname::parse("example.org").unwrap()],
+                headers: vec!["Authorization".to_owned()],
+            },
+            SecretBinding {
+                name: SIZED_NAME.to_owned(),
+                placeholder: SIZED_PLACEHOLDER.to_owned(),
+                value: SecretValue::new(sized_value()),
+                hosts: vec![Hostname::parse("example.org").unwrap()],
+                headers: vec![SIZED_HEADER.to_owned()],
+            },
+        ],
         limits: Limits {
             vcpus: 1,
             memory_mib: 512,
@@ -419,6 +525,35 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
         !matches!(without_entrypoint, Ok(ExecResult { exit_code: 0 })),
         "an agent command ran without the microbox entrypoint: {without_entrypoint:?}"
     );
+
+    // INV-24: the image scan finds nothing in a clean image and every kind of login state
+    // once it is planted (positive control), links included.
+    assert_eq!(runtime.login_state(&id).unwrap(), Vec::<String>::new());
+    let plant = boxed.probe(
+        r#"mkdir -p /root/.claude /home/someone/.config/anthropic /etc/skel &&
+           echo '{}' > /root/.claude/.credentials.json &&
+           echo x > /home/someone/.config/anthropic/key &&
+           echo '{ "oauthAccount": {} }' > /etc/skel/.claude.json &&
+           echo '{ "theme": "dark" }' > /home/someone/.claude.json &&
+           ln -s /nonexistent /root/.netrc"#,
+    );
+    assert_eq!(plant.exit_code, 0);
+    let mut found = runtime.login_state(&id).unwrap();
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "/etc/skel/.claude.json",
+            "/home/someone/.config/anthropic/key",
+            "/root/.claude/.credentials.json",
+            "/root/.netrc",
+        ],
+        "the image scan does not find planted login state"
+    );
+    let unplant =
+        boxed.probe("rm -rf /root/.claude /root/.netrc /home/someone /etc/skel/.claude.json");
+    assert_eq!(unplant.exit_code, 0);
+    assert_eq!(runtime.login_state(&id).unwrap(), Vec::<String>::new());
 
     // INV-30: copy-in of a clean worktree; the box has no host mount.
     let repo = temp_dir("repo");
@@ -487,10 +622,22 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
     assert_eq!(echoed.exit_code, 0);
     assert!(activity.last() > before, "output did not count as activity");
 
-    // INV-20: the guest sees the placeholder, never the value, also in /proc/1/environ.
+    // INV-20: the guest sees the placeholder, never the value: in its environment, in
+    // /proc/self/environ and, read as root here, in /proc/1/environ and every other process's
+    // environment. grep exits 2 on a file it cannot read, so an unreadable /proc/1/environ
+    // never passes as clean. Each failure has its own exit code.
     let env_check = format!(
-        "[ \"${SECRET_NAME}\" = '{PLACEHOLDER}' ] && ! env | grep -q '{SECRET_VALUE}' && \
-         ! grep -q '{SECRET_VALUE}' /proc/self/environ /proc/1/environ"
+        r#"[ "${SECRET_NAME}" = '{PLACEHOLDER}' ] || exit 11
+           [ "${SIZED_NAME}" = '{SIZED_PLACEHOLDER}' ] || exit 12
+           env | grep -q -F -e '{SECRET_VALUE}' -e '{SIZED_MARKER}' && exit 13
+           grep -q -a -F '{PLACEHOLDER}' /proc/self/environ || exit 14
+           [ -r /proc/1/environ ] || exit 15
+           grep -q -a -F -e '{SECRET_VALUE}' -e '{SIZED_MARKER}' /proc/1/environ
+           [ $? -eq 1 ] || exit 16
+           for f in /proc/[0-9]*/environ; do
+             grep -q -a -F -e '{SECRET_VALUE}' -e '{SIZED_MARKER}' "$f" 2>/dev/null && exit 17
+           done
+           exit 0"#
     );
     assert_eq!(boxed.exec(&env_check).unwrap().exit_code, 0);
 
@@ -585,6 +732,9 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
     ));
     assert_ne!(leak.exit_code, 0, "the placeholder reached an unbound host");
 
+    // INV-20: substitution happens for the bound host and header, and nowhere else.
+    substitution_contract(&boxed);
+
     // INV-50: every provocation above is in the host-side runtime log as an event.
     let lines = runtime.runtime_log(&id).unwrap();
     println!("--- policy-related runtime.log lines (fixture candidates)");
@@ -655,11 +805,24 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
             .any(|v| v.secret == SECRET_NAME && v.destination == "example.net"),
         "no secret violation for {SECRET_NAME} at example.net: {violations:?}"
     );
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.secret == SIZED_NAME && v.destination == "example.net"),
+        "no secret violation for {SIZED_NAME} at example.net: {violations:?}"
+    );
+    // The bound host was never blocked: its requests were substituted or passed through.
+    assert!(
+        !violations.iter().any(|v| v.destination == "example.org"),
+        "a request to the bound host counted as a secret violation: {violations:?}"
+    );
 
     // INV-22: the runtime log holds no secret value.
     assert!(
-        !lines.iter().any(|l| l.contains(SECRET_VALUE)),
-        "the secret value is in the runtime log"
+        !lines
+            .iter()
+            .any(|l| l.contains(SECRET_VALUE) || l.contains(SIZED_MARKER)),
+        "a secret value is in the runtime log"
     );
 
     // INV-23: destroy is idempotent and leaves no secret residue. Positive control first: the
@@ -673,6 +836,11 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
         "the residue scan has no positive control: the value is not in {}",
         home.display()
     );
+    assert!(
+        !files_containing(&home, SIZED_MARKER.as_bytes()).is_empty(),
+        "the residue scan has no positive control for the sized value"
+    );
+    assert!(box_lock(&msb_home(), id.as_str()).exists());
     drop(boxed);
     runtime.destroy(&id).unwrap();
     assert!(runtime.runtime_log(&id).is_err(), "the box's log survived");
@@ -682,6 +850,15 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
     assert!(
         residue.is_empty(),
         "secret value on disk after destroy: {residue:?}"
+    );
+    let residue = files_containing(&msb_home(), SIZED_MARKER.as_bytes());
+    assert!(
+        residue.is_empty(),
+        "sized secret value on disk after destroy: {residue:?}"
+    );
+    assert!(
+        !box_lock(&msb_home(), id.as_str()).exists(),
+        "the box home's lock file survived destroy"
     );
 
     assert_eq!(snapshot(&worktree_path), host_before);

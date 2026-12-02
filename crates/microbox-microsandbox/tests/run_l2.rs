@@ -92,27 +92,33 @@ fn repo(dir: &Dir) -> PathBuf {
 }
 
 fn request(dir: &Dir, task: &str, profiles: &[&str]) -> RunRequest {
+    request_in(&dir.0, &repo(dir), task, profiles)
+}
+
+/// A request whose events, state and worktrees live in `dir`, with the base commit `HEAD` of
+/// `repo`.
+fn request_in(dir: &Path, repo: &Path, task: &str, profiles: &[&str]) -> RunRequest {
     RunRequest {
         task: AgentCommand::new(task),
         policy: PolicyRequest {
             profiles: profiles.iter().map(|p| (*p).to_owned()).collect(),
             ..PolicyRequest::default()
         },
-        events_dir: dir.0.join("events"),
+        events_dir: dir.join("events"),
         kvm: KvmProbe::default(),
         secrets: SecretProviders {
             env: HostEnv::from_vars([("CLAUDE_CODE_OAUTH_TOKEN", SECRET_VALUE)]),
             ..SecretProviders::default()
         },
         hook_timeout: DEFAULT_HOOK_TIMEOUT,
-        state_dir: dir.0.join("state"),
+        state_dir: dir.join("state"),
         limits: Limits::default(),
         workspace: WorkspaceRequest {
             base: BaseCommit {
-                repo: repo(dir),
+                repo: repo.to_path_buf(),
                 rev: "HEAD".to_owned(),
             },
-            worktrees_dir: dir.0.join("worktrees"),
+            worktrees_dir: dir.join("worktrees"),
         },
         image: ImageRequest {
             choice: ImageChoice::Pinned(IMAGE.to_owned()),
@@ -191,37 +197,186 @@ fn an_offline_box_records_the_denied_lookup_as_an_event() {
 
 #[test]
 fn the_guest_sees_only_the_placeholder_and_no_value_survives_the_run() {
+    // INV-20 as the agent sees it: through the entrypoint, as user `agent`. The variable holds
+    // a placeholder, no environment the agent can read holds the value (a grep that cannot
+    // read a file exits 2, which never counts as clean; /proc/1/environ, root's, is covered
+    // as root by the contract test). Each failure has its own exit code.
     let dir = Dir::new("secret");
     let outcome = run_l2(request(
         &dir,
         &format!(
-            "[ -n \"$CLAUDE_CODE_OAUTH_TOKEN\" ] && ! env | grep -q '{SECRET_VALUE}' && \
-             ! grep -q '{SECRET_VALUE}' /proc/self/environ /proc/1/environ"
+            r#"[ "$(id -un)" = agent ] || exit 11
+               case "$CLAUDE_CODE_OAUTH_TOKEN" in
+                 microbox-placeholder-claude_code_oauth_token-*) ;;
+                 *) exit 12 ;;
+               esac
+               env | grep -q -F '{SECRET_VALUE}' && exit 13
+               grep -q -a -F "$CLAUDE_CODE_OAUTH_TOKEN" /proc/self/environ || exit 14
+               grep -q -a -F '{SECRET_VALUE}' /proc/self/environ
+               [ $? -eq 1 ] || exit 15
+               for f in /proc/[0-9]*/environ; do
+                 [ -r "$f" ] || continue
+                 grep -q -a -F '{SECRET_VALUE}' "$f" 2>/dev/null && exit 16
+               done
+               exit 0"#
         ),
         &["llm-anthropic"],
     ));
     assert_eq!(outcome.status, RunStatus::Succeeded, "{:?}", outcome.status);
+    assert!(
+        !events(&outcome)
+            .iter()
+            .any(|e| e["type"] == "login_state_found"),
+        "the signed base image holds login state (INV-24)"
+    );
+    assert_no_secret_residue(&dir);
+}
+
+/// Set in the child process of [`no_secret_value_survives_a_killed_cli`]: the directory its
+/// run uses.
+const CRASH_CHILD: &str = "MICROBOX_L2_CRASH_CHILD";
+
+/// INV-23 after a CLI crash: a run is killed (SIGKILL) while its agent runs, so nothing of it
+/// cleans up. Its box record is removed as well, as when the CLI dies between starting the box
+/// and recording it: only the runtime's own leftover detection can find the box home then. The
+/// next run must destroy that home (with the secret value in its catalog) and the worktree
+/// before it starts its own box.
+///
+/// The killed run is this same test binary, started again with only this test selected and
+/// [`CRASH_CHILD`] set: in that process the test runs the doomed run instead.
+#[test]
+fn no_secret_value_survives_a_killed_cli() {
+    if let Some(child_dir) = std::env::var_os(CRASH_CHILD) {
+        let dir = PathBuf::from(child_dir);
+        let outcome = run_l2(request_in(
+            &dir,
+            &dir.join("repo"),
+            "sleep 600",
+            &["llm-anthropic"],
+        ));
+        panic!("the doomed run was not killed: {:?}", outcome.status);
+    }
+    require_kvm();
+    let dir = Dir::new("secret-crash");
+    let repo = repo(&dir);
+    let msb_home = msb_home();
+
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "no_secret_value_survives_a_killed_cli",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CRASH_CHILD, &dir.0)
+        .spawn()
+        .unwrap();
+    // Wait until the doomed run's box is up and recorded, i.e. its agent runs.
+    let records = dir.0.join("state").join("boxes");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    let record = loop {
+        let found = std::fs::read_dir(&records).ok().and_then(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|x| x == "box"))
+        });
+        if let Some(record) = found {
+            break record;
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("the doomed run ended on its own: {status}");
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the doomed run did not start its box"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    // Let the agent start (the record is written right after the box started).
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    let box_id = std::fs::read_to_string(&record).unwrap();
+    let home = microbox_microsandbox::box_home(&msb_home, box_id.trim());
+    std::fs::remove_file(&record).unwrap();
+    // Positive control: the killed run left its home behind, with the value in it.
+    assert!(home.exists(), "the killed run left no box home");
+    assert!(
+        !grep_secret(&[&home]).is_empty(),
+        "the residue check has no positive control: the value is not in {}",
+        home.display()
+    );
+    let leftover_worktrees: Vec<PathBuf> = std::fs::read_dir(dir.0.join("worktrees"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    assert_eq!(
+        leftover_worktrees.len(),
+        1,
+        "the killed run left no worktree"
+    );
+
+    let outcome = run_l2(request_in(&dir.0, &repo, "true", &["llm-anthropic"]));
+
+    assert_eq!(outcome.status, RunStatus::Succeeded, "{:?}", outcome.status);
+    assert!(
+        !home.exists(),
+        "the killed run's box home survived the next run"
+    );
+    assert!(
+        !microbox_microsandbox::box_lock(&msb_home, box_id.trim()).exists(),
+        "the killed run's lock file survived the next run"
+    );
+    assert!(
+        !leftover_worktrees[0].exists(),
+        "the killed run's worktree survived the next run"
+    );
+    let worktrees = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["worktree", "list", "--porcelain"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&worktrees.stdout)
+            .lines()
+            .filter(|l| l.starts_with("worktree "))
+            .count(),
+        1,
+        "the killed run's worktree is still registered"
+    );
     assert_no_secret_residue(&dir);
 }
 
 /// INV-23: no file under the microsandbox home (every box home, catalog databases with their
 /// WAL and SHM files, logs, image cache) or the run's directories holds the secret value.
 fn assert_no_secret_residue(dir: &Dir) {
-    let home = std::env::var_os("MSB_HOME")
+    let found = grep_secret(&[&msb_home(), &dir.0]);
+    assert!(
+        found.is_empty(),
+        "secret value on disk after the run (INV-23): {found}"
+    );
+}
+
+fn msb_home() -> PathBuf {
+    std::env::var_os("MSB_HOME")
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap()).join(".microsandbox"));
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap()).join(".microsandbox"))
+}
+
+/// The files under `paths` that hold the secret value, one per line.
+fn grep_secret(paths: &[&Path]) -> String {
     let output = Command::new("grep")
         .args(["-r", "-l", "-a", "-F", SECRET_VALUE])
-        .arg(&home)
-        .arg(&dir.0)
+        .args(paths)
         .output()
         .unwrap();
-    assert!(
-        output.stdout.is_empty(),
-        "secret value on disk after the run (INV-23): {}",
-        String::from_utf8_lossy(&output.stdout)
-    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 #[test]
