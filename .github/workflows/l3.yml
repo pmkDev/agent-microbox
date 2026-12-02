@@ -2,12 +2,19 @@
 # signed microbox-claude image solves every task of tests/l3/tasks in a box, through the
 # real microbox binary; the patch is applied in a clean checkout and the task's checks run.
 #
-# Runs on main and by manual dispatch only, never on pull requests: the job uses the
-# protected `e2e` environment (required reviewer, deployment branch main), which holds
-# CLAUDE_CODE_OAUTH_TOKEN. The token reaches only the step that runs microbox and the step
-# that checks the artefacts for it; it never enters a box (the guest sees a placeholder,
-# INV-20). The task checks, which run agent-written code on the runner, run in a step
-# without it. Fails, never skips, when /dev/kvm is missing (INV-01).
+# Runs on main and by manual dispatch only, never on pull requests. Two jobs on two runners:
+#
+# - `claude-code` uses the protected `e2e` environment (required reviewer, deployment branch
+#   main), which holds CLAUDE_CODE_OAUTH_TOKEN. The token reaches only the step that runs
+#   microbox and the redaction check; it never enters a box (the guest sees a placeholder,
+#   INV-20). No agent-written code runs in this job: the `l3` test validates the patch but
+#   never executes it.
+# - `checks` runs on a fresh runner that never had the token. It downloads the patches and
+#   runs the task checks, which execute agent-written code. Steps of one job share a runner
+#   (same user, passwordless sudo, background processes survive until the job ends), so
+#   agent code must never run in a job that holds, or later receives, the token.
+#
+# Fails, never skips, when /dev/kvm is missing (INV-01).
 name: l3
 
 on:
@@ -69,7 +76,7 @@ jobs:
         run: |
           set -o pipefail
           cosign version
-          cargo test --locked -p microbox-cli --features l3 --test l3 --test l3_checks --no-run
+          cargo test --locked -p microbox-cli --features l3 --test l3 --no-run
 
       # The only step besides the redaction check that sees the token. The microbox
       # profile llm-anthropic reads it from this environment variable (source "env").
@@ -84,18 +91,10 @@ jobs:
           mkdir -p "$MICROBOX_L3_OUT"
           cargo test --locked -p microbox-cli --features l3 --test l3 -- --nocapture --test-threads=1 2>&1 | tee "$MICROBOX_L3_OUT/test-output.txt"
 
-      # The checks run code the agent wrote, on this runner. This step never has the token
-      # (the test fails if it is set); see docs/limits.md.
-      - name: Check the outcome of every task (no token)
-        if: steps.solve.outcome == 'success'
-        env:
-          MICROBOX_L3_OUT: ${{ runner.temp }}/l3-artefacts
-        run: |
-          set -o pipefail
-          cargo test --locked -p microbox-cli --features l3 --test l3_checks -- --nocapture 2>&1 | tee "$MICROBOX_L3_OUT/checks-output.txt"
-
       # INV-22: the artefacts are uploaded only when the token value is in none of them.
-      # The value is compared, never printed.
+      # The value is compared, never printed, and never put on a command line (it would be
+      # readable in /proc/<pid>/cmdline): printf is a shell builtin, grep reads it from a
+      # file that only this user can read and that is removed right after.
       - name: Redaction check of the artefacts
         id: redaction
         if: success() || failure()
@@ -107,7 +106,10 @@ jobs:
           test -n "$CLAUDE_CODE_OAUTH_TOKEN" || { echo "::error::no token to check against"; exit 1; }
           test -d "$OUT" || { echo "::error::no artefacts were written"; exit 1; }
           find "$OUT" -type f -printf '%s %P\n'
-          leaks=$(grep -r -l -a -F -e "$CLAUDE_CODE_OAUTH_TOKEN" "$OUT" || true)
+          pattern="$(umask 077; mktemp)"
+          printf '%s\n' "$CLAUDE_CODE_OAUTH_TOKEN" > "$pattern"
+          leaks=$(grep -r -l -a -F -f "$pattern" "$OUT" || true)
+          rm -f "$pattern"
           if [ -n "$leaks" ]; then
             echo "::error::the token value is in the artefacts (INV-22); nothing is uploaded"
             echo "$leaks"
@@ -115,7 +117,8 @@ jobs:
           fi
           echo "no token value in the artefacts"
 
-      - name: Upload events and summary
+      # Events, summary and the patches; the `checks` job runs the patches on its own runner.
+      - name: Upload events, summary and patches
         if: (success() || failure()) && steps.redaction.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -133,3 +136,28 @@ jobs:
             echo "::error::a microbox sandbox directory survived the L3 run (INV-23)"
             exit 1
           fi
+
+  # Runs agent-written code (the task checks) on a fresh runner that never had the token:
+  # no `environment`, no secrets. Only the patches arrive, as the artefact of `claude-code`.
+  checks:
+    needs: claude-code
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: l3-events-and-summary
+          path: ${{ runner.temp }}/l3-artefacts
+
+      - name: Check the outcome of every task
+        env:
+          MICROBOX_L3_OUT: ${{ runner.temp }}/l3-artefacts
+        run: |
+          set -o pipefail
+          cargo test --locked -p microbox-cli --features l3 --test l3_checks -- --nocapture 2>&1 | tee "$RUNNER_TEMP/checks-output.txt"

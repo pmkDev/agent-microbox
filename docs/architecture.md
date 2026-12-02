@@ -110,7 +110,7 @@ Box start contract: images start as root; `/usr/local/bin/microbox-entrypoint` a
 |---|---|---|
 | L1 unit | nothing | every push, anywhere |
 | L2 integration | KVM, microsandbox 0.8.4 | every PR and `main` (`.github/workflows/l2.yml`), GitHub-hosted `ubuntu-latest`; fails without KVM. `cargo test -p microbox-microsandbox --features l2` |
-| L3 end-to-end | KVM + model credential | `main` and manual dispatch, behind a protected environment (`.github/workflows/l3.yml`, environment `e2e`). Claude Code in `microbox-claude` solves the tasks stored as data in `tests/l3/tasks/` on fixture repositories in `tests/l3/fixtures/`; the patch is applied in a clean checkout and the task's checks run there, in a step without the token. `cargo test -p microbox-cli --features l3 --test l3`, then `--test l3_checks`; the L1 test `l3_tasks` proves every task against a known-good patch |
+| L3 end-to-end | KVM + model credential | `main` and manual dispatch, behind a protected environment (`.github/workflows/l3.yml`, environment `e2e`). Claude Code in `microbox-claude` solves the tasks stored as data in `tests/l3/tasks/` on fixture repositories in `tests/l3/fixtures/`; the patch is applied in a clean checkout and the task's checks run there, in a separate job on a fresh runner that never had the token (agent code must never share a runner with it). `cargo test -p microbox-cli --features l3 --test l3`, then `--test l3_checks`; the L1 test `l3_tasks` proves every task against a known-good patch |
 
 ## Milestones
 

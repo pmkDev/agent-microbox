@@ -1,8 +1,9 @@
 //! L3, second half: the expected outcome of every task, from the patch Claude Code produced in
 //! the `l3` test (`$MICROBOX_L3_OUT/<task>/run.patch`).
 //!
-//! The checks run code the agent wrote, on the host. So this is its own test, run in a CI step
-//! that never had the model token: the `l3` process holds it in its environment, where code it
+//! The checks run code the agent wrote, on the host. So this is its own test, run in a CI job
+//! on a fresh runner that never had the model token (steps of one job share a runner, so a
+//! separate step would not do): the `l3` process holds it in its environment, where code it
 //! starts could read it from `/proc`. For each task: rebuild the fixture repository, apply the
 //! patch in a clean checkout of the base commit with hooks disabled (INV-33), require that it
 //! touches only the expected paths, then run the checks (empty environment, timeout).
