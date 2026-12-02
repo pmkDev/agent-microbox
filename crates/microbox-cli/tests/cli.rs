@@ -412,3 +412,94 @@ fn help_exits_successfully() {
             .contains("microbox run")
     );
 }
+
+/// The one-line JSON error object `--json` prints when a command fails before it has a result
+/// of its own (documented in docs/configuration.md, "Errors with `--json`").
+fn json_error(out: &Output, code: i32, status: &str) -> serde_json::Value {
+    assert_eq!(out.status.code(), Some(code), "{out:?}");
+    let stdout = String::from_utf8(out.stdout.clone()).unwrap();
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    let error: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(error["schema_version"], 1, "{error}");
+    assert_eq!(error["status"], status, "{error}");
+    assert_eq!(error["exit_code"], code, "{error}");
+    assert!(
+        error["error"].as_str().is_some_and(|e| !e.is_empty()),
+        "{error}"
+    );
+    error
+}
+
+#[test]
+fn a_usage_error_with_json_prints_the_error_object() {
+    for args in [
+        &["run", "--json", "--no-such-option"][..],
+        &["run", "--json"][..],
+        &["stop", "--json"][..],
+        &["events", "--json"][..],
+        &["no-such-command", "--json"][..],
+    ] {
+        let out = microbox(args);
+        let error = json_error(&out, 2, "usage");
+        assert!(
+            !String::from_utf8(out.stdout).unwrap().contains("Usage:"),
+            "{args:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_state_dir_with_json_prints_the_error_object() {
+    for args in [
+        &["run", "--task", "echo hello", "--json"][..],
+        &["stop", "--all", "--json"][..],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_microbox"))
+            .args(args)
+            .env_remove("HOME")
+            .env_remove("XDG_STATE_HOME")
+            .output()
+            .unwrap();
+        let error = json_error(&out, 2, "usage");
+        assert!(
+            error["error"].as_str().unwrap().contains("state directory"),
+            "{args:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn events_errors_with_json_print_the_error_object() {
+    let dir = temp_dir("events-json-errors");
+    let unknown = microbox(&[
+        "events",
+        "no-such-run",
+        "--events-dir",
+        dir.to_str().unwrap(),
+        "--json",
+    ]);
+    json_error(&unknown, 2, "usage");
+
+    std::fs::write(dir.join(format!("{EVENTS_RUN}.jsonl")), "not json\n").unwrap();
+    let corrupt = microbox(&[
+        "events",
+        EVENTS_RUN,
+        "--events-dir",
+        dir.to_str().unwrap(),
+        "--json",
+    ]);
+    json_error(&corrupt, 1, "internal_error");
+
+    // The event file is a directory: it exists but cannot be read.
+    let unreadable = dir.join("unreadable");
+    std::fs::create_dir_all(unreadable.join(format!("{EVENTS_RUN}.jsonl"))).unwrap();
+    let out = microbox(&[
+        "events",
+        EVENTS_RUN,
+        "--events-dir",
+        unreadable.to_str().unwrap(),
+        "--json",
+    ]);
+    json_error(&out, 1, "internal_error");
+    let _ = std::fs::remove_dir_all(&dir);
+}

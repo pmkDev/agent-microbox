@@ -92,6 +92,21 @@ impl ExitCode {
             ExitCode::LoginStateFound => 10,
         }
     }
+
+    /// The one-line JSON error object a command prints with `--json` when it fails before it
+    /// has a result of its own (no run, stop report or events report):
+    /// `{"schema_version":1,"status":"<name>","exit_code":<code>,"error":"..."}`. `error` must
+    /// not hold a secret value: callers pass messages from before any value is loaded, or
+    /// redacted ones.
+    pub fn error_json(self, error: &str) -> String {
+        serde_json::json!({
+            "schema_version": EVENT_SCHEMA_VERSION,
+            "status": self.name(),
+            "exit_code": self.code(),
+            "error": error,
+        })
+        .to_string()
+    }
 }
 
 /// How a run ended.
@@ -258,13 +273,7 @@ impl RunOutcome {
         // Serializing plain strings and integers into a String cannot fail; the fallback keeps
         // the output machine-readable should that ever change.
         serde_json::to_string(&summary).unwrap_or_else(|e| {
-            serde_json::json!({
-                "schema_version": EVENT_SCHEMA_VERSION,
-                "status": "internal_error",
-                "exit_code": ExitCode::InternalError.code(),
-                "error": format!("cannot serialize summary: {e}"),
-            })
-            .to_string()
+            ExitCode::InternalError.error_json(&format!("cannot serialize summary: {e}"))
         })
     }
 }

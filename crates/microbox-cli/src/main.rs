@@ -18,7 +18,8 @@ use microbox_microsandbox::MicrosandboxRuntime;
 use crate::args::{Command, EventsArgs, RunArgs, StopArgs, USAGE};
 
 fn main() -> ProcessExitCode {
-    let code = match args::parse(std::env::args().skip(1)) {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let code = match args::parse(argv.iter().cloned()) {
         Ok(Command::Help) => {
             print!("{USAGE}");
             ExitCode::Success
@@ -26,12 +27,26 @@ fn main() -> ProcessExitCode {
         Ok(Command::Run(run_args)) => run_command(run_args),
         Ok(Command::StopAll(stop_args)) => stop_command(stop_args),
         Ok(Command::Events(events_args)) => events_command(events_args),
+        // Arguments that do not parse have no `json` field to read; any `--json` among them
+        // asks for the error object.
+        Err(e) if argv.iter().any(|a| a == "--json") => fail(true, ExitCode::Usage, &e),
         Err(e) => {
             eprintln!("microbox: {e}\n\n{USAGE}");
             ExitCode::Usage
         }
     };
     ProcessExitCode::from(code.code())
+}
+
+/// Reports a failure that happened before the command had a result of its own: the error on
+/// stderr and, with `--json`, the documented error object on stdout. Only for messages that
+/// cannot hold a secret value (no value is loaded outside `run`).
+fn fail(json: bool, code: ExitCode, error: &str) -> ExitCode {
+    if json {
+        println!("{}", code.error_json(error));
+    }
+    eprintln!("microbox: {error}");
+    code
 }
 
 /// The host-wide state directory: `$XDG_STATE_HOME/microbox`, else `~/.local/state/microbox`.
@@ -51,20 +66,14 @@ fn state_dir(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
 }
 
 /// The runtime adapter. Creating it starts no box and reads no runtime state.
-fn host_runtime() -> Result<MicrosandboxRuntime, ExitCode> {
-    MicrosandboxRuntime::new().map_err(|e| {
-        eprintln!("microbox: {e}");
-        ExitCode::InternalError
-    })
+fn host_runtime() -> Result<MicrosandboxRuntime, String> {
+    MicrosandboxRuntime::new().map_err(|e| e.to_string())
 }
 
 fn run_command(args: RunArgs) -> ExitCode {
     let state_dir = match state_dir(args.state_dir) {
         Ok(dir) => dir,
-        Err(e) => {
-            eprintln!("microbox: {e}");
-            return ExitCode::Usage;
-        }
+        Err(e) => return fail(args.json, ExitCode::Usage, &e),
     };
     // The workspace comes from the same base commit as the project policy; without `--base`,
     // from HEAD of the repository in the current directory.
@@ -74,10 +83,7 @@ fn run_command(args: RunArgs) -> ExitCode {
     });
     let pinned = match PinnedImages::builtin() {
         Ok(pinned) => pinned,
-        Err(e) => {
-            eprintln!("microbox: {e}");
-            return ExitCode::InternalError;
-        }
+        Err(e) => return fail(args.json, ExitCode::InternalError, &e.to_string()),
     };
     if let ImageChoice::Dev(reference) = &args.image {
         eprintln!(
@@ -117,7 +123,7 @@ fn run_command(args: RunArgs) -> ExitCode {
     };
     let runtime = match host_runtime() {
         Ok(runtime) => runtime,
-        Err(code) => return code,
+        Err(e) => return fail(args.json, ExitCode::InternalError, &e),
     };
     let outcome = run(request, &runtime);
     if args.json {
@@ -144,14 +150,11 @@ fn run_command(args: RunArgs) -> ExitCode {
 fn stop_command(args: StopArgs) -> ExitCode {
     let state_dir = match state_dir(args.state_dir) {
         Ok(dir) => dir,
-        Err(e) => {
-            eprintln!("microbox: {e}");
-            return ExitCode::Usage;
-        }
+        Err(e) => return fail(args.json, ExitCode::Usage, &e),
     };
     let runtime = match host_runtime() {
         Ok(runtime) => runtime,
-        Err(code) => return code,
+        Err(e) => return fail(args.json, ExitCode::InternalError, &e),
     };
     let report = stop_all(&state_dir, &runtime);
     if args.json {
@@ -174,24 +177,24 @@ fn events_command(args: EventsArgs) -> ExitCode {
     let text = match std::fs::read_to_string(&file) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!(
-                "microbox: no event file for run `{}` ({} not found)",
+            let error = format!(
+                "no event file for run `{}` ({} not found)",
                 args.run,
                 file.display()
             );
-            return ExitCode::Usage;
+            return fail(args.json, ExitCode::Usage, &error);
         }
         Err(e) => {
-            eprintln!("microbox: cannot read {}: {e}", file.display());
-            return ExitCode::InternalError;
+            let error = format!("cannot read {}: {e}", file.display());
+            return fail(args.json, ExitCode::InternalError, &error);
         }
     };
     match EventsReport::from_jsonl(&text, &args.types) {
         Ok(report) if args.json => println!("{}", report.to_json()),
         Ok(report) => print!("{}", report.to_human()),
         Err(e) => {
-            eprintln!("microbox: cannot read {}: {e}", file.display());
-            return ExitCode::InternalError;
+            let error = format!("cannot read {}: {e}", file.display());
+            return fail(args.json, ExitCode::InternalError, &error);
         }
     }
     ExitCode::Success
