@@ -43,6 +43,20 @@ impl RunId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Whether `s` has the exact shape of a generated run id (`YYYYMMDDTHHMMSSZ-<16 hex>`).
+    pub(crate) fn is_well_formed(s: &str) -> bool {
+        let b = s.as_bytes();
+        b.len() == 33
+            && b[..8].iter().all(u8::is_ascii_digit)
+            && b[8] == b'T'
+            && b[9..15].iter().all(u8::is_ascii_digit)
+            && b[15] == b'Z'
+            && b[16] == b'-'
+            && b[17..]
+                .iter()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
+    }
 }
 
 impl fmt::Display for RunId {
@@ -98,6 +112,14 @@ pub(crate) enum Event {
         reason: Option<String>,
         duration_ms: u64,
     },
+    /// Agent login state found in the workspace copy or the image; the agent did not run
+    /// (INV-24).
+    LoginStateFound {
+        /// `workspace` or `image`.
+        location: &'static str,
+        /// The paths found, at most 20.
+        paths: Vec<String>,
+    },
     /// A host-enforced limit ended the run (INV-40).
     LimitReached { limit: &'static str, limit_ms: u64 },
     RunFinished {
@@ -122,6 +144,7 @@ impl Event {
             Event::SecretViolation(_) => "secret_violation",
             Event::PatchRejected { .. } => "patch_rejected",
             Event::HookResult { .. } => "hook_result",
+            Event::LoginStateFound { .. } => "login_state_found",
             Event::LimitReached { .. } => "limit_reached",
             Event::RunFinished { .. } => "run_finished",
         }

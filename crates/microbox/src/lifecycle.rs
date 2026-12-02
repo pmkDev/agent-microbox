@@ -42,6 +42,8 @@ pub enum LifecycleError {
     State { path: PathBuf, source: io::Error },
     #[error("cannot destroy box {box_id} left over from an earlier run: {reason}")]
     LeftoverNotDestroyed { box_id: String, reason: String },
+    #[error("cannot list the runtime's boxes left over from earlier runs: {reason}")]
+    LeftoversUnknown { reason: String },
 }
 
 fn state_err(path: &Path) -> impl FnOnce(io::Error) -> LifecycleError + '_ {
@@ -98,12 +100,40 @@ pub fn running_boxes(state_dir: &Path) -> io::Result<Vec<BoxId>> {
     Ok(records(state_dir)?.into_iter().map(|r| r.box_id).collect())
 }
 
-/// Destroys every box left over from earlier runs: records whose run no longer holds them.
-/// Boxes of runs that are still running are left alone. Returns the destroyed boxes.
+/// Destroys every box left over from earlier runs: records whose run no longer holds them, then
+/// the boxes the runtime itself reports as abandoned ([`SandboxRuntime::leftovers`]), which
+/// covers a CLI killed before it could record its box. Boxes of runs that are still running are
+/// left alone. Returns the destroyed boxes.
 ///
 /// Fails closed: a leftover that cannot be destroyed stays tracked and is reported, and the run
 /// calling this starts no box.
 pub fn cleanup_leftovers(
+    state_dir: &Path,
+    runtime: &dyn SandboxRuntime,
+) -> Result<Vec<BoxId>, LifecycleError> {
+    let mut cleaned = cleanup_recorded(state_dir, runtime)?;
+    let abandoned = runtime
+        .leftovers()
+        .map_err(|e| LifecycleError::LeftoversUnknown {
+            reason: e.to_string(),
+        })?;
+    for box_id in abandoned {
+        if cleaned.contains(&box_id) {
+            continue;
+        }
+        runtime
+            .destroy(&box_id)
+            .map_err(|e| LifecycleError::LeftoverNotDestroyed {
+                box_id: box_id.as_str().to_owned(),
+                reason: e.to_string(),
+            })?;
+        cleaned.push(box_id);
+    }
+    Ok(cleaned)
+}
+
+/// Destroys the boxes of records whose run no longer holds them.
+fn cleanup_recorded(
     state_dir: &Path,
     runtime: &dyn SandboxRuntime,
 ) -> Result<Vec<BoxId>, LifecycleError> {
@@ -465,6 +495,12 @@ mod tests {
             Ok(crate::patch::UntrustedPatch::new(Vec::new()))
         }
         fn runtime_log(&self, _id: &BoxId) -> Result<Vec<String>, RuntimeError> {
+            Ok(Vec::new())
+        }
+        fn login_state(&self, _id: &BoxId) -> Result<Vec<String>, RuntimeError> {
+            Ok(Vec::new())
+        }
+        fn leftovers(&self) -> Result<Vec<BoxId>, RuntimeError> {
             Ok(Vec::new())
         }
         fn destroy(&self, id: &BoxId) -> Result<(), RuntimeError> {

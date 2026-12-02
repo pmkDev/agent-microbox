@@ -113,6 +113,61 @@ impl Drop for Workspace {
     }
 }
 
+/// The lock file a run holds while its worktree `<worktrees_dir>/<run_id>` exists.
+pub(crate) fn worktree_lock(worktrees_dir: &Path, run_id: &str) -> PathBuf {
+    worktrees_dir.join(format!("{run_id}.lock"))
+}
+
+/// Removes the worktrees of runs that ended without removing them (a killed CLI): every
+/// `<worktrees_dir>/<run_id>` whose lock no live run holds, and lock files without a worktree.
+/// Entries not named like a run id are never touched. The removed worktrees are unregistered
+/// from `repo`; a leftover of another repository is removed from disk and stays registered
+/// there until git prunes it. Returns the removed worktree paths.
+pub(crate) fn remove_abandoned_worktrees(
+    worktrees_dir: &Path,
+    repo: &Path,
+) -> Result<Vec<PathBuf>, WorkspaceError> {
+    let entries = match std::fs::read_dir(worktrees_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io_err("read the worktrees directory")(e)),
+    };
+    let mut run_ids = std::collections::BTreeSet::new();
+    for entry in entries {
+        let entry = entry.map_err(io_err("read the worktrees directory"))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let id = name.strip_suffix(".lock").unwrap_or(name);
+        if crate::events::RunId::is_well_formed(id) {
+            run_ids.insert(id.to_owned());
+        }
+    }
+    let mut removed = Vec::new();
+    for id in run_ids {
+        let Some(lock) =
+            crate::owner_lock::OwnerLock::claim_abandoned(&worktree_lock(worktrees_dir, &id))
+                .map_err(io_err("claim a leftover worktree"))?
+        else {
+            continue;
+        };
+        let path = worktrees_dir.join(&id);
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => {
+                remove_worktree(repo, &path)?;
+                removed.push(path);
+            }
+            // Never follow anything else; git is not asked about it either.
+            Ok(_) => {
+                std::fs::remove_file(&path).map_err(io_err("remove a leftover entry"))?;
+                removed.push(path);
+            }
+            Err(_) => {}
+        }
+        lock.release().map_err(io_err("remove a leftover lock"))?;
+    }
+    Ok(removed)
+}
+
 /// Applies `patch` in a new clean checkout of `base` at `dest` (which must not exist), with git
 /// hooks disabled, and stages the result for review. Never touches the directory the box saw.
 /// On failure nothing is left at `dest`.

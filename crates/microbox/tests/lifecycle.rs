@@ -278,3 +278,130 @@ fn a_leftover_that_cannot_be_destroyed_stops_the_next_run_before_it_starts_a_box
     assert!(outcome.status.error().unwrap().contains("box-left"));
     assert!(!next.started());
 }
+
+#[test]
+fn boxes_the_runtime_holds_without_a_live_owner_are_destroyed_before_the_next_run_starts() {
+    // A CLI killed between starting its box and recording it leaves runtime state (with the
+    // secret value) but no record behind; only the runtime itself knows it (INV-23, INV-42).
+    let dir = TempDir::new("lc-orphan");
+    let runtime = FakeRuntime::new(Script {
+        leftovers: Ok(vec!["box-orphan".to_owned()]),
+        box_id: "box-new".to_owned(),
+        ..Script::default()
+    });
+
+    let outcome = run(request(&dir, kvm_present(&dir)), &runtime);
+
+    assert_eq!(outcome.status, RunStatus::Succeeded);
+    assert_eq!(
+        runtime.destroyed_ids(),
+        [BoxId::new("box-orphan"), BoxId::new("box-new")]
+    );
+    let orphan_gone =
+        runtime.time_of(|c| matches!(c, Call::Destroy(id) if id.as_str() == "box-orphan"));
+    let new_started = runtime.time_of(|c| matches!(c, Call::Start(_)));
+    assert!(orphan_gone < new_started);
+}
+
+#[test]
+fn a_runtime_that_cannot_tell_its_leftovers_stops_the_run_before_it_starts_a_box() {
+    let dir = TempDir::new("lc-orphan-unknown");
+    let runtime = FakeRuntime::new(Script {
+        leftovers: Err("cannot read the runtime home".to_owned()),
+        ..Script::default()
+    });
+
+    let outcome = run(request(&dir, kvm_present(&dir)), &runtime);
+
+    assert_eq!(outcome.exit_code(), ExitCode::InternalError);
+    assert!(
+        outcome
+            .status
+            .error()
+            .unwrap()
+            .contains("cannot read the runtime home")
+    );
+    assert!(!runtime.started());
+}
+
+#[test]
+fn an_abandoned_box_the_runtime_cannot_destroy_stops_the_run_before_it_starts_a_box() {
+    let dir = TempDir::new("lc-orphan-stuck");
+    let runtime = FakeRuntime::new(Script {
+        leftovers: Ok(vec!["box-orphan".to_owned()]),
+        destroy: Err("runtime gone".to_owned()),
+        ..Script::default()
+    });
+
+    let outcome = run(request(&dir, kvm_present(&dir)), &runtime);
+
+    assert_eq!(outcome.exit_code(), ExitCode::InternalError);
+    assert!(outcome.status.error().unwrap().contains("box-orphan"));
+    assert!(!runtime.started());
+}
+
+#[test]
+fn a_worktree_left_by_a_crashed_run_is_removed_when_the_next_run_starts() {
+    let dir = TempDir::new("lc-worktree-left");
+    let req = request(&dir, kvm_present(&dir));
+    let repo = req.workspace.base.repo.clone();
+    let worktrees = req.workspace.worktrees_dir.clone();
+    // What a killed CLI leaves: a registered worktree under a run id, nobody holding it.
+    let left = worktrees.join("20261201T000000Z-00000000000000aa");
+    support::git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            "-q",
+            left.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    // Not a run's worktree: never touched.
+    let foreign = worktrees.join("not-a-run");
+    std::fs::create_dir_all(&foreign).unwrap();
+    assert_eq!(worktree_count(&repo), 2);
+
+    let runtime = FakeRuntime::new(Script::default());
+    let outcome = run(req, &runtime);
+
+    assert_eq!(outcome.status, RunStatus::Succeeded);
+    assert!(!left.exists(), "the leftover worktree survived");
+    assert_eq!(worktree_count(&repo), 1, "the leftover is still registered");
+    assert!(foreign.exists());
+}
+
+#[test]
+fn the_worktree_of_a_run_that_is_still_running_is_left_alone() {
+    let dir = TempDir::new("lc-worktree-live");
+    let live = hanging("box-live");
+    let req = request(&dir, kvm_present(&dir));
+    let worktrees = req.workspace.worktrees_dir.clone();
+    let handle = {
+        let rt = Arc::clone(&live);
+        std::thread::spawn(move || run(req, &*rt))
+    };
+    live.wait_until_exec(WAIT);
+    let live_worktrees: Vec<_> = std::fs::read_dir(&worktrees)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_dir())
+        .collect();
+    assert_eq!(live_worktrees.len(), 1);
+
+    let next = FakeRuntime::new(Script {
+        box_id: "box-next".to_owned(),
+        ..Script::default()
+    });
+    let outcome = run(request(&dir, kvm_present(&dir)), &next);
+
+    assert_eq!(outcome.status, RunStatus::Succeeded);
+    assert!(
+        live_worktrees[0].exists(),
+        "the live run's worktree was removed"
+    );
+    stop_all(&dir.path().join("state"), &*live);
+    handle.join().unwrap();
+}

@@ -7,6 +7,7 @@ use serde::Serialize;
 use crate::events::{EVENT_SCHEMA_VERSION, RunId};
 use crate::image::ImageRejection;
 use crate::limits::LimitKind;
+use crate::login_state::LoginStateLocation;
 use crate::patch::PatchRejection;
 use crate::policy::PolicyError;
 use crate::preflight::PreflightError;
@@ -37,11 +38,14 @@ pub enum ExitCode {
     /// The image is not pinned, its signature identity is not the release workflow on `main`,
     /// or `--dev-image` was given in CI (INV-02). No box was started.
     ImageRejected,
+    /// Agent login state was found in the workspace copy (no box was started) or in the image
+    /// (the box was destroyed before the workspace went in or the agent ran) (INV-24).
+    LoginStateFound,
 }
 
 impl ExitCode {
     /// Every exit code, in numeric order.
-    pub const ALL: [ExitCode; 10] = [
+    pub const ALL: [ExitCode; 11] = [
         ExitCode::Success,
         ExitCode::InternalError,
         ExitCode::Usage,
@@ -52,6 +56,7 @@ impl ExitCode {
         ExitCode::AgentFailed,
         ExitCode::HookBlocked,
         ExitCode::ImageRejected,
+        ExitCode::LoginStateFound,
     ];
 
     /// Stable machine-readable name, as documented.
@@ -67,6 +72,7 @@ impl ExitCode {
             ExitCode::AgentFailed => "agent_failed",
             ExitCode::HookBlocked => "hook_blocked",
             ExitCode::ImageRejected => "image_rejected",
+            ExitCode::LoginStateFound => "login_state_found",
         }
     }
 
@@ -83,6 +89,7 @@ impl ExitCode {
             ExitCode::AgentFailed => 7,
             ExitCode::HookBlocked => 8,
             ExitCode::ImageRejected => 9,
+            ExitCode::LoginStateFound => 10,
         }
     }
 }
@@ -112,6 +119,12 @@ pub enum RunStatus {
     PatchRejected(PatchRejection),
     /// The image was refused (INV-02); no box was started.
     ImageRejected(ImageRejection),
+    /// Agent login state was found where it must never be (INV-24); the agent did not run.
+    LoginStateFound {
+        location: LoginStateLocation,
+        /// The paths found (relative in the workspace, absolute in the image), at most 20.
+        paths: Vec<String>,
+    },
     /// The runtime or the CLI failed unexpectedly.
     InternalError(String),
 }
@@ -128,6 +141,7 @@ impl RunStatus {
             RunStatus::LimitReached(_) => "limit_reached",
             RunStatus::PatchRejected(_) => "patch_rejected",
             RunStatus::ImageRejected(_) => "image_rejected",
+            RunStatus::LoginStateFound { .. } => "login_state_found",
             RunStatus::InternalError(_) => "internal_error",
         }
     }
@@ -143,6 +157,7 @@ impl RunStatus {
             RunStatus::LimitReached(_) => ExitCode::LimitReached,
             RunStatus::PatchRejected(_) => ExitCode::PatchRejected,
             RunStatus::ImageRejected(_) => ExitCode::ImageRejected,
+            RunStatus::LoginStateFound { .. } => ExitCode::LoginStateFound,
             RunStatus::InternalError(_) => ExitCode::InternalError,
         }
     }
@@ -154,6 +169,10 @@ impl RunStatus {
     pub(crate) fn redacted(self, redactor: &Redactor) -> Self {
         match self {
             RunStatus::InternalError(e) => RunStatus::InternalError(redactor.redact(&e)),
+            RunStatus::LoginStateFound { location, paths } => RunStatus::LoginStateFound {
+                location,
+                paths: paths.iter().map(|p| redactor.redact(p)).collect(),
+            },
             RunStatus::ImageRejected(r) => RunStatus::ImageRejected(r.redacted(redactor)),
             RunStatus::HookBlocked { command, reason } => RunStatus::HookBlocked {
                 command: command.iter().map(|c| redactor.redact(c)).collect(),
@@ -181,6 +200,11 @@ impl RunStatus {
             }
             RunStatus::PatchRejected(r) => Some(r.to_string()),
             RunStatus::ImageRejected(r) => Some(r.to_string()),
+            RunStatus::LoginStateFound { location, paths } => Some(format!(
+                "agent login state in the {} (INV-24): {}",
+                location.as_str(),
+                paths.join(", ")
+            )),
             RunStatus::InternalError(e) => Some(e.clone()),
         }
     }

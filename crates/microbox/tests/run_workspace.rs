@@ -72,6 +72,7 @@ fn the_workspace_is_copied_in_after_start_and_the_patch_collected_before_destroy
             .into_iter()
             .map(|c| match c {
                 Call::Start(_) => "start",
+                Call::LoginState => "login_state",
                 Call::CopyIn => "copy_in",
                 Call::Exec(_) => "exec",
                 Call::CollectPatch { .. } => "collect_patch",
@@ -81,6 +82,7 @@ fn the_workspace_is_copied_in_after_start_and_the_patch_collected_before_destroy
             .collect::<Vec<_>>(),
         [
             "start",
+            "login_state",
             "copy_in",
             "exec",
             "collect_patch",

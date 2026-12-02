@@ -10,13 +10,15 @@ use crate::hooks::{self, HookCommand, HookKind, Verdict};
 use crate::image::{BootImage, ImageRejection, ImageRequest, SIGNATURE_IDENTITY};
 use crate::lifecycle::{self, Ended, RunningBox, Slot};
 use crate::limits::Limits;
+use crate::login_state::{self, LoginStateLocation};
 use crate::outcome::{RunOutcome, RunStatus};
+use crate::owner_lock::OwnerLock;
 use crate::patch::{UntrustedPatch, validate_patch};
 use crate::policy::{BaseCommit, EffectivePolicy, PolicyRequest};
 use crate::preflight::{self, KvmProbe, PINNED_RUNTIME_VERSION};
 use crate::runtime::{BoxId, BoxSpec, SandboxRuntime};
 use crate::secrets::{Redactor, SecretProviders};
-use crate::workspace::Workspace;
+use crate::workspace::{self, Workspace};
 
 /// Everything one run needs from its caller.
 #[derive(Debug, Clone)]
@@ -357,17 +359,78 @@ fn with_workspace(
     let _slot = Slot::acquire(&request.state_dir, spec.limits.parallel_boxes)
         .map_err(|e| RunStatus::InternalError(e.to_string()))?;
     let ws = &request.workspace;
+    workspace::remove_abandoned_worktrees(&ws.worktrees_dir, &ws.base.repo).map_err(|e| {
+        RunStatus::InternalError(format!("cannot remove a leftover workspace: {e}"))
+    })?;
+    std::fs::create_dir_all(&ws.worktrees_dir).map_err(|e| {
+        RunStatus::InternalError(format!("cannot create {}: {e}", ws.worktrees_dir.display()))
+    })?;
+    // Held while the worktree exists, so that no other run takes it for a leftover.
+    let lock_path = workspace::worktree_lock(&ws.worktrees_dir, run_id.as_str());
+    let lock = OwnerLock::create(&lock_path).map_err(|e| {
+        RunStatus::InternalError(format!("cannot lock {}: {e}", lock_path.display()))
+    })?;
     let path = ws.worktrees_dir.join(run_id.as_str());
-    let workspace = Workspace::create(&ws.base.repo, &ws.base.rev, &path)
-        .map_err(|e| RunStatus::InternalError(format!("cannot create the workspace: {e}")))?;
-    let result = pre_start(hooks, log)
+    let workspace = match Workspace::create(&ws.base.repo, &ws.base.rev, &path) {
+        Ok(workspace) => workspace,
+        Err(e) => {
+            let _ = lock.release();
+            return Err(RunStatus::InternalError(format!(
+                "cannot create the workspace: {e}"
+            )));
+        }
+    };
+    let result = refuse_login_state(&workspace, log)
+        .and_then(|()| pre_start(hooks, log))
         .and_then(|()| drive_box(request, run_id, spec, &workspace, runtime, hooks, log));
-    match workspace.remove() {
+    let removed = workspace
+        .remove()
+        .map_err(|e| e.to_string())
+        .and_then(|()| {
+            lock.release()
+                .map_err(|e| format!("cannot remove {}: {e}", lock_path.display()))
+        });
+    match removed {
         Ok(()) => result,
         // A worktree left behind is residue of the run (INV-42).
         Err(e) => Err(RunStatus::InternalError(format!(
             "cannot remove the workspace {}: {e}",
             path.display()
+        ))),
+    }
+}
+
+/// Scans the workspace copy for agent login state before any box starts (INV-24).
+fn refuse_login_state(workspace: &Workspace, log: &mut EventLog) -> Result<(), RunStatus> {
+    let paths = login_state::scan_dir(workspace.path()).map_err(|e| {
+        RunStatus::InternalError(format!("cannot scan the workspace for login state: {e}"))
+    })?;
+    record_login_state(LoginStateLocation::Workspace, paths, log)
+}
+
+/// Records `login_state_found` and refuses the run when `paths` is not empty.
+fn record_login_state(
+    location: LoginStateLocation,
+    mut paths: Vec<String>,
+    log: &mut EventLog,
+) -> Result<(), RunStatus> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    if paths.len() > login_state::MAX_REPORTED {
+        let more = paths.len() - login_state::MAX_REPORTED;
+        paths.truncate(login_state::MAX_REPORTED);
+        paths.push(format!("… and {more} more"));
+    }
+    let event = Event::LoginStateFound {
+        location: location.as_str(),
+        paths: paths.clone(),
+    };
+    match log.write(&event) {
+        Ok(_) => Err(RunStatus::LoginStateFound { location, paths }),
+        Err(e) => Err(RunStatus::InternalError(format!(
+            "cannot write event file {}: {e}",
+            log.path().display()
         ))),
     }
 }
@@ -437,6 +500,19 @@ fn drive_box(
     let mut egress: Option<Result<Vec<Violation>, String>> = None;
     let mut stopped = false;
     let result: Result<UntrustedPatch, RunStatus> = 'run: {
+        // INV-24: the image is checked before the workspace goes in and the agent runs.
+        match runtime.login_state(&id) {
+            Ok(paths) => {
+                if let Err(status) = record_login_state(LoginStateLocation::Image, paths, log) {
+                    break 'run Err(status);
+                }
+            }
+            Err(e) => {
+                break 'run Err(RunStatus::InternalError(format!(
+                    "runtime failed to scan the image for login state: {e}"
+                )));
+            }
+        }
         let mut archive = match workspace.archive() {
             Ok(archive) => archive,
             Err(e) => {

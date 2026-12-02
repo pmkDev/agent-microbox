@@ -181,6 +181,7 @@ Implemented so far:
 | `image_verified` | `image` (the pinned `<repository>@sha256:<hex>` the box boots), `identity`, `issuer` (the signature identity that was checked) |
 | `image_unverified` | `image` (the `--dev-image` reference, booted without verification) |
 | `image_rejected` | `image` (as requested: pinned name or dev reference), `reason` |
+| `login_state_found` | `location` (`workspace` or `image`), `paths` (relative paths in the workspace, absolute guest paths in the image; at most 20, then `… and N more`): agent login state found before the agent ran (INV-24, see "Login state" below) |
 | `run_finished` | `status`, `exit_code`, `error` (only when not successful), `duration_ms` |
 
 `denial` and `egress_allowed` events are parsed on the host from the runtime's own log after the agent ran (ADR-0003, INV-50); nothing the guest writes becomes an event. Each denied DNS query yields one event although the runtime logs it twice. `kind` `tcp` covers raw TCP and TLS (a TLS connection refused for its SNI names the SNI); a TCP denial whose log line has only an IP is named from known DNS answers where possible (gaps: [limits](limits.md)). Lines the parser does not recognise exactly produce no event. The envelope `ts` is when the host wrote the record. Adding these types did not change the schema version.
@@ -216,6 +217,16 @@ Part of the public interface: numbers never change, new codes are only added. `-
 | 7 | `agent_failed` | The agent inside the box exited non-zero. |
 | 8 | `hook_blocked` | A `pre-start` hook blocked the start (exit 2), failed (any other exit, signal, spawn failure) or timed out (INV-13). No box was started. |
 | 9 | `image_rejected` | The image was refused (INV-02): the name has no pinned digest in this build, its cosign signature identity is not this repository's `images.yml` on `main` (unsigned, wrongly signed, `cosign` missing or failing), or `--dev-image` was given while `CI` is set. An `image_rejected` event names the image and the reason. No box was started. |
+| 10 | `login_state_found` | Agent login state was found (INV-24): in the workspace copy (no box was started) or in the image (the box was destroyed before the workspace was copied in and before the agent ran). A `login_state_found` event names location and paths. |
+
+### Login state
+
+No interactive login or long-lived credential file of an agent or the tools it drives may enter a box (INV-24). Checked on every run, with the rules of `images/check-no-login-state.sh` (module `login_state`):
+
+- Files, at any depth: `.claude/.credentials.json`, `.codex/auth.json`, `.config/gh/hosts.yml`, `.git-credentials`, `.netrc`, `.docker/config.json`, `.config/gcloud/credentials.db`, `.config/gcloud/application_default_credentials.json`, `.aws/credentials`, and every file below `.anthropic/` or `.config/anthropic/`. Links with these names count too and are never followed.
+- Configs with account data: `.claude.json` holding `"oauthAccount"`, `"primaryApiKey"`, `"apiKey"` or `"customApiKeyResponses"`; `.npmrc` holding `_authToken`, `_auth` or `_password`.
+
+The **workspace copy** (the clean worktree of the base commit) is scanned on the host right after it is created, before the `pre-start` hooks and before any box starts. The **image** is scanned by the runtime inside the box as root right after it booted, before the workspace is copied in and the agent runs (microsandbox adapter: one `find` over the root filesystem, `/proc`, `/sys`, `/dev` and `/.msb` excluded). Either finding ends the run with `login_state_found` (exit 10); a scan that fails ends it with `internal_error`.
 
 ## Command line (walking skeleton)
 
@@ -238,7 +249,7 @@ microbox stop --all [--state-dir <dir>] [--json]
 {"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","status":"preflight_failed","exit_code":3,"events_file":".microbox-runs/20261201T221500Z-3f9a0c1d2e4b5a69.jsonl","patch_file":null,"error":"KVM is not available: ..."}
 ```
 
-`status` is one of `succeeded`, `policy_rejected`, `preflight_failed`, `hook_blocked`, `agent_failed`, `limit_reached`, `patch_rejected`, `image_rejected`, `internal_error`. `error` is `null` on success. `patch_file` is the validated patch, or `null` for an empty diff (a successful, empty result) and for every unsuccessful run. The patch is validated against the effective `patch_bytes` limit (default 1 MiB, narrowable or raisable with a `reason` in `[limits]`).
+`status` is one of `succeeded`, `policy_rejected`, `preflight_failed`, `hook_blocked`, `agent_failed`, `limit_reached`, `patch_rejected`, `image_rejected`, `login_state_found`, `internal_error`. `error` is `null` on success. `patch_file` is the validated patch, or `null` for an empty diff (a successful, empty result) and for every unsuccessful run. The patch is validated against the effective `patch_bytes` limit (default 1 MiB, narrowable or raisable with a `reason` in `[limits]`).
 
 - `--image <name>`: the pinned image to boot (default `microbox-claude`); see "Images" below.
 - `--dev-image <reference>`: boot a local, unverified image instead (any reference, a tag is fine). Mutually exclusive with `--image`. Prints a loud warning, tags every event of the run with `"dev_image": true`, and is refused with `image_rejected` (exit 9) whenever the `CI` environment variable is set, whatever its value (empty included).
@@ -246,7 +257,7 @@ microbox stop --all [--state-dir <dir>] [--json]
 
 `stop --all` destroys every box the state directory knows, running or left over (INV-41). A run whose box is stopped ends with `internal_error` ("stopped by `microbox stop --all`"). Exit code 0 when every box is gone, 1 when one could not be destroyed (it stays tracked). `--json` prints `{"schema_version":1,"stopped":["<box id>",…],"failed":[{"box_id":…,"error":…}]}`.
 
-Before a run starts its box it destroys leftovers of earlier runs: boxes whose run ended without destroying them (crash, kill, failed destroy) (INV-42). A leftover that cannot be destroyed fails the run with `internal_error` before any box starts. The run's workspace worktree is removed on every exit path in the process (success, agent failure, limit, error, panic).
+Before a run starts its box it destroys leftovers of earlier runs (INV-23, INV-42): boxes whose run ended without destroying them (crash, kill, failed destroy), and boxes the runtime still holds host-side state for although no live process owns them (a CLI killed after the box started but before it was recorded; with microsandbox: a box runtime home `<microsandbox home>/mb/<id>` whose lock file `mb/<id>.lock` nobody holds). A leftover that cannot be destroyed, or a runtime that cannot list its leftovers, fails the run with `internal_error` before any box starts. The run's workspace worktree is removed on every exit path in the process (success, agent failure, limit, error, panic); a run holds the lock file `<worktrees dir>/<run_id>.lock` while its worktree exists, and the next run removes worktrees named like a run id whose lock nobody holds (a killed CLI) and unregisters them from the repository.
 
 There is no option to skip preflight or to run without KVM (INV-01).
 

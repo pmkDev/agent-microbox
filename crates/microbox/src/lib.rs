@@ -10,7 +10,9 @@ mod hooks;
 mod image;
 mod lifecycle;
 mod limits;
+mod login_state;
 mod outcome;
+mod owner_lock;
 mod patch;
 mod policy;
 mod preflight;
@@ -32,7 +34,12 @@ pub use image::{
 };
 pub use lifecycle::{LifecycleError, StopReport, cleanup_leftovers, running_boxes, stop_all};
 pub use limits::{LimitKind, Limits};
+pub use login_state::{
+    ACCOUNT_CONFIGS, LOGIN_STATE_DIRS, LOGIN_STATE_FILES, LoginStateLocation, is_account_config,
+    is_login_state_path,
+};
 pub use outcome::{ExitCode, RunOutcome, RunStatus};
+pub use owner_lock::OwnerLock;
 pub use patch::{
     DEFAULT_PATCH_LIMIT_BYTES, PatchRejection, RejectReason, UntrustedPatch, ValidatedPatch,
     Violation, validate_patch,

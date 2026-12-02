@@ -81,6 +81,56 @@ pub fn collect_patch_command() -> GuestCommand {
     shell(COLLECT_PATCH_SCRIPT)
 }
 
+/// The image's login state scan (INV-24), run as root right after start, before copy-in and
+/// before the agent runs: one `find` over the root filesystem (other filesystems, `/proc`,
+/// `/sys`, `/dev` and the runtime channel `/.msb` excluded) for the files and directories of
+/// [`microbox::LOGIN_STATE_FILES`] and [`microbox::LOGIN_STATE_DIRS`], links included, and
+/// the account configs of [`microbox::ACCOUNT_CONFIGS`] that hold one of their markers. Prints
+/// one absolute path per hit. Built only from those constants, never from run input.
+pub fn login_state_command() -> GuestCommand {
+    let mut script = String::from(
+        "set -u\ncommand -v find >/dev/null || { echo 'find is missing' >&2; exit 3; }\n\
+         f() { find / -xdev \\( -path /proc -o -path /sys -o -path /dev -o -path /.msb \\) \
+         -prune -o \"$@\"; }\n",
+    );
+    let mut paths: Vec<String> = microbox::LOGIN_STATE_FILES
+        .iter()
+        .map(|file| format!("-path '*/{file}'"))
+        .collect();
+    paths.extend(
+        microbox::LOGIN_STATE_DIRS
+            .iter()
+            .map(|dir| format!("-path '*/{dir}/*'")),
+    );
+    script.push_str(&format!(
+        "f \\( -type f -o -type l \\) \\( {} \\) -print 2>/dev/null\n",
+        paths.join(" -o ")
+    ));
+    for (config, markers) in microbox::ACCOUNT_CONFIGS {
+        let patterns: Vec<String> = markers.iter().map(|m| format!("-e '{m}'")).collect();
+        script.push_str(&format!(
+            "f -type f -name '{config}' -exec grep -l -F {} {{}} + 2>/dev/null\n",
+            patterns.join(" ")
+        ));
+    }
+    script.push_str("exit 0\n");
+    shell(&script)
+}
+
+/// The paths a [`login_state_command`] printed: one per non-empty line, control characters
+/// replaced, so guest-chosen names cannot forge output lines or terminal sequences.
+pub fn parse_login_state(stdout: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stdout)
+        .split('\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            line.chars()
+                .map(|c| if c.is_control() { '?' } else { c })
+                .collect()
+        })
+        .collect()
+}
+
 fn shell(script: &str) -> GuestCommand {
     GuestCommand {
         program: "/bin/sh".to_owned(),
@@ -138,6 +188,45 @@ pub fn box_name(id: &BoxId) -> Result<&str, RuntimeError> {
 pub fn box_home(msb_home: &Path, name: &str) -> PathBuf {
     let hex = name.strip_prefix(BOX_NAME_PREFIX).unwrap_or(name);
     msb_home.join("mb").join(hex)
+}
+
+/// The lock file guarding the runtime home of box `name`: `<msb home>/mb/<hex>.lock`. The
+/// adapter creates and locks it before it creates the home and holds it while the box lives in
+/// this process ([`microbox::OwnerLock`]).
+pub fn box_lock(msb_home: &Path, name: &str) -> PathBuf {
+    let hex = name.strip_prefix(BOX_NAME_PREFIX).unwrap_or(name);
+    msb_home.join("mb").join(format!("{hex}.lock"))
+}
+
+/// Boxes whose runtime home (or lock file) exists under `msb_home` but whose lock no live
+/// process holds: what a killed CLI left behind (INV-23). Only names of this adapter count;
+/// anything else under `mb/` is ignored. In name order.
+pub fn abandoned_boxes(msb_home: &Path) -> std::io::Result<Vec<BoxId>> {
+    let entries = match std::fs::read_dir(msb_home.join("mb")) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut names = std::collections::BTreeSet::new();
+    for entry in entries {
+        let file_name = entry?.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        let hex = file_name.strip_suffix(".lock").unwrap_or(file_name);
+        let name = format!("{BOX_NAME_PREFIX}{hex}");
+        if box_name(&BoxId::new(name.as_str())).is_ok() {
+            names.insert(name);
+        }
+    }
+    let mut abandoned = Vec::new();
+    for name in names {
+        // Claimed only to look; the lock goes again at once. Destroy removes the lock file.
+        if microbox::OwnerLock::claim_abandoned(&box_lock(msb_home, &name))?.is_some() {
+            abandoned.push(BoxId::new(name));
+        }
+    }
+    Ok(abandoned)
 }
 
 /// The host-side runtime log of the sandbox `name` in its runtime home `home`.

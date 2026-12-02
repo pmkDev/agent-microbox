@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use microbox::{
-    Activity, AgentCommand, BoxId, BoxSpec, ExecResult, RuntimeError, SandboxRuntime,
+    Activity, AgentCommand, BoxId, BoxSpec, ExecResult, OwnerLock, RuntimeError, SandboxRuntime,
     SecretViolation, UntrustedPatch,
 };
 use microsandbox::sandbox::DestroyOptions;
@@ -29,8 +29,9 @@ use microsandbox::{
 use tokio::sync::watch;
 
 use crate::guest::{
-    self, GuestCommand, RUNTIME_LOG_LEVEL, agent_command, box_home, box_name,
-    collect_patch_command, copy_in_command, new_box_name, runtime_log_path,
+    self, GuestCommand, RUNTIME_LOG_LEVEL, abandoned_boxes, agent_command, box_home, box_lock,
+    box_name, collect_patch_command, copy_in_command, login_state_command, new_box_name,
+    parse_login_state, runtime_log_path,
 };
 use crate::plan::BoxPlan;
 use crate::secret_log::{SecretRef, parse_secret_violations};
@@ -41,6 +42,8 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const CHUNK: usize = 256 * 1024;
 /// How much guest stderr a failed adapter command quotes in its error.
 const STDERR_QUOTE: usize = 512;
+/// How much output of the image's login state scan is read.
+const LOGIN_STATE_OUTPUT: usize = 64 * 1024;
 
 /// The microsandbox runtime behind [`SandboxRuntime`].
 pub struct MicrosandboxRuntime {
@@ -55,6 +58,8 @@ struct LiveBox {
     secrets: Vec<SecretRef>,
     /// Set to `true` by `destroy`, so that a running `exec` returns.
     destroyed: watch::Sender<bool>,
+    /// Held while the box lives in this process: its runtime home is not a leftover.
+    _home_lock: OwnerLock,
 }
 
 /// Output of [`MicrosandboxRuntime::probe`].
@@ -94,11 +99,16 @@ impl MicrosandboxRuntime {
             .ok_or_else(|| RuntimeError::new(format!("box {name} is not running in this process")))
     }
 
-    /// The runtime home of box `name`.
-    fn home_of(name: &str) -> Result<PathBuf, RuntimeError> {
+    /// The microsandbox home: every box home lies below it.
+    fn msb_home() -> Result<PathBuf, RuntimeError> {
         let config =
             microsandbox::config::config().map_err(err("cannot read the runtime config"))?;
-        Ok(box_home(&config.home(), name))
+        Ok(config.home())
+    }
+
+    /// The runtime home of box `name`.
+    fn home_of(name: &str) -> Result<PathBuf, RuntimeError> {
+        Ok(box_home(&Self::msb_home()?, name))
     }
 
     /// Runs `script` with `/bin/sh -c` as the image's start user (root), **without** the
@@ -255,8 +265,19 @@ impl SandboxRuntime for MicrosandboxRuntime {
     fn start(&self, spec: &BoxSpec) -> Result<BoxId, RuntimeError> {
         let name = new_box_name();
         let plan = BoxPlan::new(spec, &name)?;
-        let home = Self::home_of(&name)?;
-        create_private_dir(&home)?;
+        let msb_home = Self::msb_home()?;
+        let home = box_home(&msb_home, &name);
+        if let Some(parent) = home.parent() {
+            create_private_dir(parent)?;
+        }
+        // Locked before the home exists, so no other run ever takes it for a leftover.
+        let lock_path = box_lock(&msb_home, &name);
+        let home_lock = OwnerLock::create(&lock_path)
+            .map_err(|e| RuntimeError::new(format!("cannot lock {}: {e}", lock_path.display())))?;
+        if let Err(e) = create_private_dir(&home) {
+            let _ = home_lock.release();
+            return Err(e);
+        }
         let sandbox = match self.tokio.block_on(create(&plan, &home)) {
             Ok(sandbox) => sandbox,
             Err(e) => {
@@ -278,6 +299,7 @@ impl SandboxRuntime for MicrosandboxRuntime {
                 })
                 .collect(),
             destroyed,
+            _home_lock: home_lock,
         };
         self.boxes
             .lock()
@@ -389,6 +411,35 @@ impl SandboxRuntime for MicrosandboxRuntime {
         Ok(parse_secret_violations(&lines, &live.secrets))
     }
 
+    fn login_state(&self, id: &BoxId) -> Result<Vec<String>, RuntimeError> {
+        let live = self.live(id)?;
+        self.tokio.block_on(async {
+            let mut handle = spawn(&live, &login_state_command(), false).await?;
+            let (code, stdout, stderr) = collect(&mut handle, LOGIN_STATE_OUTPUT).await?;
+            if stdout.len() >= LOGIN_STATE_OUTPUT {
+                // More hits than fit: still login state; report what was read.
+                return Ok(parse_login_state(&stdout));
+            }
+            check("login state scan", code, &stderr)?;
+            Ok(parse_login_state(&stdout))
+        })
+    }
+
+    fn leftovers(&self) -> Result<Vec<BoxId>, RuntimeError> {
+        let msb_home = Self::msb_home()?;
+        let abandoned = abandoned_boxes(&msb_home).map_err(|e| {
+            RuntimeError::new(format!(
+                "cannot list the box homes in {}: {e}",
+                msb_home.join("mb").display()
+            ))
+        })?;
+        let live = self.boxes.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(abandoned
+            .into_iter()
+            .filter(|id| !live.contains_key(id.as_str()))
+            .collect())
+    }
+
     fn destroy(&self, id: &BoxId) -> Result<(), RuntimeError> {
         let name = box_name(id)?.to_owned();
         if let Some(live) = self
@@ -399,38 +450,57 @@ impl SandboxRuntime for MicrosandboxRuntime {
         {
             live.destroyed.send_replace(true);
         }
-        let home = Self::home_of(&name)?;
-        if !home.exists() {
-            return Ok(());
+        let msb_home = Self::msb_home()?;
+        let home = box_home(&msb_home, &name);
+        if home.exists() {
+            destroy_home(&self.tokio, &name, &home)?;
         }
-        let context = box_context(&home)?;
-        self.tokio.block_on(async {
-            match context.sandboxes().get(&name).await {
-                Ok(sandbox) => match sandbox
-                    .destroy_with(DestroyOptions {
-                        force: true,
-                        timeout: STOP_TIMEOUT,
-                    })
-                    .await
-                {
-                    Ok(()) | Err(MicrosandboxError::SandboxNotFound(_)) => Ok(()),
-                    Err(e) => Err(RuntimeError::new(format!("cannot destroy box {name}: {e}"))),
-                },
-                Err(MicrosandboxError::SandboxNotFound(_)) => Ok(()),
-                Err(e) => Err(RuntimeError::new(format!("cannot look up box {name}: {e}"))),
-            }
-        })?;
-        drop(context);
-        // The whole runtime home goes: catalog (with its WAL and free pages), logs, sandbox
-        // directory, TLS CA (INV-23).
-        match std::fs::remove_dir_all(&home) {
+        // Last: until the home is gone, the lock file marks it for the next startup cleanup.
+        let lock = box_lock(&msb_home, &name);
+        match std::fs::remove_file(&lock) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(RuntimeError::new(format!(
                 "cannot remove {}: {e}",
-                home.display()
+                lock.display()
             ))),
         }
+    }
+}
+
+/// Destroys the sandbox `name` in its runtime home `home` and removes the home.
+fn destroy_home(
+    tokio: &tokio::runtime::Runtime,
+    name: &str,
+    home: &Path,
+) -> Result<(), RuntimeError> {
+    let context = box_context(home)?;
+    tokio.block_on(async {
+        match context.sandboxes().get(name).await {
+            Ok(sandbox) => match sandbox
+                .destroy_with(DestroyOptions {
+                    force: true,
+                    timeout: STOP_TIMEOUT,
+                })
+                .await
+            {
+                Ok(()) | Err(MicrosandboxError::SandboxNotFound(_)) => Ok(()),
+                Err(e) => Err(RuntimeError::new(format!("cannot destroy box {name}: {e}"))),
+            },
+            Err(MicrosandboxError::SandboxNotFound(_)) => Ok(()),
+            Err(e) => Err(RuntimeError::new(format!("cannot look up box {name}: {e}"))),
+        }
+    })?;
+    drop(context);
+    // The whole runtime home goes: catalog (with its WAL and free pages), logs, sandbox
+    // directory, TLS CA (INV-23).
+    match std::fs::remove_dir_all(home) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(RuntimeError::new(format!(
+            "cannot remove {}: {e}",
+            home.display()
+        ))),
     }
 }
 

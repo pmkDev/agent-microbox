@@ -45,6 +45,10 @@ pub struct Script {
     /// Secret violations the runtime reports for the box.
     pub secret_violations: Vec<microbox::SecretViolation>,
     pub destroy: Result<(), String>,
+    /// Boxes the runtime holds host-side state for without a live owner (crashed runs).
+    pub leftovers: Result<Vec<String>, String>,
+    /// Agent login state the runtime finds in the box's image (INV-24).
+    pub login_state: Result<Vec<String>, String>,
     /// Box id handed out by `start`.
     pub box_id: String,
 }
@@ -61,6 +65,8 @@ impl Default for Script {
             runtime_log: Ok(Vec::new()),
             secret_violations: Vec::new(),
             destroy: Ok(()),
+            leftovers: Ok(Vec::new()),
+            login_state: Ok(Vec::new()),
             box_id: "fake-box-1".to_owned(),
         }
     }
@@ -72,6 +78,7 @@ impl Default for Script {
 #[allow(clippy::large_enum_variant)]
 pub enum Call {
     Start(BoxSpec),
+    LoginState,
     CopyIn,
     Exec(AgentCommand),
     CollectPatch { limit_bytes: u64 },
@@ -260,6 +267,19 @@ impl SandboxRuntime for FakeRuntime {
         // Like a real adapter: never read more than one byte past the limit.
         bytes.truncate(usize::try_from(limit_bytes.saturating_add(1)).unwrap());
         Ok(UntrustedPatch::new(bytes))
+    }
+
+    fn leftovers(&self) -> Result<Vec<BoxId>, RuntimeError> {
+        self.script
+            .leftovers
+            .clone()
+            .map(|ids| ids.into_iter().map(BoxId::new).collect())
+            .map_err(RuntimeError::new)
+    }
+
+    fn login_state(&self, _id: &BoxId) -> Result<Vec<String>, RuntimeError> {
+        self.record(Call::LoginState);
+        self.script.login_state.clone().map_err(RuntimeError::new)
     }
 
     fn destroy(&self, id: &BoxId) -> Result<(), RuntimeError> {

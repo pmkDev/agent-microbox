@@ -178,6 +178,18 @@ pub trait SandboxRuntime: Sync {
         Ok(Vec::new())
     }
 
+    /// Paths of agent login state (INV-24, [`crate::login_state`]) in the box's image, found
+    /// as root right after start: before the workspace is copied in and before the agent runs.
+    /// The run refuses to go on when there is any. Paths are absolute guest paths.
+    fn login_state(&self, id: &BoxId) -> Result<Vec<String>, RuntimeError>;
+
+    /// Boxes this runtime still holds host-side state for (and with it possibly a secret value)
+    /// although no live process owns them any more: what a killed CLI left behind, also before
+    /// it could record its box in the state directory. Boxes of live runs, in this process or
+    /// another, are never listed. The run destroys each before it starts its own box (INV-23,
+    /// INV-42). An error fails the run closed.
+    fn leftovers(&self) -> Result<Vec<BoxId>, RuntimeError>;
+
     /// Destroys the box and its host-side state. Called on every exit path after a start, also
     /// while `exec` is still running (limit, `stop --all`) and for leftovers of earlier runs.
     /// Idempotent: destroying a box that no longer exists succeeds.

@@ -5,10 +5,11 @@
 
 use std::path::Path;
 
-use microbox::{AgentCommand, BoxId};
+use microbox::{AgentCommand, BoxId, OwnerLock};
 use microbox_microsandbox::{
-    ENTRYPOINT, GuestCommand, WORKSPACE, agent_command, box_home, box_name, collect_patch_command,
-    copy_in_command, new_box_name, runtime_log_path,
+    ENTRYPOINT, GuestCommand, WORKSPACE, abandoned_boxes, agent_command, box_home, box_lock,
+    box_name, collect_patch_command, copy_in_command, login_state_command, new_box_name,
+    parse_login_state, runtime_log_path,
 };
 
 #[test]
@@ -122,4 +123,111 @@ fn the_runtime_log_of_a_box_lies_in_its_sandbox_directory_in_its_home() {
             "/home/u/.microsandbox/mb/0123456789abcdef/sandboxes/microbox-0123456789abcdef/logs/runtime.log"
         )
     );
+}
+
+#[test]
+fn a_box_home_is_guarded_by_a_lock_file_next_to_it() {
+    assert_eq!(
+        box_lock(
+            Path::new("/home/u/.microsandbox"),
+            "microbox-0123456789abcdef"
+        ),
+        Path::new("/home/u/.microsandbox/mb/0123456789abcdef.lock")
+    );
+}
+
+fn temp_msb_home(label: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "microbox-guest-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(dir.join("mb")).unwrap();
+    dir
+}
+
+#[test]
+fn box_homes_nobody_holds_are_leftovers_and_held_ones_are_not() {
+    // INV-23: a CLI killed before it recorded its box leaves the home (with the secret value
+    // in its catalog) behind; the next run finds it here. A live box's home is never listed.
+    let msb = temp_msb_home("leftovers");
+    let crashed = "microbox-00000000000000a1";
+    let live = "microbox-00000000000000b2";
+    let lock_only = "microbox-00000000000000c3";
+    std::fs::create_dir_all(box_home(&msb, crashed)).unwrap();
+    // Its owner died: the lock file stays, the lock is gone.
+    drop(OwnerLock::create(&box_lock(&msb, crashed)).unwrap());
+    let _held = OwnerLock::create(&box_lock(&msb, live)).unwrap();
+    std::fs::create_dir_all(box_home(&msb, live)).unwrap();
+    drop(OwnerLock::create(&box_lock(&msb, lock_only)).unwrap());
+    // Not a box home of this adapter: never touched.
+    std::fs::create_dir_all(msb.join("mb").join("something-else")).unwrap();
+
+    let leftovers = abandoned_boxes(&msb).unwrap();
+
+    assert_eq!(
+        leftovers,
+        [BoxId::new(crashed), BoxId::new(lock_only)],
+        "{leftovers:?}"
+    );
+    assert!(msb.join("mb").join("something-else").exists());
+    let _ = std::fs::remove_dir_all(&msb);
+}
+
+#[test]
+fn a_home_without_its_lock_file_is_a_leftover() {
+    // Homes from before lock files existed.
+    let msb = temp_msb_home("nolock");
+    let name = "microbox-00000000000000d4";
+    std::fs::create_dir_all(box_home(&msb, name)).unwrap();
+
+    assert_eq!(abandoned_boxes(&msb).unwrap(), [BoxId::new(name)]);
+    let _ = std::fs::remove_dir_all(&msb);
+}
+
+#[test]
+fn the_image_is_scanned_for_every_login_state_rule_as_root_outside_the_workspace() {
+    // INV-24: one fixed script, run as root without the entrypoint before copy-in.
+    let cmd = login_state_command();
+    assert_eq!(cmd.program, "/bin/sh");
+    assert_eq!(cmd.cwd, "/");
+    let script = &cmd.args[1];
+    for file in microbox::LOGIN_STATE_FILES {
+        assert!(script.contains(&format!("-path '*/{file}'")), "{file}");
+    }
+    for dir in microbox::LOGIN_STATE_DIRS {
+        assert!(script.contains(&format!("-path '*/{dir}/*'")), "{dir}");
+    }
+    for (config, markers) in microbox::ACCOUNT_CONFIGS {
+        assert!(script.contains(&format!("-name '{config}'")), "{config}");
+        for marker in *markers {
+            assert!(script.contains(&format!("-e '{marker}'")), "{marker}");
+        }
+    }
+    for pruned in ["/proc", "/sys", "/dev", "/.msb"] {
+        assert!(script.contains(&format!("-path {pruned} ")), "{pruned}");
+    }
+    assert!(!script.contains("entrypoint"));
+}
+
+#[test]
+fn the_scan_output_is_read_as_one_path_per_line_and_printable_only() {
+    let out = b"/root/.claude/.credentials.json\n\n/home/agent/.netrc\n/x/evil\x1b[2Jname\n";
+    assert_eq!(
+        parse_login_state(out),
+        [
+            "/root/.claude/.credentials.json",
+            "/home/agent/.netrc",
+            "/x/evil?[2Jname"
+        ]
+    );
+}
+
+#[test]
+fn a_host_without_box_homes_has_no_leftovers() {
+    let msb = std::env::temp_dir().join(format!("microbox-guest-none-{}", std::process::id()));
+    assert!(abandoned_boxes(&msb).unwrap().is_empty());
 }
