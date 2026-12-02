@@ -114,8 +114,8 @@ pub struct PinnedImages {
 #[error("invalid pinned image digests: {0}")]
 pub struct PinnedImagesError(String);
 
-/// The pinned-digests file compiled into this binary. Filled from the job summary after
-/// `images.yml` first published the images on `main`; until then it pins nothing.
+/// The pinned-digests file compiled into this binary, filled from the job summary of a
+/// publish by `images.yml` on `main`.
 const BUILTIN_PINNED_IMAGES: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../images/image-digests.json"

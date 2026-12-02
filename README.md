@@ -11,7 +11,7 @@ agent-microbox is a Rust CLI on top of [microsandbox](https://github.com/superra
 - **Signed images**: the CLI only boots pinned, signature-verified images.
 - **No KVM, no box**: there is no weaker fallback mode.
 
-> **Status:** pre-alpha, proof of concept in progress. The host side is implemented and covered by L1 tests (policy, events, workspace and patch validation, limits and lifecycle, secrets and redaction, hooks, image verification). The real microsandbox adapter, integration tests with a real VM (L2) and the end-to-end run with Claude Code (L3) are in progress. Until the first images are published, every run without `--dev-image` is refused. Progress: [spec issue #2](https://github.com/pmkDev/agent-microbox/issues/2).
+> **Status:** pre-alpha. The proof of concept (M0 to M4) is implemented: host side with L1 tests, the microsandbox adapter with integration tests on a real VM (L2) and an end-to-end run with Claude Code (L3), signed and pinned images. Open before the spec is closed: the first deny-by-default loop on a real task. Progress: [spec issue #2](https://github.com/pmkDev/agent-microbox/issues/2).
 
 ## Documentation
 
