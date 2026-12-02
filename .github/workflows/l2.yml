@@ -29,6 +29,11 @@ jobs:
   contract:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # pull-requests: write only to post the failure tail as a PR comment (same-repo PRs).
+    # The orchestrating agent cannot read Actions logs. No secrets are used in this workflow.
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,10 +62,34 @@ jobs:
           msb --version | grep -F "$MSB_VERSION"
 
       - name: Build the L2 tests
-        run: cargo test --locked -p microbox-microsandbox --features l2 --test contract --no-run
+        run: |
+          set -o pipefail
+          cargo test --locked -p microbox-microsandbox --features l2 --test contract --no-run 2>&1 | tee "$RUNNER_TEMP/l2.log"
 
       - name: Adapter contract test
-        run: cargo test --locked -p microbox-microsandbox --features l2 --test contract -- --nocapture
+        run: |
+          set -o pipefail
+          cargo test --locked -p microbox-microsandbox --features l2 --test contract -- --nocapture 2>&1 | tee -a "$RUNNER_TEMP/l2.log"
+
+      - name: Report failure on the PR
+        if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          {
+            echo "### L2 contract failure on \`${SHA:0:7}\`"
+            echo
+            echo '<details><summary>last 200 lines</summary>'
+            echo
+            echo '```'
+            tail -n 200 "$RUNNER_TEMP/l2.log" 2>/dev/null | cut -c1-300 || echo "no log captured"
+            echo '```'
+            echo '</details>'
+          } > "$RUNNER_TEMP/comment.md"
+          gh pr comment "$PR" --body-file "$RUNNER_TEMP/comment.md"
 
       - name: No box left behind
         if: always()
