@@ -12,7 +12,7 @@ mod sdk;
 mod secret_log;
 
 pub use guest::{
-    ENTRYPOINT, GuestCommand, RUNTIME_LOG_LEVEL, WORKSPACE, agent_command, box_name,
+    ENTRYPOINT, GuestCommand, RUNTIME_LOG_LEVEL, WORKSPACE, agent_command, box_home, box_name,
     collect_patch_command, copy_in_command, new_box_name, runtime_log_path,
 };
 pub use plan::{BoxPlan, LIFETIME_BACKSTOP, SecretPlan};

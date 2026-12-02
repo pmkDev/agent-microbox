@@ -131,7 +131,19 @@ pub fn box_name(id: &BoxId) -> Result<&str, RuntimeError> {
     }
 }
 
-/// The host-side runtime log of the sandbox `name` under the runtime's sandboxes directory.
-pub fn runtime_log_path(sandboxes_dir: &Path, name: &str) -> PathBuf {
-    sandboxes_dir.join(name).join("logs").join("runtime.log")
+/// The runtime home of the box `name` (a name from [`box_name`]): `<msb home>/mb/<hex>`. Each
+/// box gets its own catalog database, sandbox directory and TLS CA there, so that all of it,
+/// the secret values the runtime persists included, goes away with the box (INV-23). Kept
+/// short because the runtime derives Unix socket paths from it.
+pub fn box_home(msb_home: &Path, name: &str) -> PathBuf {
+    let hex = name.strip_prefix(BOX_NAME_PREFIX).unwrap_or(name);
+    msb_home.join("mb").join(hex)
+}
+
+/// The host-side runtime log of the sandbox `name` in its runtime home `home`.
+pub fn runtime_log_path(home: &Path, name: &str) -> PathBuf {
+    home.join("sandboxes")
+        .join(name)
+        .join("logs")
+        .join("runtime.log")
 }

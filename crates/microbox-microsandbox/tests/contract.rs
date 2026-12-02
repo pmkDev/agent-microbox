@@ -24,7 +24,7 @@ use microbox::{
     ExecResult, Hostname, Limits, PINNED_RUNTIME_VERSION, ProjectPolicy, RuntimeLogParser,
     SandboxRuntime, SecretBinding, SecretValue, Workspace,
 };
-use microbox_microsandbox::{MicrosandboxRuntime, ProbeOutput};
+use microbox_microsandbox::{MicrosandboxRuntime, ProbeOutput, box_home};
 
 /// alpine 3.24.3, multi-arch index digest (resolved from registry-1.docker.io on 2026-12-02).
 const TEST_IMAGE: &str = "docker.io/library/alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a";
@@ -88,7 +88,7 @@ fn runtime_channel_contract(boxed: &LiveBox<'_>) -> PathBuf {
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 
     let name = boxed.id.as_str();
-    let sandbox_dir = msb_home().join("sandboxes").join(name);
+    let sandbox_dir = box_home(&msb_home(), name).join("sandboxes").join(name);
     let backing = sandbox_dir.join("guest-state");
     let shape = boxed
         .probe("grep ' /.msb ' /proc/mounts; stat /.msb; ls -laR /.msb | head -n 80; df -k /.msb");
@@ -662,10 +662,22 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
         "the secret value is in the runtime log"
     );
 
-    // INV-23: destroy is idempotent and leaves no secret residue.
+    // INV-23: destroy is idempotent and leaves no secret residue. Positive control first: the
+    // runtime does persist the value in the box's own home (catalog database), so the scan
+    // below would see it.
+    let home = box_home(&msb_home(), id.as_str());
+    let persisted = files_containing(&home, SECRET_VALUE.as_bytes());
+    println!("--- files holding the secret value while the box runs: {persisted:?}");
+    assert!(
+        !persisted.is_empty(),
+        "the residue scan has no positive control: the value is not in {}",
+        home.display()
+    );
     drop(boxed);
     runtime.destroy(&id).unwrap();
     assert!(runtime.runtime_log(&id).is_err(), "the box's log survived");
+    assert!(!home.exists(), "the box's runtime home survived destroy");
+    // Every file under the microsandbox home, the catalog's WAL and SHM files included.
     let residue = files_containing(&msb_home(), SECRET_VALUE.as_bytes());
     assert!(
         residue.is_empty(),

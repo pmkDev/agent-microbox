@@ -5,11 +5,16 @@
 //! starts the runtime process `msb` itself, see docs/limits.md). The SDK is async; one tokio
 //! runtime per adapter drives it from the synchronous [`SandboxRuntime`] calls, which may come
 //! from several threads at once (`exec` on one, `destroy` on the limit watcher).
+//!
+//! Each box runs in its own runtime home ([`box_home`]): its own catalog database, sandbox
+//! directory and TLS CA, sharing only the image cache. The runtime persists secret values in
+//! its catalog (`db/msb.db`, SQLite, where deleted rows can linger in free pages and the WAL),
+//! so `destroy` removes the whole home and with it every copy (INV-23).
 
 use std::collections::HashMap;
 use std::io::Read;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use microbox::{
@@ -17,12 +22,15 @@ use microbox::{
     SecretViolation, UntrustedPatch,
 };
 use microsandbox::sandbox::DestroyOptions;
-use microsandbox::{ExecEvent, ExecHandle, LogLevel, MicrosandboxError, NetworkPolicy, Sandbox};
+use microsandbox::{
+    Context, ExecEvent, ExecHandle, LocalContext, LogLevel, MicrosandboxError, NetworkPolicy,
+    Sandbox,
+};
 use tokio::sync::watch;
 
 use crate::guest::{
-    self, GuestCommand, RUNTIME_LOG_LEVEL, agent_command, box_name, collect_patch_command,
-    copy_in_command, new_box_name, runtime_log_path,
+    self, GuestCommand, RUNTIME_LOG_LEVEL, agent_command, box_home, box_name,
+    collect_patch_command, copy_in_command, new_box_name, runtime_log_path,
 };
 use crate::plan::BoxPlan;
 use crate::secret_log::{SecretRef, parse_secret_violations};
@@ -86,10 +94,11 @@ impl MicrosandboxRuntime {
             .ok_or_else(|| RuntimeError::new(format!("box {name} is not running in this process")))
     }
 
-    fn sandboxes_dir() -> Result<PathBuf, RuntimeError> {
+    /// The runtime home of box `name`.
+    fn home_of(name: &str) -> Result<PathBuf, RuntimeError> {
         let config =
             microsandbox::config::config().map_err(err("cannot read the runtime config"))?;
-        Ok(config.sandboxes_dir())
+        Ok(box_home(&config.home(), name))
     }
 
     /// Runs `script` with `/bin/sh -c` as the image's start user (root), **without** the
@@ -157,8 +166,32 @@ async fn spawn(
         .map_err(err("cannot start a command in the box"))
 }
 
-/// Builds the SDK sandbox for `plan`.
-async fn create(plan: &BoxPlan) -> Result<Sandbox, RuntimeError> {
+/// The runtime context of the box home `home`: its own catalog and sandbox directory, the
+/// shared image cache, and the runtime binaries of the default installation (a box home has
+/// none of its own). Creates nothing on disk.
+fn box_context(home: &Path) -> Result<LocalContext, RuntimeError> {
+    static RUNTIME: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+    let config = microsandbox::config::config().map_err(err("cannot read the runtime config"))?;
+    // The SDK registration is set-once and process-wide; it only names the installed runtime.
+    RUNTIME
+        .get_or_init(|| {
+            let runtime =
+                microsandbox::setup::resolve_runtime(&config).map_err(|e| e.to_string())?;
+            microsandbox::config::set_sdk_msb_path(&runtime.msb_path);
+            microsandbox::set_libkrunfw_path(&runtime.libkrunfw_path);
+            Ok(runtime.msb_path)
+        })
+        .clone()
+        .map_err(|e| RuntimeError::new(format!("microsandbox runtime not found: {e}")))?;
+    LocalContext::builder()
+        .home(home)
+        .cache_dir(config.cache_dir())
+        .build()
+        .map_err(err("cannot set up the box's runtime home"))
+}
+
+/// Builds the SDK sandbox for `plan` in its own runtime home.
+async fn create(plan: &BoxPlan, home: &Path) -> Result<Sandbox, RuntimeError> {
     let policy = NetworkPolicy::builder()
         .default_deny()
         .egress(|rule| rule.allow_domains(plan.allowed_hosts.iter().cloned()))
@@ -170,7 +203,10 @@ async fn create(plan: &BoxPlan) -> Result<Sandbox, RuntimeError> {
     };
     let tls = plan.tls_intercept;
     let egress_bytes = plan.egress_bytes_per_sec;
-    let mut builder = Sandbox::builder(plan.name.clone())
+    let context = box_context(home)?;
+    let mut builder = context
+        .sandboxes()
+        .builder(plan.name.clone())
         .image(plan.image.as_str())
         .cpus(plan.cpus)
         .memory(plan.memory_mib)
@@ -219,7 +255,16 @@ impl SandboxRuntime for MicrosandboxRuntime {
     fn start(&self, spec: &BoxSpec) -> Result<BoxId, RuntimeError> {
         let name = new_box_name();
         let plan = BoxPlan::new(spec, &name)?;
-        let sandbox = self.tokio.block_on(create(&plan))?;
+        let home = Self::home_of(&name)?;
+        create_private_dir(&home)?;
+        let sandbox = match self.tokio.block_on(create(&plan, &home)) {
+            Ok(sandbox) => sandbox,
+            Err(e) => {
+                // Nothing of a box that never started may stay behind (INV-23).
+                let _ = self.destroy(&BoxId::new(name));
+                return Err(e);
+            }
+        };
         let (destroyed, _) = watch::channel(false);
         let live = LiveBox {
             sandbox,
@@ -322,7 +367,7 @@ impl SandboxRuntime for MicrosandboxRuntime {
 
     fn runtime_log(&self, id: &BoxId) -> Result<Vec<String>, RuntimeError> {
         let name = box_name(id)?;
-        let path = runtime_log_path(&Self::sandboxes_dir()?, name);
+        let path = runtime_log_path(&Self::home_of(name)?, name);
         let bytes = std::fs::read(&path).map_err(|e| {
             RuntimeError::new(format!(
                 "cannot read the runtime log {}: {e}",
@@ -354,8 +399,13 @@ impl SandboxRuntime for MicrosandboxRuntime {
         {
             live.destroyed.send_replace(true);
         }
+        let home = Self::home_of(&name)?;
+        if !home.exists() {
+            return Ok(());
+        }
+        let context = box_context(&home)?;
         self.tokio.block_on(async {
-            match Sandbox::get(&name).await {
+            match context.sandboxes().get(&name).await {
                 Ok(sandbox) => match sandbox
                     .destroy_with(DestroyOptions {
                         force: true,
@@ -370,18 +420,28 @@ impl SandboxRuntime for MicrosandboxRuntime {
                 Err(e) => Err(RuntimeError::new(format!("cannot look up box {name}: {e}"))),
             }
         })?;
-        // Whatever the runtime left of the box on disk (logs, config with secret values) goes
-        // too (INV-23).
-        let dir = Self::sandboxes_dir()?.join(&name);
-        match std::fs::remove_dir_all(&dir) {
+        drop(context);
+        // The whole runtime home goes: catalog (with its WAL and free pages), logs, sandbox
+        // directory, TLS CA (INV-23).
+        match std::fs::remove_dir_all(&home) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(RuntimeError::new(format!(
                 "cannot remove {}: {e}",
-                dir.display()
+                home.display()
             ))),
         }
     }
+}
+
+/// Creates `dir` (and missing parents), readable by the CLI user only.
+fn create_private_dir(dir: &Path) -> Result<(), RuntimeError> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| RuntimeError::new(format!("cannot create {}: {e}", dir.display())))
 }
 
 /// Waits for `handle` to exit, keeping at most `max_stdout` bytes of stdout (killing the command

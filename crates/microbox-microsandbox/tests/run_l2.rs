@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use microbox::{
     AgentCommand, BaseCommit, CosignVerifier, DEFAULT_HOOK_TIMEOUT, HostEnv, ImageChoice,
-    ImageRequest, KvmProbe, Limits, PinnedImages, PolicyRequest, RunOutcome, RunRequest, RunStatus,
-    SecretProviders, WorkspaceRequest, run,
+    ImageRequest, KvmProbe, LimitKind, Limits, PinnedImages, PolicyRequest, RunOutcome, RunRequest,
+    RunStatus, SecretProviders, WorkspaceRequest, run,
 };
 use microbox_microsandbox::MicrosandboxRuntime;
 
@@ -201,11 +201,18 @@ fn the_guest_sees_only_the_placeholder_and_no_value_survives_the_run() {
         &["llm-anthropic"],
     ));
     assert_eq!(outcome.status, RunStatus::Succeeded, "{:?}", outcome.status);
+    assert_no_secret_residue(&dir);
+}
+
+/// INV-23: no file under the microsandbox home (every box home, catalog databases with their
+/// WAL and SHM files, logs, image cache) or the run's directories holds the secret value.
+fn assert_no_secret_residue(dir: &Dir) {
     let home = std::env::var_os("MSB_HOME")
+        .filter(|h| !h.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap()).join(".microsandbox"));
     let output = Command::new("grep")
-        .args(["-r", "-l", "-a", SECRET_VALUE])
+        .args(["-r", "-l", "-a", "-F", SECRET_VALUE])
         .arg(&home)
         .arg(&dir.0)
         .output()
@@ -215,4 +222,39 @@ fn the_guest_sees_only_the_placeholder_and_no_value_survives_the_run() {
         "secret value on disk after the run (INV-23): {}",
         String::from_utf8_lossy(&output.stdout)
     );
+}
+
+#[test]
+fn no_secret_value_survives_a_run_stopped_by_the_wall_clock_limit() {
+    let dir = Dir::new("secret-limit");
+    let mut request = request(&dir, "sleep 600", &["llm-anthropic"]);
+    request.limits.wall_clock = std::time::Duration::from_secs(20);
+    let outcome = run_l2(request);
+    assert_eq!(
+        outcome.status,
+        RunStatus::LimitReached(LimitKind::WallClock),
+        "{:?}",
+        outcome.status
+    );
+    assert_no_secret_residue(&dir);
+}
+
+#[test]
+fn no_secret_value_survives_a_failed_agent() {
+    let dir = Dir::new("secret-fail");
+    let outcome = run_l2(request(&dir, "exit 9", &["llm-anthropic"]));
+    assert_eq!(outcome.status, RunStatus::AgentFailed { exit_code: 9 });
+    assert_no_secret_residue(&dir);
+}
+
+#[test]
+fn no_secret_value_survives_a_rejected_patch() {
+    let dir = Dir::new("secret-reject");
+    let outcome = run_l2(request(&dir, "ln -s /etc escape", &["llm-anthropic"]));
+    assert!(
+        matches!(outcome.status, RunStatus::PatchRejected(_)),
+        "{:?}",
+        outcome.status
+    );
+    assert_no_secret_residue(&dir);
 }

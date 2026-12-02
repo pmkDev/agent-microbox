@@ -251,4 +251,5 @@ fn a_tls_denial_line_with_a_malformed_sni_or_trailing_text_yields_nothing() {
 fn the_end_of_a_proxy_task_blocked_for_a_secret_is_not_an_egress_event() {
     // The secret violation itself is reported by the runtime adapter, not by this parser.
     assert_eq!(parse(&fixture("secret-violation.log")), []);
+    assert_eq!(parse(&fixture("tls-proxy-task-ended.log")), []);
 }

@@ -1,0 +1,1 @@
+2026-12-02T05:48:26.810003Z DEBUG microsandbox_network::engine::tls::proxy: TLS proxy task ended dst=172.66.175.59:443 guest_dst=172.66.175.59:443 error=secret violation: request blocked by secret policy

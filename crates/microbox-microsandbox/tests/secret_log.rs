@@ -2,10 +2,10 @@
 //!
 //! microsandbox 0.8.4 logs a blocked placeholder as a `WARN` tracing line of
 //! `microsandbox_network::engine::secrets::handler` (see `log_violation` in the
-//! `microsandbox-network` 0.8.4 sources). The synthesized lines below follow that format; the
-//! fixture `secret-violation.log` holds the lines the L2 contract test recorded (the warning
-//! there is cut off after the placeholder in the CI report it was copied from), and the contract
-//! test asserts that this parser reads the live ones (INV-50).
+//! `microsandbox-network` 0.8.4 sources). `secret-violation.log` holds the line the L2 contract
+//! test recorded, `tls-proxy-task-ended.log` the line that ends the blocked TLS proxy task; the
+//! synthesized lines below follow the same format, and the contract test asserts that this
+//! parser reads the live ones (INV-50).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -146,17 +146,36 @@ fn fixture(name: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_recorded_violation_without_destination_fields_is_named_by_the_proxy_task_it_ended() {
-    // The recorded warning ends after the placeholder; the next line is the TLS proxy task the
-    // runtime ended for that violation, with its destination address.
+fn the_recorded_violation_names_its_secret_and_the_sni_it_was_sent_to() {
     let secrets = [SecretRef {
         name: "MICROBOX_CONTRACT_TOKEN".to_owned(),
-        placeholder: "microbox-placeholder-MICROBOX_CONTRACT_TOKEN-00000000c0f".to_owned(),
+        placeholder: "microbox-placeholder-MICROBOX_CONTRACT_TOKEN-00000000c0ffee00".to_owned(),
     }];
     assert_eq!(
         parse_secret_violations(&fixture("secret-violation.log"), &secrets),
         [SecretViolation {
             secret: "MICROBOX_CONTRACT_TOKEN".to_owned(),
+            destination: "example.net".to_owned(),
+            observed_at: "2026-12-02T10:13:07.524797Z".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn a_violation_without_destination_fields_is_named_by_the_proxy_task_it_ended() {
+    let warning = line(
+        "2026-12-02T05:48:26.809939Z",
+        "API_TOKEN",
+        PLACEHOLDER,
+        "",
+        "",
+    );
+    let mut lines = vec![warning.split(" protocol=").next().unwrap().to_owned()];
+    lines.extend(fixture("tls-proxy-task-ended.log"));
+    assert_eq!(
+        parse_secret_violations(&lines, &secrets()),
+        [SecretViolation {
+            secret: "API_TOKEN".to_owned(),
             destination: "172.66.175.59".to_owned(),
             observed_at: "2026-12-02T05:48:26.809939Z".to_owned(),
         }]

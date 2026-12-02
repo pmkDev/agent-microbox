@@ -7,7 +7,7 @@ use std::path::Path;
 
 use microbox::{AgentCommand, BoxId};
 use microbox_microsandbox::{
-    ENTRYPOINT, GuestCommand, WORKSPACE, agent_command, box_name, collect_patch_command,
+    ENTRYPOINT, GuestCommand, WORKSPACE, agent_command, box_home, box_name, collect_patch_command,
     copy_in_command, new_box_name, runtime_log_path,
 };
 
@@ -98,12 +98,28 @@ fn box_names_are_fresh_and_only_such_names_are_accepted_as_box_ids() {
 }
 
 #[test]
-fn the_runtime_log_of_a_box_lies_in_its_sandbox_directory() {
+fn each_box_has_its_own_runtime_home_with_a_short_path() {
+    // The box's whole runtime state (catalog database with the secret values, sandbox
+    // directory, logs, TLS CA) lives in its own home and goes away with the box (INV-23).
+    // Short, because the runtime derives Unix socket paths from it.
     assert_eq!(
-        runtime_log_path(
-            Path::new("/home/u/.microsandbox/sandboxes"),
+        box_home(
+            Path::new("/home/u/.microsandbox"),
             "microbox-0123456789abcdef"
         ),
-        Path::new("/home/u/.microsandbox/sandboxes/microbox-0123456789abcdef/logs/runtime.log")
+        Path::new("/home/u/.microsandbox/mb/0123456789abcdef")
+    );
+}
+
+#[test]
+fn the_runtime_log_of_a_box_lies_in_its_sandbox_directory_in_its_home() {
+    assert_eq!(
+        runtime_log_path(
+            Path::new("/home/u/.microsandbox/mb/0123456789abcdef"),
+            "microbox-0123456789abcdef"
+        ),
+        Path::new(
+            "/home/u/.microsandbox/mb/0123456789abcdef/sandboxes/microbox-0123456789abcdef/logs/runtime.log"
+        )
     );
 }
