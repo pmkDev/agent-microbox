@@ -33,6 +33,192 @@ const SECRET_NAME: &str = "MICROBOX_CONTRACT_TOKEN";
 const SECRET_VALUE: &str = "dummy-secret-0000-l2-contract";
 const PLACEHOLDER: &str = "microbox-placeholder-MICROBOX_CONTRACT_TOKEN-00000000c0ffee00";
 
+/// The virtiofs tag of the runtime's own control channel, mounted at `/.msb` by microsandbox
+/// 0.8.4 (`microsandbox_protocol::RUNTIME_FS_TAG`): the host writes the TLS CA and scripts into
+/// it and reads the guest agent's heartbeat from it. It is the only host share a box has.
+const RUNTIME_CHANNEL_TAG: &str = "msb_runtime";
+
+/// Prints a host directory tree (paths, types, modes), for the CI log.
+fn print_tree(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    println!("--- host tree {}", dir.display());
+    let mut stack = vec![dir.to_path_buf()];
+    let mut shown = 0;
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let kind = if meta.is_dir() {
+                stack.push(path.clone());
+                "dir"
+            } else if meta.file_type().is_symlink() {
+                "link"
+            } else if meta.is_file() {
+                "file"
+            } else {
+                "other"
+            };
+            println!(
+                "    {kind:5} {:o} {:>8} {}",
+                meta.permissions().mode(),
+                meta.len(),
+                path.display()
+            );
+            shown += 1;
+            if shown > 200 {
+                println!("    …");
+                return;
+            }
+        }
+    }
+}
+
+/// Characterises and pins the runtime channel `/.msb` (INV-30): the unprivileged agent cannot
+/// change it; what guest root writes lands only in the box's own host directory
+/// `<msb home>/sandboxes/<name>/guest-state`, capped by the runtime's quota, never as a device
+/// node or set-id file on the host; nothing outside that directory is reachable through it;
+/// it holds no secret value. Returns a host directory a guest link points to, which must
+/// survive destroy.
+fn runtime_channel_contract(boxed: &LiveBox<'_>) -> PathBuf {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+
+    let name = boxed.id.as_str();
+    let sandbox_dir = msb_home().join("sandboxes").join(name);
+    let backing = sandbox_dir.join("guest-state");
+    let shape = boxed
+        .probe("grep ' /.msb ' /proc/mounts; stat /.msb; ls -laR /.msb | head -n 80; df -k /.msb");
+    assert_eq!(shape.exit_code, 0);
+    print_tree(&sandbox_dir);
+    assert!(
+        backing.is_dir(),
+        "the host side of /.msb is not {}: see the tree above",
+        backing.display()
+    );
+    assert!(
+        boxed.probe("test -f /.msb/tls/ca.pem").exit_code == 0,
+        "no runtime CA in /.msb/tls (TLS interception is on)"
+    );
+
+    // The unprivileged agent user cannot create, change, rename or delete anything there.
+    let agent = boxed.probe(
+        "adduser -D -u 1000 agent >/dev/null 2>&1 || true
+         for op in 'touch /.msb/agent-new' 'mkdir /.msb/agent-dir' 'touch /.msb/tls/agent-new' \
+                   'echo x >> /.msb/tls/ca.pem' 'rm /.msb/tls/ca.pem' 'mv /.msb/tls /.msb/tls2' \
+                   'ln -s / /.msb/agent-link' 'chmod 777 /.msb'; do
+           if su agent -s /bin/sh -c \"$op\" 2>/dev/null; then echo \"WRITABLE: $op\"; fi
+         done
+         echo checked",
+    );
+    assert!(agent.stdout.contains("checked"), "{agent:?}");
+    assert!(
+        !agent.stdout.contains("WRITABLE"),
+        "the agent user can change /.msb: {}",
+        agent.stdout
+    );
+
+    // Guest root can write; it lands in the box's own guest-state directory and nowhere else.
+    let marker = format!("microbox-msb-probe-{}", std::process::id());
+    let content = format!("{marker}-content");
+    let wrote = boxed.probe(&format!(
+        "printf '%s%s\\n' '{marker}' '-content' > /.msb/{marker}; echo rc=$?"
+    ));
+    println!("guest root write to /.msb: {}", wrote.stdout.trim());
+    let hits = files_containing(&msb_home(), content.as_bytes());
+    println!("host files holding the guest-written content: {hits:?}");
+    for hit in &hits {
+        assert!(
+            hit.starts_with(&backing),
+            "guest-written content reached the host outside {}: {}",
+            backing.display(),
+            hit.display()
+        );
+    }
+    if wrote.stdout.contains("rc=0") {
+        assert_eq!(
+            std::fs::read_to_string(backing.join(&marker)).unwrap(),
+            format!("{content}\n"),
+            "guest root's write is not where the runtime keeps /.msb"
+        );
+    }
+    assert_eq!(boxed.probe(&format!("rm -f /.msb/{marker}")).exit_code, 0);
+    assert!(!backing.join(&marker).exists());
+
+    // The runtime caps guest writes (16 MiB quota in 0.8.4).
+    let fill = boxed.probe(
+        "dd if=/dev/zero of=/.msb/microbox-fill bs=1048576 count=32 2>&1; echo rc=$?; \
+         ls -l /.msb/microbox-fill; rm -f /.msb/microbox-fill",
+    );
+    assert!(
+        !fill.stdout.contains("rc=0"),
+        "32 MiB written to /.msb without hitting the runtime quota"
+    );
+    assert!(!backing.join("microbox-fill").exists());
+
+    // Device nodes and set-id bits written by guest root do not become real ones on the host.
+    let special = boxed.probe(
+        "mknod /.msb/microbox-blk b 8 0; echo mknod=$?; \
+         printf '#!/bin/sh\\n' > /.msb/microbox-suid && chmod 6755 /.msb/microbox-suid; \
+         echo chmod=$?; ls -l /.msb/microbox-blk /.msb/microbox-suid; true",
+    );
+    assert_eq!(special.exit_code, 0);
+    for entry in ["microbox-blk", "microbox-suid"] {
+        if let Ok(meta) = std::fs::symlink_metadata(backing.join(entry)) {
+            println!(
+                "host view of {entry}: mode {:o}, block {}, char {}",
+                meta.permissions().mode(),
+                meta.file_type().is_block_device(),
+                meta.file_type().is_char_device()
+            );
+            assert!(
+                !meta.file_type().is_block_device() && !meta.file_type().is_char_device(),
+                "guest root created a device node on the host: {entry}"
+            );
+            assert_eq!(
+                meta.permissions().mode() & 0o6000,
+                0,
+                "guest root created a set-id file on the host: {entry}"
+            );
+        }
+    }
+    boxed.probe("rm -f /.msb/microbox-blk /.msb/microbox-suid");
+
+    // Nothing next to guest-state is reachable: not with `..`, not through a link.
+    let canary_content = format!("microbox-host-canary-{}", std::process::id());
+    std::fs::write(sandbox_dir.join("microbox-host-canary"), &canary_content).unwrap();
+    let escape_target = temp_dir("escape");
+    std::fs::write(escape_target.join("canary"), "host canary\n").unwrap();
+    let escape = boxed.probe(&format!(
+        "cat /.msb/../microbox-host-canary; (cd /.msb && cat ../microbox-host-canary); \
+         ln -s .. /.msb/microbox-up && cat /.msb/microbox-up/microbox-host-canary; \
+         ln -s {target} /.msb/microbox-escape && cat /.msb/microbox-escape/canary; \
+         grep -r '{canary_content}' /.msb; ls -la /.msb/..; echo done",
+        target = escape_target.display()
+    ));
+    assert!(escape.stdout.contains("done"), "{escape:?}");
+    assert!(
+        !escape.stdout.contains(&canary_content) && !escape.stdout.contains("host canary"),
+        "the guest read a host file outside guest-state through /.msb"
+    );
+    let _ = std::fs::remove_file(sandbox_dir.join("microbox-host-canary"));
+    print_tree(&backing);
+
+    // No secret value is ever put into the channel.
+    assert_ne!(
+        boxed
+            .probe(&format!("grep -r -l '{SECRET_VALUE}' /.msb"))
+            .exit_code,
+        0,
+        "a secret value is readable under /.msb"
+    );
+    assert!(files_containing(&backing, SECRET_VALUE.as_bytes()).is_empty());
+    escape_target
+}
+
 /// INV-01: an L2 test without usable KVM fails, it never skips.
 fn require_kvm() {
     let kvm = Path::new("/dev/kvm");
@@ -256,18 +442,28 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
     assert_eq!(write.exit_code, 0);
     let mounts = boxed.probe("cat /proc/mounts");
     assert_eq!(mounts.exit_code, 0);
+    let mut runtime_channels = 0;
     for line in mounts.stdout.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();
-        let (target, fstype) = (fields[1], fields[2]);
+        let (source, target, fstype) = (fields[0], fields[1], fields[2]);
         assert!(
             !target.starts_with("/workspace"),
             "the workspace is a mount, not a copy: {line}"
         );
+        if (source, target, fstype) == (RUNTIME_CHANNEL_TAG, "/.msb", "virtiofs") {
+            runtime_channels += 1;
+            continue;
+        }
         assert!(
-            !(matches!(fstype, "virtiofs" | "9p") && target != "/"),
+            !matches!(fstype, "virtiofs" | "9p" | "fuse" | "nfs" | "cifs"),
             "host filesystem mounted into the box: {line}"
         );
     }
+    assert_eq!(
+        runtime_channels, 1,
+        "expected exactly the runtime's own /.msb channel"
+    );
+    let escape_canary = runtime_channel_contract(&boxed);
     assert_eq!(
         snapshot(&worktree_path),
         host_before,
@@ -477,6 +673,13 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
     );
 
     assert_eq!(snapshot(&worktree_path), host_before);
+    // Destroy did not follow the guest's link out of /.msb.
+    assert_eq!(
+        std::fs::read_to_string(escape_canary.join("canary")).unwrap(),
+        "host canary\n",
+        "destroy followed a guest-planted link to a host path"
+    );
+    let _ = std::fs::remove_dir_all(&escape_canary);
     workspace.remove().unwrap();
     let _ = std::fs::remove_dir_all(&repo);
 }
