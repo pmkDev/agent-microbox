@@ -2638,6 +2638,8 @@ version = "0.1.0"
 dependencies = [
  "microbox",
  "microsandbox",
+ "rcgen",
+ "rustls",
  "serde_json",
  "tokio",
 ]

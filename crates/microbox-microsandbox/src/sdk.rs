@@ -49,6 +49,24 @@ const LOGIN_STATE_OUTPUT: usize = 64 * 1024;
 pub struct MicrosandboxRuntime {
     tokio: tokio::runtime::Runtime,
     boxes: Mutex<HashMap<String, Arc<LiveBox>>>,
+    /// Only for the adapter contract test; `None` for every box `run()` starts.
+    host_upstream: Option<HostUpstream>,
+}
+
+/// The name under which a box reaches its host (microsandbox's host alias).
+pub const HOST_ALIAS: &str = "host.microsandbox.internal";
+
+/// A TLS server on the host's loopback that boxes may reach as [`HOST_ALIAS`]`:<port>`, with
+/// interception on that port and `ca_cert` (PEM) trusted for the upstream connection.
+///
+/// **For the adapter contract test only**, which needs an endpoint it owns to see what the
+/// runtime substitutes. It is an IP-group rule (the runtime's host group) that the policy
+/// loader never produces: the CLI uses [`MicrosandboxRuntime::new`], whose boxes reach
+/// allowed hostnames only (INV-10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostUpstream {
+    pub port: u16,
+    pub ca_cert: PathBuf,
 }
 
 /// A box this adapter started and has not destroyed yet.
@@ -86,6 +104,16 @@ impl MicrosandboxRuntime {
         Ok(Self {
             tokio,
             boxes: Mutex::new(HashMap::new()),
+            host_upstream: None,
+        })
+    }
+
+    /// An adapter whose boxes may also reach `upstream` on the host. For the adapter contract
+    /// test only; see [`HostUpstream`].
+    pub fn with_host_upstream(upstream: HostUpstream) -> Result<Self, RuntimeError> {
+        Ok(Self {
+            host_upstream: Some(upstream),
+            ..Self::new()?
         })
     }
 
@@ -201,12 +229,22 @@ fn box_context(home: &Path) -> Result<LocalContext, RuntimeError> {
 }
 
 /// Builds the SDK sandbox for `plan` in its own runtime home.
-async fn create(plan: &BoxPlan, home: &Path) -> Result<Sandbox, RuntimeError> {
-    let policy = NetworkPolicy::builder()
+async fn create(
+    plan: &BoxPlan,
+    home: &Path,
+    host_upstream: Option<&HostUpstream>,
+) -> Result<Sandbox, RuntimeError> {
+    let mut policy = NetworkPolicy::builder()
         .default_deny()
-        .egress(|rule| rule.allow_domains(plan.allowed_hosts.iter().cloned()))
+        .egress(|rule| rule.allow_domains(plan.allowed_hosts.iter().cloned()));
+    if let Some(upstream) = host_upstream {
+        let port = upstream.port;
+        policy = policy.egress(|rule| rule.tcp().port(port).allow_host());
+    }
+    let policy = policy
         .build()
         .map_err(|e| RuntimeError::new(format!("cannot build the network policy: {e}")))?;
+    let host_upstream = host_upstream.cloned();
     let log_level = match RUNTIME_LOG_LEVEL {
         "debug" => LogLevel::Debug,
         other => return Err(RuntimeError::new(format!("unsupported log level {other}"))),
@@ -227,7 +265,15 @@ async fn create(plan: &BoxPlan, home: &Path) -> Result<Sandbox, RuntimeError> {
         .max_duration(plan.max_duration)
         .network(move |n| {
             n.policy(policy)
-                .tls(|t| t.enabled(tls))
+                .tls(|t| {
+                    let t = t.enabled(tls);
+                    match host_upstream {
+                        Some(upstream) => t
+                            .intercepted_ports(vec![443, upstream.port])
+                            .upstream_ca_cert_for(HOST_ALIAS, upstream.ca_cert),
+                        None => t,
+                    }
+                })
                 .rate_limiter(|r| r.egress(|b| b.bandwidth(egress_bytes, Duration::from_secs(1))))
         });
     for secret in &plan.secrets {
@@ -278,7 +324,10 @@ impl SandboxRuntime for MicrosandboxRuntime {
             let _ = home_lock.release();
             return Err(e);
         }
-        let sandbox = match self.tokio.block_on(create(&plan, &home)) {
+        let sandbox = match self
+            .tokio
+            .block_on(create(&plan, &home, self.host_upstream.as_ref()))
+        {
             Ok(sandbox) => sandbox,
             Err(e) => {
                 // Nothing of a box that never started may stay behind (INV-23).

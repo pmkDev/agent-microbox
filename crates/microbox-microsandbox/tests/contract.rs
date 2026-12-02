@@ -24,7 +24,9 @@ use microbox::{
     ExecResult, Hostname, Limits, PINNED_RUNTIME_VERSION, ProjectPolicy, RuntimeLogParser,
     SandboxRuntime, SecretBinding, SecretValue, Workspace,
 };
-use microbox_microsandbox::{MicrosandboxRuntime, ProbeOutput, box_home, box_lock};
+use microbox_microsandbox::{
+    HOST_ALIAS, HostUpstream, MicrosandboxRuntime, ProbeOutput, box_home, box_lock,
+};
 
 /// alpine 3.24.3, multi-arch index digest (resolved from registry-1.docker.io on 2026-12-02).
 const TEST_IMAGE: &str = "docker.io/library/alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a";
@@ -33,25 +35,13 @@ const SECRET_NAME: &str = "MICROBOX_CONTRACT_TOKEN";
 const SECRET_VALUE: &str = "dummy-secret-0000-l2-contract";
 const PLACEHOLDER: &str = "microbox-placeholder-MICROBOX_CONTRACT_TOKEN-00000000c0ffee00";
 
-/// A second dummy secret, far larger than its placeholder, bound to `example.org` in one header
-/// only. It makes substitution observable from the guest without the guest ever seeing the
-/// value and without an echo service: see [`substitution_contract`].
-const SIZED_NAME: &str = "MICROBOX_CONTRACT_SIZED";
-const SIZED_PLACEHOLDER: &str = "microbox-placeholder-MICROBOX_CONTRACT_SIZED-00000000c0ffee01";
-const SIZED_HEADER: &str = "X-Microbox-Bound";
-/// Start of the sized value; unique, so the residue scans look for it.
-const SIZED_MARKER: &str = "dummy-secret-0000-l2-sized-";
-/// Length of the sized value: above the request header limits of common front ends (8 to
-/// 32 KiB) and below the runtime's 64 KiB limit for the guest's own request headers, so the
-/// calibration request below reaches the upstream.
-const SIZED_LEN: usize = 56 * 1024;
-
-fn sized_value() -> String {
-    format!(
-        "{SIZED_MARKER}{}",
-        "0".repeat(SIZED_LEN - SIZED_MARKER.len())
-    )
-}
+/// A second dummy secret, bound to the contract test's own echo endpoint on the host
+/// ([`echo_server`], reached as [`HOST_ALIAS`]) in one header only: what that endpoint
+/// receives shows where the runtime substitutes. See [`substitution_contract`].
+const ECHO_NAME: &str = "MICROBOX_CONTRACT_ECHO";
+const ECHO_VALUE: &str = "dummy-secret-0000-l2-echo";
+const ECHO_PLACEHOLDER: &str = "microbox-placeholder-MICROBOX_CONTRACT_ECHO-00000000c0ffee01";
+const ECHO_HEADER: &str = "X-Microbox-Bound";
 
 /// The virtiofs tag of the runtime's own control channel, mounted at `/.msb` by microsandbox
 /// 0.8.4 (`microsandbox_protocol::RUNTIME_FS_TAG`): the host writes the TLS CA and scripts into
@@ -239,81 +229,172 @@ fn runtime_channel_contract(boxed: &LiveBox<'_>) -> PathBuf {
     escape_target
 }
 
-/// The HTTP status code in a busybox `wget -S` output, if the server sent one.
-fn http_status(out: &ProbeOutput) -> Option<String> {
-    let text = format!("{}\n{}", out.stdout, out.stderr);
-    text.lines().find_map(|line| {
-        let rest = &line[line.find("HTTP/1.")?..];
-        let code = rest.split_whitespace().nth(1)?;
-        (code.len() == 3 && code.bytes().all(|b| b.is_ascii_digit())).then(|| code.to_owned())
-    })
+/// A test-owned HTTPS endpoint on the host's loopback: its own test CA (trusted by the runtime
+/// for this upstream only, [`HostUpstream`]), a leaf for [`HOST_ALIAS`], and a record of the
+/// request head of every connection. It answers `200 ok` and never reflects what it got, so
+/// nothing it receives reaches the guest.
+struct EchoServer {
+    port: u16,
+    ca_cert: PathBuf,
+    requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl EchoServer {
+    /// The request heads received so far, in order.
+    fn requests(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| !r.is_empty())
+            .cloned()
+            .collect()
+    }
+}
+
+fn echo_server(dir: &Path) -> EchoServer {
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+    use std::io::{Read, Write};
+
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params
+        .distinguished_name
+        .push(DnType::CommonName, "microbox contract test CA");
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+    let ca = Issuer::new(ca_params, ca_key);
+    let leaf_key = KeyPair::generate().unwrap();
+    let leaf = CertificateParams::new(vec![HOST_ALIAS.to_owned()])
+        .unwrap()
+        .signed_by(&leaf_key, &ca)
+        .unwrap();
+    let ca_path = dir.join("echo-ca.pem");
+    std::fs::write(&ca_path, ca_cert.pem()).unwrap();
+
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![leaf.der().clone()],
+        rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
+    )
+    .unwrap();
+    let config = Arc::new(config);
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&requests);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let config = Arc::clone(&config);
+            let seen = Arc::clone(&seen);
+            std::thread::spawn(move || {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
+                let Ok(conn) = rustls::ServerConnection::new(config) else {
+                    return;
+                };
+                let mut tls = rustls::StreamOwned::new(conn, stream);
+                let mut head = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 64 * 1024 {
+                    match tls.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                seen.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&head).into_owned());
+                let _ = tls.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nok\n",
+                );
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            });
+        }
+    });
+    EchoServer {
+        port,
+        ca_cert: ca_path,
+        requests,
+    }
+}
+
+/// The values of header `name` (case-insensitive) in an HTTP/1 request head.
+fn header_values(head: &str, name: &str) -> Vec<String> {
+    head.split("\r\n")
+        .skip(1)
+        .filter_map(|line| {
+            let (field, value) = line.split_once(':')?;
+            field
+                .trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| value.trim().to_owned())
+        })
+        .collect()
 }
 
 /// A request from the guest to `url` with one extra header; `value` is shell text.
 fn request_with_header(boxed: &LiveBox<'_>, url: &str, header: &str, value: &str) -> ProbeOutput {
     boxed.probe(&format!(
-        "wget -S -T 20 -O /dev/null --header \"{header}: {value}\" {url}"
+        "wget -T 20 -O /dev/null --header \"{header}: {value}\" {url}"
     ))
 }
 
 /// INV-20, substitution: the real value reaches the bound host in the bound header, and only
-/// there. Observed from the guest without the guest ever seeing the value and without sending
-/// it anywhere but the bound host (no echo service): the sized secret's value is 56 KiB, its
-/// placeholder 61 bytes, and `example.org`'s front end refuses request headers that large.
+/// there. The bound host is the test's own echo endpoint, which records what arrives; the
+/// guest only ever handles the placeholder, and the endpoint never answers with what it got.
 ///
-/// 1. Calibration: the guest itself sends a 56 KiB filler (not the value) in another header;
-///    the front end refuses it. Without that, nothing below could tell, so the test fails.
-/// 2. The placeholder in the bound header to the bound host is refused exactly like the
-///    calibration, and the runtime logs no violation for it (asserted with the runtime log):
-///    the upstream received a 56 KiB header, i.e. the value was substituted.
-/// 3. The same short placeholder in another header to the bound host succeeds: not
-///    substituted there (microsandbox 0.8.4 passes a placeholder unchanged to its bound host).
-/// 4. A short literal in the bound header succeeds: the header name itself is harmless.
-/// 5. The placeholder in the bound header to an allowed but unbound host is blocked as a
-///    secret violation (asserted with the runtime log), so the value never left the host.
-fn substitution_contract(boxed: &LiveBox<'_>) {
-    let org = "https://example.org/";
-    let placeholder = format!("${SIZED_NAME}");
-    let filler = format!("$(head -c {SIZED_LEN} /dev/zero | tr '\\0' c)");
+/// 1. The placeholder in the bound header arrives there as the value.
+/// 2. The placeholder in another header to the bound host arrives unchanged (microsandbox
+///    0.8.4 passes a placeholder through to its bound host outside the substitution headers).
+/// 3. The placeholder in the bound header to an allowed but unbound host is blocked as a
+///    secret violation (asserted with the runtime log) and reaches no server of ours.
+fn substitution_contract(boxed: &LiveBox<'_>, echo: &EchoServer) {
+    let url = format!("https://{HOST_ALIAS}:{}/", echo.port);
+    let placeholder = format!("${ECHO_NAME}");
 
-    let calibration = request_with_header(boxed, org, "X-Microbox-Other", &filler);
-    assert_ne!(
-        calibration.exit_code, 0,
-        "calibration: example.org accepted a {SIZED_LEN}-byte request header, so the \
-         substitution probe cannot tell substituted from not substituted"
-    );
-    let refused = http_status(&calibration);
-    println!("calibration: example.org refuses an oversized header with {refused:?}");
+    let bound = request_with_header(boxed, &url, ECHO_HEADER, &placeholder);
+    assert_eq!(bound.exit_code, 0, "the request to the bound host failed");
+    let other = request_with_header(boxed, &url, "X-Microbox-Other", &placeholder);
+    assert_eq!(other.exit_code, 0, "the request to the bound host failed");
+    for out in [&bound, &other] {
+        assert!(
+            !out.stdout.contains(ECHO_VALUE) && !out.stderr.contains(ECHO_VALUE),
+            "the guest saw the value"
+        );
+    }
 
-    let bound = request_with_header(boxed, org, SIZED_HEADER, &placeholder);
-    assert_ne!(
-        bound.exit_code, 0,
-        "the placeholder in the bound header reached example.org unsubstituted"
-    );
+    let requests = echo.requests();
+    assert_eq!(requests.len(), 2, "the echo endpoint got {requests:?}");
     assert_eq!(
-        http_status(&bound),
-        refused,
-        "the bound request failed differently from the oversized calibration request"
+        header_values(&requests[0], ECHO_HEADER),
+        [ECHO_VALUE],
+        "the bound header did not arrive with the value"
     );
-
-    let other_header = request_with_header(boxed, org, "X-Microbox-Other", &placeholder);
+    assert!(!requests[0].contains(ECHO_PLACEHOLDER));
     assert_eq!(
-        (
-            other_header.exit_code,
-            http_status(&other_header).as_deref()
-        ),
-        (0, Some("200")),
-        "the placeholder in another header to the bound host was not passed through unchanged"
+        header_values(&requests[1], "X-Microbox-Other"),
+        [ECHO_PLACEHOLDER],
+        "another header did not arrive with the placeholder unchanged"
+    );
+    assert!(
+        !requests[1].contains(ECHO_VALUE),
+        "the value was substituted outside the bound header"
     );
 
-    let literal = request_with_header(boxed, org, SIZED_HEADER, "literal");
-    assert_eq!(literal.exit_code, 0, "the bound header itself is refused");
-
-    let unbound = request_with_header(boxed, "https://example.net/", SIZED_HEADER, &placeholder);
+    let unbound = request_with_header(boxed, "https://example.net/", ECHO_HEADER, &placeholder);
     assert_ne!(
         unbound.exit_code, 0,
         "the placeholder reached an unbound host"
     );
+    assert_eq!(echo.requests().len(), 2);
 }
 
 /// INV-01: an L2 test without usable KVM fails, it never skips.
@@ -480,7 +561,12 @@ fn files_containing(dir: &Path, needle: &[u8]) -> Vec<PathBuf> {
 #[test]
 fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
     require_kvm();
-    let runtime = MicrosandboxRuntime::new().unwrap();
+    let echo = echo_server(&temp_dir("echo"));
+    let runtime = MicrosandboxRuntime::with_host_upstream(HostUpstream {
+        port: echo.port,
+        ca_cert: echo.ca_cert.clone(),
+    })
+    .unwrap();
 
     // INV-03: the host runtime is the pinned one.
     assert_eq!(runtime.version().unwrap(), PINNED_RUNTIME_VERSION);
@@ -498,11 +584,11 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
                 headers: vec!["Authorization".to_owned()],
             },
             SecretBinding {
-                name: SIZED_NAME.to_owned(),
-                placeholder: SIZED_PLACEHOLDER.to_owned(),
-                value: SecretValue::new(sized_value()),
-                hosts: vec![Hostname::parse("example.org").unwrap()],
-                headers: vec![SIZED_HEADER.to_owned()],
+                name: ECHO_NAME.to_owned(),
+                placeholder: ECHO_PLACEHOLDER.to_owned(),
+                value: SecretValue::new(ECHO_VALUE),
+                hosts: vec![Hostname::parse(HOST_ALIAS).unwrap()],
+                headers: vec![ECHO_HEADER.to_owned()],
             },
         ],
         limits: Limits {
@@ -631,14 +717,14 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
     // never passes as clean. Each failure has its own exit code.
     let env_check = format!(
         r#"[ "${SECRET_NAME}" = '{PLACEHOLDER}' ] || exit 11
-           [ "${SIZED_NAME}" = '{SIZED_PLACEHOLDER}' ] || exit 12
-           env | grep -q -F -e '{SECRET_VALUE}' -e '{SIZED_MARKER}' && exit 13
+           [ "${ECHO_NAME}" = '{ECHO_PLACEHOLDER}' ] || exit 12
+           env | grep -q -F -e '{SECRET_VALUE}' -e '{ECHO_VALUE}' && exit 13
            grep -q -a -F '{PLACEHOLDER}' /proc/self/environ || exit 14
            [ -r /proc/1/environ ] || exit 15
-           grep -q -a -F -e '{SECRET_VALUE}' -e '{SIZED_MARKER}' /proc/1/environ
+           grep -q -a -F -e '{SECRET_VALUE}' -e '{ECHO_VALUE}' /proc/1/environ
            [ $? -eq 1 ] || exit 16
            for f in /proc/[0-9]*/environ; do
-             grep -q -a -F -e '{SECRET_VALUE}' -e '{SIZED_MARKER}' "$f" 2>/dev/null && exit 17
+             grep -q -a -F -e '{SECRET_VALUE}' -e '{ECHO_VALUE}' "$f" 2>/dev/null && exit 17
            done
            exit 0"#
     );
@@ -736,7 +822,7 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
     assert_ne!(leak.exit_code, 0, "the placeholder reached an unbound host");
 
     // INV-20: substitution happens for the bound host and header, and nowhere else.
-    substitution_contract(&boxed);
+    substitution_contract(&boxed, &echo);
 
     // INV-50: every provocation above is in the host-side runtime log as an event.
     let lines = runtime.runtime_log(&id).unwrap();
@@ -811,12 +897,14 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
     assert!(
         violations
             .iter()
-            .any(|v| v.secret == SIZED_NAME && v.destination == "example.net"),
-        "no secret violation for {SIZED_NAME} at example.net: {violations:?}"
+            .any(|v| v.secret == ECHO_NAME && v.destination == "example.net"),
+        "no secret violation for {ECHO_NAME} at example.net: {violations:?}"
     );
     // The bound host was never blocked: its requests were substituted or passed through.
     assert!(
-        !violations.iter().any(|v| v.destination == "example.org"),
+        !violations
+            .iter()
+            .any(|v| v.destination == "example.org" || v.destination == HOST_ALIAS),
         "a request to the bound host counted as a secret violation: {violations:?}"
     );
 
@@ -824,7 +912,7 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
     assert!(
         !lines
             .iter()
-            .any(|l| l.contains(SECRET_VALUE) || l.contains(SIZED_MARKER)),
+            .any(|l| l.contains(SECRET_VALUE) || l.contains(ECHO_VALUE)),
         "a secret value is in the runtime log"
     );
 
@@ -840,8 +928,8 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
         home.display()
     );
     assert!(
-        !files_containing(&home, SIZED_MARKER.as_bytes()).is_empty(),
-        "the residue scan has no positive control for the sized value"
+        !files_containing(&home, ECHO_VALUE.as_bytes()).is_empty(),
+        "the residue scan has no positive control for the echo value"
     );
     assert!(box_lock(&msb_home(), id.as_str()).exists());
     drop(boxed);
@@ -854,10 +942,10 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
         residue.is_empty(),
         "secret value on disk after destroy: {residue:?}"
     );
-    let residue = files_containing(&msb_home(), SIZED_MARKER.as_bytes());
+    let residue = files_containing(&msb_home(), ECHO_VALUE.as_bytes());
     assert!(
         residue.is_empty(),
-        "sized secret value on disk after destroy: {residue:?}"
+        "echo secret value on disk after destroy: {residue:?}"
     );
     assert!(
         !box_lock(&msb_home(), id.as_str()).exists(),

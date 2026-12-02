@@ -17,5 +17,5 @@ pub use guest::{
     new_box_name, parse_login_state, runtime_log_path,
 };
 pub use plan::{BoxPlan, LIFETIME_BACKSTOP, SecretPlan};
-pub use sdk::{MicrosandboxRuntime, ProbeOutput};
+pub use sdk::{HOST_ALIAS, HostUpstream, MicrosandboxRuntime, ProbeOutput};
 pub use secret_log::{SecretRef, parse_secret_violations};
