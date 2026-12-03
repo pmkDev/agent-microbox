@@ -17,14 +17,14 @@ microsandbox enforces egress but offers no structured event API. Denials (DNS, T
 
 ## Consequences
 
-Raw TCP denials remain unlogged (documented limit). Upstream structured policy events would replace the parser. Growth path: own Rust egress proxy when per-destination volume or runtime independence is needed.
+Raw TCP denials remain unlogged (documented limit; corrected by the M0 update below: raw TCP is logged, non-DNS UDP and ICMP are not). Upstream structured policy events would replace the parser. Growth path: own Rust egress proxy when per-destination volume or runtime independence is needed.
 
 ## Update after M0 (2026-12-01)
 
 Observed on microsandbox 0.8.4 (fixtures under `tests/fixtures/runtime-log/`):
 
 - DNS denials: `microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=<name>` (logged twice per query).
-- TCP/TLS denials, including raw TCP to an IP: `microsandbox_network::engine::tcp::proxy: TCP egress denied by domain policy dst=<ip>:<port> source="sni"|"cache"`, and `TCP egress denied by strict hostname policy sni="<name>" dst=<ip>:<port>`. Some lines carry only the IP; the pipeline maps it to a name from preceding DNS answers.
+- TCP/TLS denials, including raw TCP to an IP: `microsandbox_network::engine::tcp::proxy: TCP egress denied by domain policy dst=<ip>:<port> source="sni"|"cache"`, and `TCP egress denied by strict hostname policy sni="<name>" dst=<ip>:<port>`. Some lines carry only the IP. The parser can map it to a name from DNS answers (`RuntimeLogParser::learn_name`), but microsandbox 0.8.4 neither logs nor exposes DNS answers, so such events name the IP ([limits](../limits.md)).
 - TLS denied for a not-allowed SNI (recorded by the L2 contract test): `microsandbox_network::engine::tls::proxy: TLS egress denied by domain policy sni=<name> dst=<ip>:<port>`.
 - Allowed TLS with interception: `microsandbox_network::engine::tls::proxy: TLS intercept sni=<name> dst=<ip>:<port> ...`.
 - Non-DNS UDP and ICMP produce no denial line (ICMP relay is disabled on GitHub-hosted runners). The earlier assumption that raw TCP is unlogged was wrong; the gap is UDP and ICMP.

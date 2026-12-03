@@ -1,5 +1,5 @@
 //! Limits of one run (INV-40). Defaults come from the spec ("Limits defaults"); a project policy
-//! may raise them later, each increase with a `reason` (the policy loader fills this struct).
+//! may raise them, each increase with a `reason` (the policy loader fills this struct).
 
 use std::fmt;
 use std::time::Duration;
@@ -20,7 +20,7 @@ pub struct Limits {
     pub disk_mib: u64,
     /// Longest a run may take from the agent's start.
     pub wall_clock: Duration,
-    /// Longest the agent may go without activity (output or network).
+    /// Longest the agent may go without activity (agent output; see `SandboxRuntime::exec`).
     pub idle: Duration,
     /// Egress bandwidth of the box, in bytes per second.
     pub egress_bytes_per_sec: u64,

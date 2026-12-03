@@ -149,7 +149,7 @@ pub trait SandboxRuntime: Sync {
     fn copy_in(&self, id: &BoxId, archive: &mut dyn Read) -> Result<(), RuntimeError>;
 
     /// Runs the agent command inside the box and waits for it to finish. Reports every sign of
-    /// life (output, network traffic) to `activity`. Must return once the box is destroyed.
+    /// life it observes to `activity` (the microsandbox adapter: agent stdout and stderr only). Must return once the box is destroyed.
     fn exec(
         &self,
         id: &BoxId,

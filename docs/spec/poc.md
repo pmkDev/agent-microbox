@@ -123,7 +123,7 @@ The PoC proves all of this for Claude Code (subscription `setup-token`) on GitHu
 ### Documentation and the deny-by-default loop
 
 61. As a reader, I want architecture, configuration and limits documented in the repository and updated with every behaviour change, so that the docs describe what the code does.
-62. As a reader, I want the security limits stated plainly (malicious valid patches, unlogged raw TCP denials, allowed destinations receiving what they are sent), so that nobody overestimates the protection.
+62. As a reader, I want the security limits stated plainly (malicious valid patches, unlogged non-DNS UDP and ICMP, allowed destinations receiving what they are sent), so that nobody overestimates the protection.
 63. As the owner, I want to complete the deny-by-default loop once on a real task, with at least one allow entry added by PR with a `reason` and one documented rejection, so that the workflow is proven, not just the mechanism.
 
 ### M0 gate
@@ -141,7 +141,7 @@ The PoC proves all of this for Claude Code (subscription `setup-token`) on GitHu
 - **Event schema v1:** JSONL, one file per run; every record has `schema_version`, `run_id`, `ts`, `type`. Types: `run_started` (incl. effective policy, versions), `image_verified`, `image_unverified` (`--dev-image`), `image_rejected`, `login_state_found`, `denial` (kind: `dns` or `tcp`; destination), `egress_allowed` (allowed, intercepted TLS connection), `secret_violation`, `hook_result`, `limit_reached`, `patch_rejected`, `run_finished` (status, exit code, duration, denial counts by kind). Every record passes the redactor before writing. Field details: [configuration.md](../configuration.md#events).
   *Revised after implementation:* M0 showed the runtime logs TLS denials as TCP denials (TLS is folded into `tcp`, a refused SNI names the destination) and logs neither non-DNS UDP nor ICMP, so `tls`, `udp` and `icmp` are not denial kinds ([limits](../limits.md)). The image verdict, login-state findings and allowed connections (ADR-0010) became event types of their own; all additions were additive, so the version stays 1 (INV-51).
 - **Workspace:** host creates a worktree at the base commit and streams it into the box as a tar archive; the box gets no host mount. M0 showed overlayfs over a read-only virtiofs mount is not usable as-is (writes fail with `Permission denied`); an overlay-based zero-copy workspace is a later optimization.
-- **Egress specifics (from M0):** domain rules only, never `allow@dns`; allowed names resolve through domain rules, all others get NXDOMAIN, also when queried at external resolvers. TLS interception is enabled whenever a hostname is allowed (strict mode otherwise fails closed); images must trust the runtime CA (`/.msb/tls/ca.pem`). Some TCP/TLS denial lines carry only the IP; the event pipeline maps it to a name from preceding DNS answers.
+- **Egress specifics (from M0):** domain rules only, never `allow@dns`; allowed names resolve through domain rules, all others get NXDOMAIN, also when queried at external resolvers. TLS interception is enabled whenever a hostname is allowed (strict mode otherwise fails closed); images must trust the runtime CA (`/.msb/tls/ca.pem`). Some TCP/TLS denial lines carry only the IP; such events name the IP, because microsandbox 0.8.4 exposes no DNS answers to map it to a name.
 - **Patch:** `git diff --binary` against the base commit, produced inside the box from its copy of the workspace and treated as untrusted data on the host; validated against path rules (`.git/`, `.github/workflows/`), symlink creation and size limit before it leaves the run.
 - **Limits defaults:** 2 vCPU, 4 GB RAM, 5 GB box disk, 30 min wall clock, 5 min idle, 10 MB/s egress, 1 MB patch, 2 parallel boxes per host. The 5 GB disk limit covers the workspace copy and the agent's writes.
 - **Hooks:** external commands, event JSON on stdin, exit 0 continue, exit 2 block with reason on stderr, any other result or timeout blocks. PoC events: `pre-start` (may block), `on-violation` (notify only).
@@ -165,7 +165,7 @@ The PoC proves all of this for Claude Code (subscription `setup-token`) on GitHu
 - WSL2 support (M5) and cloud runs beyond CI (M6).
 - Codex or any agent other than Claude Code; subscription logins without a long-lived header token.
 - The broker VM and MCP tools.
-- Own egress proxy, per-destination traffic volume, raw TCP denial logging.
+- Own egress proxy, per-destination traffic volume, logging of non-DNS UDP and ICMP denials.
 - OpenTelemetry export, time-to-first-token, token and cost metrics.
 - Docker-in-CI and self-hosted runners.
 - `post-exit` and further hook events.
