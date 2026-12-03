@@ -410,6 +410,31 @@ fn no_secret_value_survives_a_run_stopped_by_the_wall_clock_limit() {
 }
 
 #[test]
+fn a_box_that_is_not_ready_within_the_setup_limit_is_destroyed_without_residue() {
+    // #24: no real box start takes less than a millisecond, so the setup limit ends the run
+    // before the workspace goes in or the agent starts. That an interrupted copy-in returns
+    // is pinned by the contract test.
+    let dir = Dir::new("secret-setup");
+    let mut request = request(&dir, "true", &["llm-anthropic"]);
+    request.limits.setup = std::time::Duration::from_millis(1);
+    let outcome = run_l2(request);
+    assert_eq!(
+        outcome.status,
+        RunStatus::LimitReached(LimitKind::Setup),
+        "{:?}",
+        outcome.status
+    );
+    let events = events(&outcome);
+    assert!(
+        events
+            .iter()
+            .any(|e| e["type"] == "limit_reached" && e["limit"] == "setup"),
+        "{events:?}"
+    );
+    assert_no_secret_residue(&dir);
+}
+
+#[test]
 fn no_secret_value_survives_a_failed_agent() {
     let dir = Dir::new("secret-fail");
     let outcome = run_l2(request(&dir, "exit 9", &["llm-anthropic"]));

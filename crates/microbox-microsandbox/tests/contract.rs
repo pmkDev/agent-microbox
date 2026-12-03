@@ -441,6 +441,44 @@ impl LiveBox<'_> {
     }
 }
 
+/// A tar stream of one file whose header promises almost 8 GiB, then zeros without end, at a
+/// few MB/s: a copy-in that only stops when the box is gone.
+struct EndlessTar {
+    header: Option<[u8; 512]>,
+}
+
+impl EndlessTar {
+    fn new() -> Self {
+        let mut h = [0u8; 512];
+        h[..8].copy_from_slice(b"endless\0");
+        h[100..108].copy_from_slice(b"0000644\0");
+        h[108..116].copy_from_slice(b"0000000\0");
+        h[116..124].copy_from_slice(b"0000000\0");
+        h[124..136].copy_from_slice(b"77777777777\0");
+        h[136..148].copy_from_slice(b"00000000000\0");
+        h[148..156].copy_from_slice(b"        ");
+        h[156] = b'0';
+        h[257..263].copy_from_slice(b"ustar\0");
+        h[263..265].copy_from_slice(b"00");
+        let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
+        h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        Self { header: Some(h) }
+    }
+}
+
+impl std::io::Read for EndlessTar {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(header) = self.header.take() {
+            buf[..512].copy_from_slice(&header);
+            return Ok(512);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        let n = buf.len().min(64 * 1024);
+        buf[..n].fill(0);
+        Ok(n)
+    }
+}
+
 fn temp_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "microbox-contract-{label}-{}-{}",
@@ -933,7 +971,27 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
     );
     assert!(box_lock(&msb_home(), id.as_str()).exists());
     drop(boxed);
-    runtime.destroy(&id).unwrap();
+    // #24: a setup step never outlives its box. A copy-in that streams without end returns
+    // once the host destroys the box (the setup limit relies on it); this destroy is the one
+    // that ends it.
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (runtime, id) = (&runtime, &id);
+        let copying = scope.spawn(move || {
+            let result = runtime.copy_in(id, &mut EndlessTar::new());
+            let _ = tx.send(());
+            result
+        });
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(
+            rx.try_recv().is_err(),
+            "the endless copy-in ended before destroy"
+        );
+        runtime.destroy(id).unwrap();
+        rx.recv_timeout(Duration::from_secs(30))
+            .expect("copy-in did not return after the box was destroyed");
+        assert!(copying.join().unwrap().is_err());
+    });
     assert!(runtime.runtime_log(&id).is_err(), "the box's log survived");
     assert!(!home.exists(), "the box's runtime home survived destroy");
     // Every file under the microsandbox home, the catalog's WAL and SHM files included.

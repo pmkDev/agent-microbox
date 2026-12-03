@@ -34,6 +34,7 @@ pub(super) struct RawLimits {
     vcpus: Option<RawLimit<u64>>,
     memory_mib: Option<RawLimit<u64>>,
     disk_mib: Option<RawLimit<u64>>,
+    setup: Option<RawLimit<String>>,
     wall_clock: Option<RawLimit<String>>,
     idle: Option<RawLimit<String>>,
     egress_bytes_per_sec: Option<RawLimit<u64>>,
@@ -47,6 +48,7 @@ pub(super) enum LimitName {
     Vcpus,
     MemoryMib,
     DiskMib,
+    Setup,
     WallClock,
     Idle,
     EgressBytesPerSec,
@@ -59,6 +61,7 @@ impl LimitName {
             LimitName::Vcpus => "vcpus",
             LimitName::MemoryMib => "memory_mib",
             LimitName::DiskMib => "disk_mib",
+            LimitName::Setup => "setup",
             LimitName::WallClock => "wall_clock",
             LimitName::Idle => "idle",
             LimitName::EgressBytesPerSec => "egress_bytes_per_sec",
@@ -73,6 +76,7 @@ impl LimitName {
             LimitName::Vcpus => u64::from(limits.vcpus),
             LimitName::MemoryMib => limits.memory_mib,
             LimitName::DiskMib => limits.disk_mib,
+            LimitName::Setup => ms(limits.setup),
             LimitName::WallClock => ms(limits.wall_clock),
             LimitName::Idle => ms(limits.idle),
             LimitName::EgressBytesPerSec => limits.egress_bytes_per_sec,
@@ -86,6 +90,7 @@ impl LimitName {
             LimitName::Vcpus => limits.vcpus = u32::try_from(value).unwrap_or(u32::MAX),
             LimitName::MemoryMib => limits.memory_mib = value,
             LimitName::DiskMib => limits.disk_mib = value,
+            LimitName::Setup => limits.setup = Duration::from_millis(value),
             LimitName::WallClock => limits.wall_clock = Duration::from_millis(value),
             LimitName::Idle => limits.idle = Duration::from_millis(value),
             LimitName::EgressBytesPerSec => limits.egress_bytes_per_sec = value,
@@ -180,6 +185,7 @@ pub(super) fn settings(
         }
     }
     for (name, raw) in [
+        (LimitName::Setup, raw.setup),
         (LimitName::WallClock, raw.wall_clock),
         (LimitName::Idle, raw.idle),
     ] {

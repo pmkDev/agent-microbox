@@ -56,6 +56,27 @@ fn a_limit_raised_without_a_reason_is_rejected() {
 }
 
 #[test]
+fn the_setup_limit_is_a_policy_limit_like_the_wall_clock() {
+    let raised =
+        effective("[limits]\nsetup = { value = \"20m\", reason = \"large monorepo copy-in\" }\n")
+            .unwrap();
+    assert_eq!(
+        raised.limits_over(Limits::default()).setup,
+        Duration::from_secs(20 * 60)
+    );
+
+    let err = effective("[limits]\nsetup = \"20m\"\n").unwrap_err();
+    assert!(err.contains("reason"), "{err}");
+
+    let narrowed = effective("[limits]\nsetup = \"2m\"\n").unwrap();
+    assert_eq!(
+        narrowed.limits_over(Limits::default()).setup,
+        Duration::from_secs(2 * 60)
+    );
+    assert!(effective("[limits]\nsetup = \"0s\"\n").is_err());
+}
+
+#[test]
 fn narrowing_a_limit_needs_no_reason() {
     let policy = effective(
         r#"

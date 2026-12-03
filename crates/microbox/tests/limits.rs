@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use microbox::{BaseCommit, BoxSpec, ExitCode, LimitKind, Limits, PolicyRequest, RunStatus, run};
 use support::{
-    Call, ExecMode, FakeRuntime, Script, TempDir, fixture_repo, git, kvm_present, read_events,
-    request, worktree_count,
+    Call, ExecMode, FakeRuntime, Script, SetupHang, TempDir, fixture_repo, git, kvm_present,
+    read_events, request, worktree_count,
 };
 
 const VALID_PATCH: &str = "\
@@ -283,4 +283,114 @@ fn a_limit_hit_whose_box_cannot_be_destroyed_is_an_internal_error() {
     // A box that may still exist outweighs the limit (INV-23).
     assert_eq!(outcome.exit_code(), ExitCode::InternalError);
     assert!(outcome.status.error().unwrap().contains("vm still running"));
+}
+
+// --- setup limit (#24): box start, image scan and copy-in are bounded on the host ------------
+
+#[test]
+fn the_default_setup_limit_is_ten_minutes() {
+    assert_eq!(Limits::default().setup, Duration::from_secs(10 * 60));
+}
+
+/// Asserts the run ended on the setup limit: exit 5, a `limit_reached` event naming `setup`,
+/// the agent never ran, the log was read before the box was destroyed, no patch, no worktree.
+fn assert_setup_limit(
+    runtime: &FakeRuntime,
+    outcome: &microbox::RunOutcome,
+    worktrees: &std::path::Path,
+) {
+    assert_eq!(outcome.status, RunStatus::LimitReached(LimitKind::Setup));
+    assert_eq!(outcome.exit_code(), ExitCode::LimitReached);
+    assert_eq!(outcome.patch_file, None);
+    let calls = runtime.calls();
+    assert!(
+        !calls.iter().any(|c| matches!(c, Call::Exec(_))),
+        "{calls:?}"
+    );
+    let destroy = calls
+        .iter()
+        .position(|c| matches!(c, Call::Destroy(_)))
+        .expect("box destroyed");
+    let log = calls.iter().position(|c| *c == Call::RuntimeLog).unwrap();
+    assert!(log < destroy, "{calls:?}");
+    let events = read_events(outcome.events_file.as_ref().unwrap());
+    let limit: Vec<_> = events
+        .iter()
+        .filter(|e| e["type"] == "limit_reached")
+        .collect();
+    assert_eq!(limit.len(), 1, "{events:?}");
+    assert_eq!(limit[0]["limit"], "setup");
+    assert_eq!(limit[0]["limit_ms"], 100);
+    assert_eq!(events.last().unwrap()["type"], "run_finished");
+    assert!(!worktrees.join(outcome.run_id.as_str()).exists());
+}
+
+#[test]
+fn a_copy_in_that_hangs_hits_the_setup_limit_and_the_box_is_destroyed() {
+    let dir = TempDir::new("limits-setup-copy");
+    let runtime = FakeRuntime::new(Script {
+        setup_hang: Some(SetupHang::CopyIn),
+        ..Script::default()
+    });
+    let mut req = request(&dir, kvm_present(&dir));
+    req.limits.setup = Duration::from_millis(100);
+    let worktrees = req.workspace.worktrees_dir.clone();
+
+    let begin = Instant::now();
+    let outcome = run(req, &runtime);
+
+    assert_setup_limit(&runtime, &outcome, &worktrees);
+    assert!(begin.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn a_hanging_image_scan_hits_the_setup_limit_and_nothing_is_copied_in() {
+    let dir = TempDir::new("limits-setup-scan");
+    let runtime = FakeRuntime::new(Script {
+        setup_hang: Some(SetupHang::LoginState),
+        ..Script::default()
+    });
+    let mut req = request(&dir, kvm_present(&dir));
+    req.limits.setup = Duration::from_millis(100);
+    let worktrees = req.workspace.worktrees_dir.clone();
+
+    let outcome = run(req, &runtime);
+
+    assert_setup_limit(&runtime, &outcome, &worktrees);
+    assert!(!runtime.calls().contains(&Call::CopyIn));
+}
+
+#[test]
+fn a_box_start_that_overruns_the_setup_limit_is_destroyed_before_anything_goes_in() {
+    let dir = TempDir::new("limits-setup-start");
+    let runtime = FakeRuntime::new(Script {
+        start_delay: Duration::from_millis(300),
+        ..Script::default()
+    });
+    let mut req = request(&dir, kvm_present(&dir));
+    req.limits.setup = Duration::from_millis(100);
+    let worktrees = req.workspace.worktrees_dir.clone();
+
+    let outcome = run(req, &runtime);
+
+    assert_setup_limit(&runtime, &outcome, &worktrees);
+    let calls = runtime.calls();
+    assert!(!calls.contains(&Call::LoginState), "{calls:?}");
+    assert!(!calls.contains(&Call::CopyIn), "{calls:?}");
+}
+
+#[test]
+fn setup_time_is_not_charged_to_the_wall_clock() {
+    let dir = TempDir::new("limits-setup-wall");
+    let runtime = FakeRuntime::new(Script {
+        start_delay: Duration::from_millis(300),
+        ..Script::default()
+    });
+    let mut req = request(&dir, kvm_present(&dir));
+    req.limits.setup = Duration::from_secs(60);
+    req.limits.wall_clock = Duration::from_millis(200);
+
+    let outcome = run(req, &runtime);
+
+    assert_eq!(outcome.status, RunStatus::Succeeded);
 }

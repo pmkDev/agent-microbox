@@ -168,7 +168,8 @@ Each limit is a key under `[limits]` in a profile or the project policy. Plain v
 | `vcpus` | count (microsandbox: 1 to 255) | 2 | runtime |
 | `memory_mib` | MiB | 4096 (4 GiB) | runtime |
 | `disk_mib` | MiB (workspace copy and writes) | 5120 (5 GiB) | runtime |
-| `wall_clock` | duration | `30m` | host; the runtime itself stops a box 60 s after it as a backstop |
+| `setup` | duration | `10m` | host (box start, image scan and copy-in) |
+| `wall_clock` | duration | `30m` | host; the runtime itself stops a box 60 s after setup plus wall clock as a backstop |
 | `idle` | duration | `5m` | host |
 | `egress_bytes_per_sec` | bytes per second | 10485760 (10 MiB/s) | runtime (rate limiter) |
 | `patch_bytes` | bytes | 1048576 (1 MiB) | host (patch validation) |
@@ -184,7 +185,8 @@ patch_bytes = { value = 4194304, reason = "generated lockfiles" }   # raise
 
 The host enforces these itself:
 
-- **Wall clock** counts from the agent's start; **idle** from the last activity the runtime reports (with microsandbox: agent stdout or stderr only, network traffic does not count, see [limits](limits.md)). Hitting either destroys the box at once, writes `limit_reached` and ends the run with exit code 5 and no patch. If the box cannot be destroyed the run is `internal_error` instead.
+- **Setup** counts from the box start request and covers the start, the image's login-state scan and the copy-in, so a slow boot or a large workspace cannot eat into the agent's time. **Wall clock** counts from the agent's start; **idle** from the last activity the runtime reports (with microsandbox: agent stdout or stderr only, network traffic does not count, see [limits](limits.md)). Hitting any of them destroys the box at once, writes `limit_reached` and ends the run with exit code 5 and no patch. If the box cannot be destroyed the run is `internal_error` instead.
+- **Runtime backstop**: the runtime gets a lifetime of setup plus wall clock (each rounded up to whole seconds) plus 60 s, counted from the VM's boot. It only fires when the host is gone; the host always ends a run first.
 - **Parallel boxes**: a run waits for a free slot before it starts its box; the slot is released when the box is gone. The slots live in the state directory (`--state-dir`), so every run on a host must use the same one.
 - **Patch size**: see [Patch rules](#patch-rules).
 
@@ -211,7 +213,7 @@ Types, in the order a run normally writes them:
 | `denial` | `kind` (`dns` or `tcp`), `destination` (hostname, or the IP when no name is known), `ip` and `port` (`tcp` only), `observed_at` (the runtime's own timestamp, RFC 3339 UTC with microseconds) |
 | `egress_allowed` | `destination` (the allowed hostname, from the SNI), `ip`, `port`, `observed_at`: a TLS connection the runtime allowed and intercepted (ADR-0010) |
 | `secret_violation` | `secret` (the secret's name, never a value), `destination` (host, or IP when no name is known), `observed_at` (the runtime's timestamp): a placeholder sent to a host or header its secret is not bound to, blocked by the runtime. `on_violation` hooks receive it |
-| `limit_reached` | `limit` (`wall_clock` or `idle`), `limit_ms` (the configured limit). Written after the egress events of the box, which are read before the box is destroyed |
+| `limit_reached` | `limit` (`setup`, `wall_clock` or `idle`), `limit_ms` (the configured limit). Written after the egress events of the box, which are read before the box is destroyed |
 | `patch_rejected` | `violations`: list of `{reason, path?, detail?}`, each (reason, path) once. `reason` is one of `too_large`, `git_dir`, `workflow`, `symlink`, `unsupported_mode`, `unsafe_path`, `malformed` (see [Patch rules](#patch-rules)) |
 | `run_finished` | `status`, `exit_code`, `error` (only when not successful), `duration_ms`, `denials` (`{"dns": n, "tcp": n, "secret_violation": n}`: how many `denial` events of each kind and `secret_violation` events this event file holds; all three keys always present, `0` included) |
 
@@ -244,7 +246,7 @@ Part of the public interface: numbers never change, new codes are only added. `-
 | 2 | `usage` | The command line could not be parsed (unknown command or option, missing value or `--task`, `stop` without `--all`, both `--image` and `--dev-image`, unknown profile, malformed `--secret-source`), no state directory can be determined (neither `--state-dir` nor `XDG_STATE_HOME` nor `HOME`), or `events` names a run without an event file. No run happened. |
 | 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03: the version embedded in the installed microsandbox `msb` binary must be exactly 0.8.4). No box was started. |
 | 4 | `policy_rejected` | A profile or the project policy was rejected at load time, the project policy could not be read from the base commit (`--base` is not a commit), or a secret it references could not be loaded (including a `--secret-source` for a secret the policy does not have). No box was started. |
-| 5 | `limit_reached` | A wall-clock or idle limit was hit. The box was destroyed; there is no patch. |
+| 5 | `limit_reached` | A setup, wall-clock or idle limit was hit. The box was destroyed; there is no patch. |
 | 6 | `patch_rejected` | The patch from the box broke a patch rule (INV-32). A `patch_rejected` event names reason and paths; no patch file is written. |
 | 7 | `agent_failed` | The agent inside the box exited non-zero; the exit code is in `error`. No patch is collected. |
 | 8 | `hook_blocked` | A `pre_start` hook blocked the start (exit 2), failed (any other exit, signal, spawn failure) or timed out (INV-13). No box was started. |

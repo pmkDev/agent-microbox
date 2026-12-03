@@ -29,6 +29,13 @@ pub enum ExecMode {
     Panic,
 }
 
+/// A setup step of the box that never returns until the box is destroyed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupHang {
+    LoginState,
+    CopyIn,
+}
+
 /// What the fake runtime does when the run reaches each step.
 #[derive(Debug, Clone)]
 pub struct Script {
@@ -51,6 +58,10 @@ pub struct Script {
     pub login_state: Result<Vec<String>, String>,
     /// Box id handed out by `start`.
     pub box_id: String,
+    /// How long `start` takes (a slow boot).
+    pub start_delay: Duration,
+    /// A setup step that hangs until the box is destroyed.
+    pub setup_hang: Option<SetupHang>,
 }
 
 impl Default for Script {
@@ -68,6 +79,8 @@ impl Default for Script {
             leftovers: Ok(Vec::new()),
             login_state: Ok(Vec::new()),
             box_id: "fake-box-1".to_owned(),
+            start_delay: Duration::ZERO,
+            setup_hang: None,
         }
     }
 }
@@ -167,6 +180,14 @@ impl FakeRuntime {
             .collect()
     }
 
+    /// Blocks until `id` is destroyed.
+    fn hang_until_destroyed(&self, id: &BoxId) {
+        let mut log = self.log();
+        while !log.iter().any(|(_, c)| *c == Call::Destroy(id.clone())) {
+            log = self.changed.wait(log).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
     fn exit_code(&self) -> Result<ExecResult, RuntimeError> {
         self.script
             .exec_exit_code
@@ -198,6 +219,7 @@ impl SandboxRuntime for FakeRuntime {
                 .count()
         };
         self.changed.notify_all();
+        std::thread::sleep(self.script.start_delay);
         let id = match n {
             1 => self.script.box_id.clone(),
             n => format!("{}-{n}", self.script.box_id),
@@ -228,10 +250,7 @@ impl SandboxRuntime for FakeRuntime {
                 self.exit_code()
             }
             ExecMode::HangUntilDestroyed => {
-                let mut log = self.log();
-                while !log.iter().any(|(_, c)| *c == Call::Destroy(id.clone())) {
-                    log = self.changed.wait(log).unwrap_or_else(|e| e.into_inner());
-                }
+                self.hang_until_destroyed(id);
                 Err(RuntimeError::new(
                     "box destroyed while the agent was running",
                 ))
@@ -251,8 +270,12 @@ impl SandboxRuntime for FakeRuntime {
         Ok(self.script.secret_violations.clone())
     }
 
-    fn copy_in(&self, _id: &BoxId, archive: &mut dyn std::io::Read) -> Result<(), RuntimeError> {
+    fn copy_in(&self, id: &BoxId, archive: &mut dyn std::io::Read) -> Result<(), RuntimeError> {
         self.record(Call::CopyIn);
+        if self.script.setup_hang == Some(SetupHang::CopyIn) {
+            self.hang_until_destroyed(id);
+            return Err(RuntimeError::new("box destroyed during copy-in"));
+        }
         let mut bytes = Vec::new();
         archive
             .read_to_end(&mut bytes)
@@ -277,8 +300,14 @@ impl SandboxRuntime for FakeRuntime {
             .map_err(RuntimeError::new)
     }
 
-    fn login_state(&self, _id: &BoxId) -> Result<Vec<String>, RuntimeError> {
+    fn login_state(&self, id: &BoxId) -> Result<Vec<String>, RuntimeError> {
         self.record(Call::LoginState);
+        if self.script.setup_hang == Some(SetupHang::LoginState) {
+            self.hang_until_destroyed(id);
+            return Err(RuntimeError::new(
+                "box destroyed during the login state scan",
+            ));
+        }
         self.script.login_state.clone().map_err(RuntimeError::new)
     }
 
