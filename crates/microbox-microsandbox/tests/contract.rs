@@ -970,10 +970,9 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
         "the residue scan has no positive control for the echo value"
     );
     assert!(box_lock(&msb_home(), id.as_str()).exists());
-    drop(boxed);
     // #24: a setup step never outlives its box. A copy-in that streams without end returns
     // once the host destroys the box (the setup limit relies on it); this destroy is the one
-    // that ends it.
+    // that ends it. Before `drop(boxed)`, whose `Drop` destroys the box too.
     std::thread::scope(|scope| {
         let (tx, rx) = std::sync::mpsc::channel();
         let (runtime, id) = (&runtime, &id);
@@ -983,15 +982,18 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
             result
         });
         std::thread::sleep(Duration::from_secs(3));
-        assert!(
-            rx.try_recv().is_err(),
-            "the endless copy-in ended before destroy"
-        );
+        if rx.try_recv().is_ok() {
+            panic!(
+                "the endless copy-in ended before destroy: {:?}",
+                copying.join().unwrap()
+            );
+        }
         runtime.destroy(id).unwrap();
         rx.recv_timeout(Duration::from_secs(30))
             .expect("copy-in did not return after the box was destroyed");
         assert!(copying.join().unwrap().is_err());
     });
+    drop(boxed);
     assert!(runtime.runtime_log(&id).is_err(), "the box's log survived");
     assert!(!home.exists(), "the box's runtime home survived destroy");
     // Every file under the microsandbox home, the catalog's WAL and SHM files included.
