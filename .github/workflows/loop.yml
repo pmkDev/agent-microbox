@@ -1,0 +1,228 @@
+# Deny-by-default loop (user story 63, #18): run Claude Code on a real task of another
+# repository in a box, then review what the box was denied.
+#
+#   run -> review denials (job summary, `microbox events`) -> allow narrowly by PR in the
+#   target repository's .microbox.toml (with a `reason`) or reject and document -> run again
+#
+# Manual dispatch on main only. One job in the protected `e2e` environment (required reviewer),
+# which holds CLAUDE_CODE_OAUTH_TOKEN; the token reaches only the step that runs microbox and
+# the redaction check, never a box (the guest sees a placeholder, INV-20). Agent-written code
+# never runs here: the patch is only uploaded, for review in a pull request of the target
+# repository.
+#
+# The project policy is read from the target repository's commit (`--base HEAD`, INV-11); the
+# profiles given here are added on top. Inputs reach shell steps only through environment
+# variables and are validated before use.
+#
+# Fails, never skips, when /dev/kvm is missing (INV-01).
+name: loop
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: "Target repository (owner/name, public)"
+        required: true
+        default: pmkDev/job-radar
+      ref:
+        description: "Branch, tag or commit of the target repository"
+        required: true
+        default: main
+      prompt:
+        description: "Task for Claude Code"
+        required: true
+      profiles:
+        description: "microbox profiles, space-separated"
+        required: true
+        default: llm-anthropic
+      max_turns:
+        description: "Claude Code --max-turns"
+        required: true
+        default: "60"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: loop
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  MSB_VERSION: "0.8.4"
+
+jobs:
+  loop:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: e2e
+    permissions:
+      contents: read
+    steps:
+      - name: Validate the inputs
+        env:
+          REPOSITORY: ${{ inputs.repository }}
+          PROFILES: ${{ inputs.profiles }}
+          MAX_TURNS: ${{ inputs.max_turns }}
+        run: |
+          set -euo pipefail
+          [[ "$REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::repository must be owner/name"; exit 1; }
+          [[ "$PROFILES" =~ ^[a-z0-9-]+( [a-z0-9-]+)*$ ]] || { echo "::error::profiles must be space-separated names"; exit 1; }
+          [[ "$MAX_TURNS" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "::error::max_turns must be 1 to 999"; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Public repositories only: no token is used for the checkout.
+      - name: Check out the target repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+          path: target-repo
+          persist-credentials: false
+
+      - name: "Enable KVM for the runner user (INV-01: no KVM, no box)"
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm || { echo "::error::/dev/kvm missing: the loop fails without KVM (INV-01)"; exit 1; }
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sleep 1
+          test -r /dev/kvm -a -w /dev/kvm
+
+      - name: Install microsandbox
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.microsandbox.dev -o install.sh
+          # Recorded for the run log; the installer itself pins the runtime version.
+          echo "installer sha256: $(sha256sum install.sh | cut -d' ' -f1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          sh install.sh --version "$MSB_VERSION"
+          rm install.sh
+          for d in "$HOME/.local/bin" "$HOME/.microsandbox/bin"; do [ -d "$d" ] && echo "$d" >> "$GITHUB_PATH"; done
+          export PATH="$HOME/.local/bin:$HOME/.microsandbox/bin:$PATH"
+          msb --version | grep -F "$MSB_VERSION"
+
+      # The CLI verifies image signatures with cosign (INV-02). The installer
+      # action is pinned by commit and verifies the cosign binary it downloads.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # Built without the token: nothing compiled here sees it.
+      - name: Build microbox
+        run: cargo build --release --locked -p microbox-cli
+
+      # The only step besides the redaction check that sees the token. The microbox profile
+      # llm-anthropic reads it from this environment variable (source "env").
+      - name: Claude Code works on the task in a box
+        id: run
+        working-directory: target-repo
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          PROMPT: ${{ inputs.prompt }}
+          PROFILES: ${{ inputs.profiles }}
+          MAX_TURNS: ${{ inputs.max_turns }}
+          OUT: ${{ runner.temp }}/loop
+        run: |
+          set -uo pipefail
+          test -n "$CLAUDE_CODE_OAUTH_TOKEN" || { echo "::error::CLAUDE_CODE_OAUTH_TOKEN is not set in the e2e environment"; exit 1; }
+          mkdir -p "$OUT/events"
+          # The task runs under /bin/sh -c in the box: the prompt is one single-quoted argument.
+          quoted="'$(printf '%s' "$PROMPT" | sed "s/'/'\\\\''/g")'"
+          task="claude -p $quoted --output-format stream-json --verbose --permission-mode bypassPermissions --max-turns $MAX_TURNS < /dev/null"
+          profile_args=()
+          for p in $PROFILES; do profile_args+=(--profile "$p"); done
+          "$GITHUB_WORKSPACE/target/release/microbox" run --task "$task" --base HEAD "${profile_args[@]}" \
+            --events-dir "$OUT/events" --state-dir "$RUNNER_TEMP/microbox-state" --json > "$OUT/run.json"
+          code=$?
+          cat "$OUT/run.json"
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          patch=$(jq -r '.patch_file // empty' "$OUT/run.json")
+          if [ -n "$patch" ]; then cp "$patch" "$OUT/"; fi
+          exit 0
+
+      - name: Denials and allowed destinations
+        if: success() || failure()
+        env:
+          OUT: ${{ runner.temp }}/loop
+          EXIT_CODE: ${{ steps.run.outputs.exit_code }}
+        run: |
+          set -uo pipefail
+          run_id=$(jq -r '.run_id // empty' "$OUT/run.json" 2>/dev/null)
+          {
+            echo "## microbox run"
+            echo
+            echo "exit code: \`${EXIT_CODE:-none}\`"
+            echo
+            echo '```json'
+            cat "$OUT/run.json" 2>/dev/null
+            echo '```'
+            if [ -n "$run_id" ]; then
+              echo
+              echo "## Events by destination (\`microbox events\`)"
+              echo
+              echo '```'
+              "$GITHUB_WORKSPACE/target/release/microbox" events "$run_id" --events-dir "$OUT/events"
+              echo '```'
+            fi
+            if ls "$OUT"/*.patch >/dev/null 2>&1; then
+              echo
+              echo "## Patch (not applied, review it in a pull request)"
+              echo
+              echo '```'
+              git apply --stat "$OUT"/*.patch 2>/dev/null || true
+              echo '```'
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # INV-22: the artefacts are uploaded only when the token value is in none of them.
+      # The value is compared, never printed, and never put on a command line: printf is a
+      # shell builtin, grep reads it from a private file that is removed right after.
+      - name: Redaction check of the artefacts
+        id: redaction
+        if: success() || failure()
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          OUT: ${{ runner.temp }}/loop
+        run: |
+          set -u
+          test -n "$CLAUDE_CODE_OAUTH_TOKEN" || { echo "::error::no token to check against"; exit 1; }
+          test -d "$OUT" || { echo "::error::no artefacts were written"; exit 1; }
+          find "$OUT" -type f -printf '%s %P\n'
+          pattern="$(umask 077; mktemp)"
+          printf '%s\n' "$CLAUDE_CODE_OAUTH_TOKEN" > "$pattern"
+          leaks=$(grep -r -l -a -F -f "$pattern" "$OUT" || true)
+          rm -f "$pattern"
+          if [ -n "$leaks" ]; then
+            echo "::error::the token value is in the artefacts (INV-22); nothing is uploaded"
+            echo "$leaks"
+            exit 1
+          fi
+          echo "no token value in the artefacts"
+
+      - name: Upload events, run summary and patch
+        if: (success() || failure()) && steps.redaction.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: loop-run
+          path: ${{ runner.temp }}/loop
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: No box left behind
+        if: always()
+        run: |
+          set -u
+          if ls "$HOME/.microsandbox/sandboxes" 2>/dev/null | grep -q '^microbox-'; then
+            echo "::error::a microbox sandbox directory survived the run (INV-23)"
+            exit 1
+          fi
+
+      - name: Outcome of the run
+        env:
+          EXIT_CODE: ${{ steps.run.outputs.exit_code }}
+        run: |
+          echo "microbox exited with $EXIT_CODE"
+          test "$EXIT_CODE" = 0
