@@ -96,9 +96,23 @@ fn limits_map_to_box_resources_and_a_runtime_side_lifetime_backstop() {
     assert_eq!(plan.memory_mib, 2048);
     assert_eq!(plan.disk_mib, 8192);
     assert_eq!(plan.egress_bytes_per_sec, 10 * 1024 * 1024);
-    // The host enforces the wall clock itself; the runtime stops the box one minute later at
-    // the latest, in case the host is gone. Whole seconds, rounded up.
-    assert_eq!(plan.max_duration, Duration::from_secs(91 + 60));
+    // The host enforces setup and wall clock itself; the runtime stops the box one minute after
+    // both at the latest, in case the host is gone. Whole seconds, rounded up.
+    assert_eq!(plan.max_duration, Duration::from_secs(10 * 60 + 91 + 60));
+}
+
+#[test]
+fn the_runtime_lifetime_covers_setup_and_wall_clock_so_the_host_always_ends_the_run_first() {
+    // The runtime's timer starts when the VM boots; the host's setup limit covers boot, image
+    // scan and copy-in, the wall clock starts with the agent (#24).
+    let mut spec = spec(offline(), vec![]);
+    spec.limits.setup = Duration::from_millis(1_500);
+    spec.limits.wall_clock = Duration::from_secs(30);
+    let plan = BoxPlan::new(&spec, "microbox-test").unwrap();
+    assert_eq!(plan.max_duration, Duration::from_secs(2 + 30 + 60));
+
+    spec.limits.setup = Duration::MAX;
+    assert!(BoxPlan::new(&spec, "microbox-test").is_err());
 }
 
 #[test]

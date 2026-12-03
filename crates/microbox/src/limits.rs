@@ -7,8 +7,8 @@ use std::time::Duration;
 /// The resource and time limits one run is held to.
 ///
 /// Resource limits (vCPU, memory, disk, egress bandwidth) are handed to the runtime in
-/// [`crate::BoxSpec`]. Wall-clock and idle limits are enforced by the host as well: hitting
-/// either destroys the box and the run yields no patch. `patch_bytes` bounds the patch, and
+/// [`crate::BoxSpec`]. Setup, wall-clock and idle limits are enforced by the host: hitting any
+/// of them destroys the box and the run yields no patch. `patch_bytes` bounds the patch, and
 /// `parallel_boxes` bounds the boxes running on this host at once (further runs wait).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -18,6 +18,9 @@ pub struct Limits {
     pub memory_mib: u64,
     /// Disk of the box (workspace copy and the agent's writes), in MiB.
     pub disk_mib: u64,
+    /// Longest the box may take to get ready for the agent: box start, image login state scan
+    /// and copy-in. Not part of the wall clock.
+    pub setup: Duration,
     /// Longest a run may take from the agent's start.
     pub wall_clock: Duration,
     /// Longest the agent may go without activity (agent output; see `SandboxRuntime::exec`).
@@ -33,13 +36,15 @@ pub struct Limits {
 const MIB: u64 = 1024 * 1024;
 
 impl Default for Limits {
-    /// The spec defaults: 2 vCPU, 4 GB RAM, 5 GB box disk, 30 min wall clock, 5 min idle,
-    /// 10 MB/s egress, 1 MB patch, 2 parallel boxes per host. "MB" and "GB" are binary here.
+    /// The spec defaults: 2 vCPU, 4 GB RAM, 5 GB box disk, 10 min setup, 30 min wall clock,
+    /// 5 min idle, 10 MB/s egress, 1 MB patch, 2 parallel boxes per host. "MB" and "GB" are
+    /// binary here.
     fn default() -> Self {
         Self {
             vcpus: 2,
             memory_mib: 4 * 1024,
             disk_mib: 5 * 1024,
+            setup: Duration::from_secs(10 * 60),
             wall_clock: Duration::from_secs(30 * 60),
             idle: Duration::from_secs(5 * 60),
             egress_bytes_per_sec: 10 * MIB,
@@ -52,6 +57,8 @@ impl Default for Limits {
 /// Which host-enforced limit ended a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LimitKind {
+    /// Box start, image scan and copy-in took too long.
+    Setup,
     WallClock,
     Idle,
 }
@@ -60,6 +67,7 @@ impl LimitKind {
     /// Stable machine-readable name, used in the `limit_reached` event.
     pub fn as_str(self) -> &'static str {
         match self {
+            LimitKind::Setup => "setup",
             LimitKind::WallClock => "wall_clock",
             LimitKind::Idle => "idle",
         }
@@ -68,6 +76,7 @@ impl LimitKind {
     /// The configured value of this limit in `limits`.
     pub fn of(self, limits: &Limits) -> Duration {
         match self {
+            LimitKind::Setup => limits.setup,
             LimitKind::WallClock => limits.wall_clock,
             LimitKind::Idle => limits.idle,
         }

@@ -378,7 +378,7 @@ impl SandboxRuntime for MicrosandboxRuntime {
 
     fn copy_in(&self, id: &BoxId, archive: &mut dyn Read) -> Result<(), RuntimeError> {
         let live = self.live(id)?;
-        self.tokio.block_on(async {
+        self.tokio.block_on(until_destroyed(&live, async {
             let mut handle = spawn(&live, &copy_in_command(), true).await?;
             let stdin = handle
                 .take_stdin()
@@ -402,7 +402,7 @@ impl SandboxRuntime for MicrosandboxRuntime {
                 .map_err(err("cannot finish the copy-in"))?;
             let (code, _, stderr) = collect(&mut handle, 0).await?;
             check("copy-in", code, &stderr)
-        })
+        }))
     }
 
     fn exec(
@@ -481,7 +481,7 @@ impl SandboxRuntime for MicrosandboxRuntime {
 
     fn login_state(&self, id: &BoxId) -> Result<Vec<String>, RuntimeError> {
         let live = self.live(id)?;
-        self.tokio.block_on(async {
+        self.tokio.block_on(until_destroyed(&live, async {
             let mut handle = spawn(&live, &login_state_command(), false).await?;
             let (code, stdout, stderr) = collect(&mut handle, LOGIN_STATE_OUTPUT).await?;
             if stdout.len() >= LOGIN_STATE_OUTPUT {
@@ -490,7 +490,7 @@ impl SandboxRuntime for MicrosandboxRuntime {
             }
             check("login state scan", code, &stderr)?;
             Ok(parse_login_state(&stdout))
-        })
+        }))
     }
 
     fn leftovers(&self) -> Result<Vec<BoxId>, RuntimeError> {
@@ -533,6 +533,22 @@ impl SandboxRuntime for MicrosandboxRuntime {
                 lock.display()
             ))),
         }
+    }
+}
+
+/// Runs `step` on the box `live` until it finishes or the box is destroyed from another thread,
+/// so that a host-side limit can always end a setup step (#24). `exec` follows the same rule.
+async fn until_destroyed<T>(
+    live: &LiveBox,
+    step: impl std::future::Future<Output = Result<T, RuntimeError>>,
+) -> Result<T, RuntimeError> {
+    let mut destroyed = live.destroyed.subscribe();
+    if *destroyed.borrow_and_update() {
+        return Err(RuntimeError::new("the box was destroyed"));
+    }
+    tokio::select! {
+        result = step => result,
+        _ = destroyed.changed() => Err(RuntimeError::new("the box was destroyed")),
     }
 }
 

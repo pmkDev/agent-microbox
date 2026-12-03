@@ -134,22 +134,25 @@ impl std::error::Error for RuntimeError {}
 /// The microVM layer underneath, as the run sees it.
 ///
 /// Synchronous on purpose: one run drives one box step by step. An async runtime SDK is wrapped
-/// inside its adapter. `Sync` because the host watches limits while `exec` runs on another
-/// thread, and destroys the box from there.
+/// inside its adapter. `Sync` because the host watches limits while `login_state`, `copy_in`
+/// and `exec` run on another thread, and destroys the box from there.
 pub trait SandboxRuntime: Sync {
     /// Version of the runtime installed on the host, compared against the pinned one (INV-03).
     fn version(&self) -> Result<String, RuntimeError>;
 
-    /// Boots a box for `spec`.
+    /// Boots a box for `spec`. The run's setup limit counts from this call; it is not
+    /// interrupted, but a box returned after the limit ran out is destroyed at once.
     fn start(&self, spec: &BoxSpec) -> Result<BoxId, RuntimeError>;
 
     /// Copies the workspace into the box: unpacks the tar `archive` (regular files, directories,
     /// symlinks) into the guest's workspace directory on the VM disk (ADR-0009, INV-30). This is
-    /// the only way host files reach a box; there is no host mount.
+    /// the only way host files reach a box; there is no host mount. Runs under the setup limit:
+    /// must return once the box is destroyed from another thread.
     fn copy_in(&self, id: &BoxId, archive: &mut dyn Read) -> Result<(), RuntimeError>;
 
     /// Runs the agent command inside the box and waits for it to finish. Reports every sign of
-    /// life it observes to `activity` (the microsandbox adapter: agent stdout and stderr only). Must return once the box is destroyed.
+    /// life it observes to `activity` (the microsandbox adapter: agent stdout and stderr only).
+    /// Must return once the box is destroyed.
     fn exec(
         &self,
         id: &BoxId,
@@ -180,7 +183,8 @@ pub trait SandboxRuntime: Sync {
 
     /// Paths of agent login state (INV-24, [`crate::login_state`]) in the box's image, found
     /// as root right after start: before the workspace is copied in and before the agent runs.
-    /// The run refuses to go on when there is any. Paths are absolute guest paths.
+    /// The run refuses to go on when there is any. Paths are absolute guest paths. Runs under the
+    /// setup limit: must return once the box is destroyed from another thread.
     fn login_state(&self, id: &BoxId) -> Result<Vec<String>, RuntimeError>;
 
     /// Boxes this runtime still holds host-side state for (and with it possibly a secret value)

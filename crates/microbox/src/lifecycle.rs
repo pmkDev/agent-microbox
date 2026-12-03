@@ -1,5 +1,5 @@
-//! Lifecycle on the host: track running boxes, bound parallelism, enforce wall-clock and idle
-//! limits, stop every box, and clean up on every exit path and at startup (INV-23, INV-40..42).
+//! Lifecycle on the host: track running boxes, bound parallelism, enforce setup, wall-clock and
+//! idle limits, stop every box, and clean up on every exit path and at startup (INV-23, INV-40..42).
 //!
 //! State lives in a small host-side state directory:
 //!
@@ -359,6 +359,47 @@ impl<'r> RunningBox<'r> {
     /// `stop --all` has taken this box over (renamed or removed its record).
     fn stopped(&self) -> bool {
         !self.record.exists()
+    }
+
+    /// Runs one setup step of the box (image scan, copy-in) against the setup `deadline`. When
+    /// the deadline passes first, `before_limit_teardown` runs while the box still exists, then
+    /// the box is torn down, which makes the step return (the runtime's contract for every call
+    /// on a box), and the result is `Err(Ended::Limit(LimitKind::Setup))`. A panic in the step
+    /// is `Err(Ended::Panicked)`.
+    pub(crate) fn within_setup<T: Send>(
+        &mut self,
+        deadline: Instant,
+        step: impl FnOnce() -> T + Send,
+        before_limit_teardown: impl FnOnce(),
+    ) -> Result<T, Ended> {
+        if Instant::now() >= deadline {
+            before_limit_teardown();
+            self.tear_down();
+            return Err(Ended::Limit(LimitKind::Setup));
+        }
+        std::thread::scope(|scope| {
+            let (tx, rx) = mpsc::channel();
+            let worker = scope.spawn(move || {
+                let _ = tx.send(step());
+            });
+            let received = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+            let ended = match received {
+                Ok(value) => Ok(value),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    before_limit_teardown();
+                    // Destroying the box makes the step return; the thread is joined below.
+                    self.tear_down();
+                    Err(Ended::Limit(LimitKind::Setup))
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err(Ended::Panicked(String::new())),
+            };
+            match (ended, worker.join()) {
+                (Err(Ended::Panicked(_)), Err(payload)) => {
+                    Err(Ended::Panicked(panic_message(&payload)))
+                }
+                (ended, _) => ended,
+            }
+        })
     }
 
     /// Runs `task` in the box and watches it: hitting the wall-clock or idle limit tears the box

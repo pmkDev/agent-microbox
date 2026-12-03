@@ -477,7 +477,8 @@ fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.flush()
 }
 
-/// Starts and tracks the box, copies the workspace in, runs the agent under the limits, collects
+/// Starts and tracks the box, copies the workspace in (box start, image scan and copy-in under
+/// the setup limit), runs the agent under the wall-clock and idle limits, collects
 /// the patch of a successful agent, records the egress events from the runtime log and destroys
 /// the box again, whatever happened in between. The `on-violation` hooks are notified once the
 /// box is gone, so they never delay its teardown.
@@ -491,6 +492,10 @@ fn drive_box(
     log: &mut EventLog,
 ) -> Result<UntrustedPatch, RunStatus> {
     let limits = spec.limits;
+    // The setup limit counts from the start request: a slow boot uses it up too (#24).
+    let setup_deadline = Instant::now().checked_add(limits.setup).ok_or_else(|| {
+        RunStatus::InternalError(format!("setup limit {:?} is too large", limits.setup))
+    })?;
     let id = runtime
         .start(&spec)
         .map_err(|e| RunStatus::InternalError(format!("runtime failed to start the box: {e}")))?;
@@ -500,7 +505,13 @@ fn drive_box(
     // On a limit the host destroys the box while the agent still runs: read its log first.
     let mut egress: Option<Result<Vec<Violation>, String>> = None;
     let mut stopped = false;
-    let result = match prepare_box(runtime, &id, workspace, log) {
+    let setup = Setup {
+        runtime,
+        id: &id,
+        deadline: setup_deadline,
+        limits: &limits,
+    };
+    let result = match prepare_box(&setup, &mut running, workspace, log, &mut egress) {
         Err(status) => Err(status),
         Ok(()) => {
             let ended = running.supervise(&request.task, &limits, || {
@@ -528,26 +539,66 @@ fn drive_box(
     }
 }
 
+/// What the setup steps of one box share.
+struct Setup<'a> {
+    runtime: &'a dyn SandboxRuntime,
+    id: &'a BoxId,
+    /// When the setup limit is used up, counted from the box start request.
+    deadline: Instant,
+    limits: &'a Limits,
+}
+
 /// Gets the started box ready for the agent: refuses an image with agent login state before
-/// anything goes in (INV-24), then copies the workspace in.
+/// anything goes in (INV-24), then copies the workspace in. Both steps, and a box start that
+/// already used up the time, are held to the setup limit: on expiry the egress events are
+/// recorded into `egress`, the box is torn down and the run ends with `limit_reached` (#24).
 fn prepare_box(
-    runtime: &dyn SandboxRuntime,
-    id: &BoxId,
+    setup: &Setup<'_>,
+    running: &mut RunningBox<'_>,
     workspace: &Workspace,
     log: &mut EventLog,
+    egress: &mut Option<Result<Vec<Violation>, String>>,
 ) -> Result<(), RunStatus> {
-    let paths = runtime.login_state(id).map_err(|e| {
-        RunStatus::InternalError(format!(
-            "runtime failed to scan the image for login state: {e}"
-        ))
-    })?;
+    let (runtime, id) = (setup.runtime, setup.id);
+    let paths = running
+        .within_setup(
+            setup.deadline,
+            || runtime.login_state(id),
+            || *egress = Some(record_egress_events(runtime, id, log)),
+        )
+        .map_err(|ended| setup_failure(ended, setup.limits, log))?
+        .map_err(|e| {
+            RunStatus::InternalError(format!(
+                "runtime failed to scan the image for login state: {e}"
+            ))
+        })?;
     record_login_state(LoginStateLocation::Image, paths, log)?;
     let mut archive = workspace
         .archive()
         .map_err(|e| RunStatus::InternalError(format!("cannot archive the workspace: {e}")))?;
-    runtime.copy_in(id, &mut archive).map_err(|e| {
-        RunStatus::InternalError(format!("runtime failed to copy the workspace in: {e}"))
-    })
+    running
+        .within_setup(
+            setup.deadline,
+            || runtime.copy_in(id, &mut archive),
+            || *egress = Some(record_egress_events(runtime, id, log)),
+        )
+        .map_err(|ended| setup_failure(ended, setup.limits, log))?
+        .map_err(|e| {
+            RunStatus::InternalError(format!("runtime failed to copy the workspace in: {e}"))
+        })
+}
+
+/// What a setup step that did not return normally means for the run.
+fn setup_failure(ended: Ended, limits: &Limits, log: &mut EventLog) -> RunStatus {
+    match ended {
+        Ended::Limit(kind) => record_limit(kind, limits, log),
+        Ended::Panicked(message) => RunStatus::InternalError(format!(
+            "runtime panicked while preparing the box: {message}"
+        )),
+        Ended::Exited(_) | Ended::Stopped => {
+            RunStatus::InternalError("the box setup ended unexpectedly".to_owned())
+        }
+    }
 }
 
 /// What the way the agent ended means for the run: the collected patch of an agent that exited

@@ -5,8 +5,10 @@ use std::time::Duration;
 
 use microbox::{BootImage, BoxSpec, RuntimeError, SecretValue};
 
-/// How much longer than the wall-clock limit the runtime lets a box live. The host enforces the
-/// wall clock itself (INV-40); this is only a backstop for a host that is gone.
+/// How much longer than the setup and wall-clock limits together the runtime lets a box live.
+/// The host enforces both itself (INV-40); this is only a backstop for a host that is gone.
+/// The runtime counts from the VM's boot, the host's wall clock from the agent's start, so the
+/// backstop must cover the setup limit too (#24).
 pub const LIFETIME_BACKSTOP: Duration = Duration::from_secs(60);
 
 /// One box as microsandbox has to create it.
@@ -26,8 +28,8 @@ pub struct BoxPlan {
     pub memory_mib: u32,
     pub disk_mib: u32,
     pub egress_bytes_per_sec: u64,
-    /// Runtime-side lifetime limit: the wall clock, rounded up to seconds, plus
-    /// [`LIFETIME_BACKSTOP`].
+    /// Runtime-side lifetime limit, counted from the VM's boot: the setup limit plus the wall
+    /// clock, each rounded up to seconds, plus [`LIFETIME_BACKSTOP`].
     pub max_duration: Duration,
     pub secrets: Vec<SecretPlan>,
     /// The secret-related guest environment: names with placeholders, never values (INV-20).
@@ -61,13 +63,12 @@ impl BoxPlan {
             })?;
         let memory_mib = mib("memory", limits.memory_mib)?;
         let disk_mib = mib("disk", limits.disk_mib)?;
-        let wall_clock_secs = limits
-            .wall_clock
-            .as_secs()
-            .saturating_add(u64::from(limits.wall_clock.subsec_nanos() > 0));
-        let max_duration = Duration::from_secs(wall_clock_secs)
-            .checked_add(LIFETIME_BACKSTOP)
-            .ok_or_else(|| RuntimeError::new("wall-clock limit too large"))?;
+        let secs_up = |d: Duration| d.as_secs().checked_add(u64::from(d.subsec_nanos() > 0));
+        let max_duration = secs_up(limits.setup)
+            .zip(secs_up(limits.wall_clock))
+            .and_then(|(setup, wall)| setup.checked_add(wall))
+            .and_then(|secs| Duration::from_secs(secs).checked_add(LIFETIME_BACKSTOP))
+            .ok_or_else(|| RuntimeError::new("setup and wall-clock limits too large"))?;
 
         let allowed_hosts: Vec<String> = spec
             .policy
