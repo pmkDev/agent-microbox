@@ -531,6 +531,30 @@ impl std::io::Read for EndlessTar {
     }
 }
 
+/// A ustar archive with one regular file `README.md`, then the end-of-archive blocks.
+fn one_file_tar() -> Vec<u8> {
+    let content = b"host service box\n";
+    let mut h = [0u8; 512];
+    h[..9].copy_from_slice(b"README.md");
+    h[100..108].copy_from_slice(b"0000644\0");
+    h[108..116].copy_from_slice(b"0000000\0");
+    h[116..124].copy_from_slice(b"0000000\0");
+    h[124..136].copy_from_slice(format!("{:011o}\0", content.len()).as_bytes());
+    h[136..148].copy_from_slice(b"00000000000\0");
+    h[148..156].copy_from_slice(b"        ");
+    h[156] = b'0';
+    h[257..263].copy_from_slice(b"ustar\0");
+    h[263..265].copy_from_slice(b"00");
+    let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
+    h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let mut tar = h.to_vec();
+    let mut data = [0u8; 512];
+    data[..content.len()].copy_from_slice(content);
+    tar.extend_from_slice(&data);
+    tar.extend_from_slice(&[0u8; 1024]);
+    tar
+}
+
 fn temp_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "microbox-contract-{label}-{}-{}",
@@ -1127,6 +1151,10 @@ fn the_host_service_is_one_host_port_verified_against_its_own_ca_without_substit
         runtime: &runtime,
         id: id.clone(),
     };
+    // Probes run in /workspace, which copy-in creates: copy in a one-file workspace first.
+    runtime
+        .copy_in(&id, &mut std::io::Cursor::new(one_file_tar()))
+        .unwrap();
     let url = format!("https://{HOST_ALIAS}:{}/", echo.port);
 
     // The box reaches the host service on the configured port, TLS verified against its CA.

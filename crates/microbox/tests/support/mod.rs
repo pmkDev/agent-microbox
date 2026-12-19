@@ -99,6 +99,21 @@ pub enum Call {
     Destroy(BoxId),
 }
 
+impl Call {
+    /// The call without its arguments (a `BoxSpec` is too long for a failure message).
+    pub fn short(&self) -> String {
+        match self {
+            Self::Start(_) => "start".to_owned(),
+            Self::LoginState => "login_state".to_owned(),
+            Self::CopyIn => "copy_in".to_owned(),
+            Self::Exec(_) => "exec".to_owned(),
+            Self::CollectPatch { .. } => "collect_patch".to_owned(),
+            Self::RuntimeLog => "runtime_log".to_owned(),
+            Self::Destroy(id) => format!("destroy {}", id.as_str()),
+        }
+    }
+}
+
 /// A scriptable in-memory `SandboxRuntime`. Records what the run asked of it, and when.
 /// Thread-safe, so a test can drive several runs, or `stop_all`, at once.
 #[derive(Debug, Default)]
@@ -144,16 +159,31 @@ impl FakeRuntime {
 
     /// Blocks until `n` agents have been started; panics after `timeout`.
     pub fn wait_until_execs(&self, n: usize, timeout: Duration) {
+        if let Err(e) = self.try_wait_until_execs(n, timeout) {
+            panic!("{e}");
+        }
+    }
+
+    /// Blocks until `n` agents have been started. After `timeout`, the error lists the calls
+    /// the runs made so far, so a failure shows where a run stopped.
+    pub fn try_wait_until_execs(&self, n: usize, timeout: Duration) -> Result<(), String> {
         let deadline = Instant::now() + timeout;
         let mut log = self.log();
-        while log
-            .iter()
-            .filter(|(_, c)| matches!(c, Call::Exec(_)))
-            .count()
-            < n
-        {
+        loop {
+            let execs = log
+                .iter()
+                .filter(|(_, c)| matches!(c, Call::Exec(_)))
+                .count();
+            if execs >= n {
+                return Ok(());
+            }
             let left = deadline.saturating_duration_since(Instant::now());
-            assert!(!left.is_zero(), "fake runtime: no exec within {timeout:?}");
+            if left.is_zero() {
+                let calls: Vec<String> = log.iter().map(|(_, c)| c.short()).collect();
+                return Err(format!(
+                    "fake runtime: {execs} of {n} execs within {timeout:?}; calls: {calls:?}"
+                ));
+            }
             log = self
                 .changed
                 .wait_timeout(log, left)
