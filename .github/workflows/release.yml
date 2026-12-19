@@ -1,0 +1,292 @@
+# CLI release (ticket #28, ADR-0008): on a version tag `v*` whose commit is on
+# `main`, build the `microbox` binary (linux x86_64), package it as the CLI image
+# ghcr.io/pmkdev/microbox-cli (FROM scratch, the binary only), push it, attach
+# SBOM and provenance attestations, sign it keyless with cosign (GitHub OIDC), and
+# publish a GitHub release whose notes record the digest.
+#
+# Consumers verify the signature identity of this workflow on the release tag:
+#   https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/<tag>
+# issued by https://token.actions.githubusercontent.com.
+#
+# Manual dispatch is a dry run on any ref: it builds and checks the binary and the
+# image, and pushes, attests, signs and releases nothing.
+#
+# The binary is compiled in `build`, which has read access only: third-party
+# build scripts never run in a job that can mint an OIDC token or write packages.
+# `publish` packages the exact bytes (sha256 checked) and is the only job with
+# id-token, packages and attestations write access; `release` is the only job
+# with contents write access.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  IMAGE: ghcr.io/pmkdev/microbox-cli
+
+jobs:
+  build:
+    # Pinned runner: its glibc is the oldest glibc the binary needs (recorded below).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+      tag: ${{ steps.version.outputs.tag }}
+      sha256: ${{ steps.binary.outputs.sha256 }}
+      glibc: ${{ steps.binary.outputs.glibc }}
+      rustc: ${{ steps.binary.outputs.rustc }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history and origin/main, to prove the tagged commit is on main.
+          fetch-depth: 0
+
+      - name: Release only a version tag on main that matches the crate version
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          version="$(cargo metadata --no-deps --format-version 1 --locked --offline \
+            | jq -r '.packages[] | select(.name == "microbox-cli") | .version')"
+          if [ "$EVENT" != "push" ]; then
+            echo "Dry run of microbox $version from $GITHUB_REF at $GITHUB_SHA: nothing is published." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "tag=v$version" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tag="$GITHUB_REF_NAME"
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::tag '$tag' is not of the form vX.Y.Z"
+            exit 1
+          fi
+          if [ "$tag" != "v$version" ]; then
+            echo "::error::tag $tag does not match the crate version $version (Cargo.toml)"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::tagged commit $GITHUB_SHA is not on main"
+            exit 1
+          fi
+          echo "release=true" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # Rust is preinstalled on the runner, as in ci.yml.
+      - name: Build the microbox binary (linux x86_64)
+        id: binary
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p microbox-cli
+          bin=target/release/microbox
+          readelf -h "$bin" | grep -q 'Advanced Micro Devices X86-64'
+          "$bin" --help > /dev/null
+          mkdir dist
+          cp "$bin" dist/microbox
+          sha256="$(sha256sum dist/microbox | cut -d' ' -f1)"
+          glibc="$(objdump -T dist/microbox | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -1)"
+          rustc="$(rustc --version)"
+          {
+            echo "sha256=$sha256"
+            echo "glibc=$glibc"
+            echo "rustc=$rustc"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "## microbox binary"
+            echo
+            echo "- sha256: \`$sha256\`"
+            echo "- needs glibc >= $glibc"
+            echo "- built with $rustc"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The SBOM lists the Rust crates of Cargo.lock: the binary has no package
+      # metadata of its own and the image holds nothing else. It is a superset
+      # (dev-dependencies included).
+      - name: SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          file: Cargo.lock
+          format: spdx-json
+          output-file: dist/sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Build and check the CLI image (not pushed)
+        env:
+          SHA256: ${{ steps.binary.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          ctx="$(mktemp -d)"
+          cp dist/microbox "$ctx/microbox"
+          docker build --provenance=false --sbom=false -f images/cli/Dockerfile -t microbox-cli:ci "$ctx"
+          images/check-cli-image.sh microbox-cli:ci "$SHA256"
+
+      - name: Keep the binary and the SBOM for publish
+        if: steps.version.outputs.release == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: microbox-cli
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  # Tag pushes on main only: package, push, attest, sign. The only job with
+  # id-token, packages and attestations write access. It compiles nothing.
+  publish:
+    needs: build
+    if: github.event_name == 'push' && needs.build.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+      SHA256: ${{ needs.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: microbox-cli
+          path: dist
+
+      - name: The binary is the one build produced
+        run: |
+          set -euo pipefail
+          echo "$SHA256  dist/microbox" | sha256sum -c -
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build, check and push the CLI image
+        id: push
+        env:
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ctx="$(mktemp -d)"
+          cp dist/microbox "$ctx/microbox"
+          docker build --provenance=false --sbom=false \
+            --label "org.opencontainers.image.source=$SOURCE" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$TAG" \
+            -f images/cli/Dockerfile \
+            -t "$IMAGE:$TAG" -t "$IMAGE:sha-$GITHUB_SHA" "$ctx"
+          images/check-cli-image.sh "$IMAGE:$TAG" "$SHA256"
+          docker push "$IMAGE:sha-$GITHUB_SHA"
+          docker push "$IMAGE:$TAG"
+          digest="$(docker buildx imagetools inspect "$IMAGE:sha-$GITHUB_SHA" --format '{{.Manifest.Digest}}')"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Attest provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          sbom-path: dist/sbom.spdx.json
+          push-to-registry: true
+
+      - name: Sign with cosign (keyless) and verify the identity
+        env:
+          REF: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+          IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}
+        run: |
+          set -euo pipefail
+          cosign sign --yes "$REF"
+          cosign verify "$REF" \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          {
+            echo "## Published CLI image"
+            echo
+            echo "\`$REF\`"
+            echo
+            echo "Signature identity: \`$IDENTITY\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The GitHub release for the tag, its notes recording the digest and how to
+  # verify it. The only job with contents write access; it runs no repository code.
+  release:
+    needs: [build, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+      SHA256: ${{ needs.build.outputs.sha256 }}
+      GLIBC: ${{ needs.build.outputs.glibc }}
+      RUSTC: ${{ needs.build.outputs.rustc }}
+      DIGEST: ${{ needs.publish.outputs.digest }}
+      IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          REF="$IMAGE@$DIGEST"
+          {
+            echo "## CLI image"
+            echo
+            echo "\`$REF\`"
+            echo
+            echo "Contains only \`/usr/local/bin/microbox\` (linux x86_64, sha256 \`$SHA256\`, needs glibc >= $GLIBC and libgcc_s, built with $RUSTC). Not runnable on its own: copy the binary into your image."
+            echo
+            echo '```dockerfile'
+            echo "COPY --from=$IMAGE:$TAG@$DIGEST /usr/local/bin/microbox /usr/local/bin/microbox"
+            echo '```'
+            echo
+            echo "The host or image that runs it also needs KVM, the microsandbox runtime \`msb\` 0.8.4 (INV-03), \`cosign\` and \`git\`."
+            echo
+            echo "## Verify"
+            echo
+            echo '```sh'
+            echo "cosign verify $REF \\"
+            echo "  --certificate-identity $IDENTITY \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+            echo "gh attestation verify oci://$REF --repo $GITHUB_REPOSITORY \\"
+            echo "  --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release.yml --source-ref $GITHUB_REF"
+            echo '```'
+            echo
+            echo "## Agent images pinned in this binary"
+            echo
+            echo '```json'
+            cat images/image-digests.json
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "microbox $TAG" --notes-file notes.md

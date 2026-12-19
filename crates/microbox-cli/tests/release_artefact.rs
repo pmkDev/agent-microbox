@@ -1,0 +1,209 @@
+//! L1 checks of the supply chain around the published images and the CLI image (ADR-0008,
+//! ticket #28): every Dockerfile builds only from images pinned by digest, the CLI image holds
+//! only the binary, every workflow action is pinned by commit, the release workflow keeps its
+//! write permissions to one job each, and the signature identity consumers verify is documented.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const CLI_DOCKERFILE: &str = "images/cli/Dockerfile";
+const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
+const RELEASE_IDENTITY: &str =
+    "https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/";
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn read(relative: &str) -> String {
+    fs::read_to_string(workspace_root().join(relative))
+        .unwrap_or_else(|e| panic!("cannot read {relative}: {e}"))
+}
+
+/// Dockerfile instructions with comments removed and continuation lines joined.
+fn instructions(dockerfile: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for line in dockerfile.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(head) = line.strip_suffix('\\') {
+            current.push_str(head);
+            current.push(' ');
+        } else {
+            current.push_str(line);
+            out.push(std::mem::take(&mut current));
+        }
+    }
+    out
+}
+
+fn keyword(instruction: &str) -> String {
+    instruction
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase()
+}
+
+fn dockerfiles() -> Vec<String> {
+    let mut found: Vec<String> = fs::read_dir(workspace_root().join("images"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.join("Dockerfile").is_file())
+        .map(|p| {
+            format!(
+                "images/{}/Dockerfile",
+                p.file_name().unwrap().to_string_lossy()
+            )
+        })
+        .collect();
+    found.sort();
+    assert!(
+        found.iter().any(|f| f == CLI_DOCKERFILE),
+        "expected {CLI_DOCKERFILE} among {found:?}"
+    );
+    found
+}
+
+fn is_digest_pinned(image: &str) -> bool {
+    image.split_once("@sha256:").is_some_and(|(name, hex)| {
+        !name.is_empty()
+            && hex.len() == 64
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+/// The build arguments a Dockerfile declares without a default: the workflow always passes a
+/// digest reference for them (e.g. `BASE_IMAGE`), so a forgotten argument fails the build
+/// instead of falling back to a tag.
+fn args_without_default(instructions: &[String]) -> Vec<String> {
+    instructions
+        .iter()
+        .filter(|i| keyword(i) == "ARG")
+        .filter_map(|i| i.split_whitespace().nth(1))
+        .filter(|a| !a.contains('='))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn every_dockerfile_builds_only_from_pinned_digests() {
+    for file in dockerfiles() {
+        let instructions = instructions(&read(&file));
+        let args = args_without_default(&instructions);
+        let mut stages: Vec<String> = Vec::new();
+        for from in instructions.iter().filter(|i| keyword(i) == "FROM") {
+            let words: Vec<&str> = from
+                .split_whitespace()
+                .skip(1)
+                .filter(|w| !w.starts_with("--"))
+                .collect();
+            let image = words.first().copied().unwrap_or_default();
+            let from_arg = image
+                .strip_prefix("${")
+                .and_then(|a| a.strip_suffix('}'))
+                .is_some_and(|a| args.iter().any(|d| d == a));
+            assert!(
+                image == "scratch"
+                    || is_digest_pinned(image)
+                    || from_arg
+                    || stages.iter().any(|s| s == image),
+                "{file}: `{from}` is not pinned by digest"
+            );
+            if let [_, as_kw, name] = words.as_slice()
+                && as_kw.eq_ignore_ascii_case("as")
+            {
+                stages.push((*name).to_string());
+            }
+        }
+    }
+}
+
+#[test]
+fn the_cli_image_holds_only_the_binary() {
+    let instructions = instructions(&read(CLI_DOCKERFILE));
+    let keywords: Vec<String> = instructions.iter().map(|i| keyword(i)).collect();
+    assert_eq!(
+        keywords,
+        ["FROM", "COPY"],
+        "{CLI_DOCKERFILE} must be FROM scratch plus one COPY: {instructions:?}"
+    );
+    assert_eq!(instructions[0], "FROM scratch");
+    assert_eq!(
+        instructions[1],
+        "COPY --chmod=0755 microbox /usr/local/bin/microbox"
+    );
+}
+
+#[test]
+fn every_workflow_action_is_pinned_by_commit() {
+    let dir = workspace_root().join(".github/workflows");
+    let mut checked = 0;
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "yml" && e != "yaml") {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        for (n, line) in fs::read_to_string(&path).unwrap().lines().enumerate() {
+            let Some(rest) = line.trim().trim_start_matches("- ").strip_prefix("uses:") else {
+                continue;
+            };
+            let (action, comment) = rest.split_once('#').unwrap_or((rest, ""));
+            let action = action.trim();
+            let pinned = action.split_once('@').is_some_and(|(repo, sha)| {
+                repo.contains('/') && sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())
+            });
+            assert!(
+                pinned && comment.trim().starts_with('v'),
+                "{name}:{}: `{action}` must be pinned by full commit SHA with a version comment",
+                n + 1
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "no `uses:` found in {}", dir.display());
+}
+
+#[test]
+fn the_release_workflow_grants_each_write_permission_to_one_job() {
+    let workflow = read(RELEASE_WORKFLOW);
+    let lines: Vec<&str> = workflow.lines().map(str::trim_end).collect();
+    assert!(
+        lines.contains(&"permissions: {}"),
+        "{RELEASE_WORKFLOW}: the workflow default must be `permissions: {{}}`"
+    );
+    for grant in [
+        "id-token: write",
+        "packages: write",
+        "attestations: write",
+        "contents: write",
+    ] {
+        let count = lines.iter().filter(|l| l.trim() == grant).count();
+        assert_eq!(
+            count, 1,
+            "{RELEASE_WORKFLOW}: `{grant}` granted {count} times"
+        );
+    }
+    assert!(
+        !workflow.contains("secrets."),
+        "{RELEASE_WORKFLOW}: signing is keyless, no secret is used"
+    );
+}
+
+#[test]
+fn the_release_signature_identity_is_documented() {
+    for doc in ["images/README.md", "docs/architecture.md"] {
+        assert!(
+            read(doc).contains(RELEASE_IDENTITY),
+            "{doc} must document the signature identity {RELEASE_IDENTITY}<tag>"
+        );
+    }
+}
