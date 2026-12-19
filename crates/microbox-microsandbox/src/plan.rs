@@ -1,6 +1,8 @@
 //! What the adapter asks microsandbox for, derived from a [`BoxSpec`]. Plain data without SDK
 //! types, so the translation is testable without KVM; [`crate::sdk`] turns it into SDK calls.
 
+use std::io::Read;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use microbox::{BootImage, BoxSpec, RuntimeError, SecretValue};
@@ -10,6 +12,9 @@ use microbox::{BootImage, BoxSpec, RuntimeError, SecretValue};
 /// The runtime counts from the VM's boot, the host's wall clock from the agent's start, so the
 /// backstop must cover the setup limit too (#24).
 pub const LIFETIME_BACKSTOP: Duration = Duration::from_secs(60);
+
+/// The largest host service CA file the adapter accepts.
+const MAX_CA_FILE: u64 = 1024 * 1024;
 
 /// One box as microsandbox has to create it.
 #[derive(Debug, Clone)]
@@ -22,7 +27,11 @@ pub struct BoxPlan {
     /// Hostnames the egress policy allows, as exact domain rules in policy order. Everything
     /// else is denied, DNS included (INV-10, INV-14). Never IP, CIDR or `allow@dns` rules.
     pub allowed_hosts: Vec<String>,
-    /// TLS interception: on whenever a hostname is allowed or a secret is bound (INV-15).
+    /// The one port on the host's loopback the box may reach as [`microbox::HOST_SERVICE_NAME`],
+    /// if the policy opens a host service (ADR-0012). Never a hostname rule.
+    pub host_service: Option<HostServicePlan>,
+    /// TLS interception: on whenever a hostname is allowed, a host service is open or a secret
+    /// is bound (INV-15).
     pub tls_intercept: bool,
     pub cpus: u8,
     pub memory_mib: u32,
@@ -34,6 +43,47 @@ pub struct BoxPlan {
     pub secrets: Vec<SecretPlan>,
     /// The secret-related guest environment: names with placeholders, never values (INV-20).
     pub guest_env: Vec<(String, String)>,
+}
+
+/// The host service as the runtime has to open it: a host-group TCP allow for `port` only, TLS
+/// interception on `port`, and `ca_cert` (a PEM file on the host) trusted for the upstream
+/// [`microbox::HOST_SERVICE_NAME`] only (ADR-0012).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostServicePlan {
+    pub port: u16,
+    pub ca_cert: PathBuf,
+}
+
+impl HostServicePlan {
+    /// Fails unless `ca_cert` holds a PEM certificate and no private key, so that a wrong
+    /// reference stops the box start instead of reaching the runtime. Called right before the
+    /// box is created.
+    pub fn check_ca_file(&self) -> Result<(), RuntimeError> {
+        let path = &self.ca_cert;
+        let fail = |why: String| {
+            RuntimeError::new(format!(
+                "host service CA {}: {why} (ADR-0012)",
+                path.display()
+            ))
+        };
+        let file = std::fs::File::open(path).map_err(|e| fail(format!("cannot open it: {e}")))?;
+        let mut text = String::new();
+        file.take(MAX_CA_FILE + 1)
+            .read_to_string(&mut text)
+            .map_err(|e| fail(format!("cannot read it as text: {e}")))?;
+        if text.len() as u64 > MAX_CA_FILE {
+            return Err(fail(format!("it is larger than {MAX_CA_FILE} bytes")));
+        }
+        if text.contains("PRIVATE KEY") {
+            return Err(fail(
+                "it holds a private key; give the CA certificate only".to_owned(),
+            ));
+        }
+        if !text.contains("-----BEGIN CERTIFICATE-----") {
+            return Err(fail("it holds no PEM certificate".to_owned()));
+        }
+        Ok(())
+    }
 }
 
 /// One secret: the runtime substitutes `value` for `placeholder` only in `headers` of requests
@@ -87,6 +137,10 @@ impl BoxPlan {
                 headers: b.headers.clone(),
             })
             .collect();
+        let host_service = spec.policy.host_service().map(|service| HostServicePlan {
+            port: service.port,
+            ca_cert: service.upstream_ca.path().to_owned(),
+        });
         let image = match &spec.image {
             BootImage::Verified(image) => image.to_string(),
             BootImage::Dev(reference) => reference.clone(),
@@ -94,8 +148,11 @@ impl BoxPlan {
         Ok(Self {
             name: name.to_owned(),
             image,
-            tls_intercept: !allowed_hosts.is_empty() || !secrets.is_empty(),
+            tls_intercept: !allowed_hosts.is_empty()
+                || host_service.is_some()
+                || !secrets.is_empty(),
             allowed_hosts,
+            host_service,
             cpus,
             memory_mib,
             disk_mib,

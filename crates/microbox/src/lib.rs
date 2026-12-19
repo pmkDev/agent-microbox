@@ -45,8 +45,9 @@ pub use patch::{
     Violation, validate_patch,
 };
 pub use policy::{
-    AllowEntry, BaseCommit, DEFAULT_PROFILE, EffectivePolicy, Hostname, PROJECT_POLICY_FILE,
-    PolicyError, PolicyRequest, Profile, ProjectPolicy, SecretEntry, SecretSource, profile_names,
+    AllowEntry, BaseCommit, DEFAULT_PROFILE, EffectivePolicy, HOST_SERVICE_NAME, HostService,
+    Hostname, PROJECT_POLICY_FILE, PolicyError, PolicyRequest, Profile, ProjectPolicy, SecretEntry,
+    SecretSource, UpstreamCa, profile_names,
 };
 pub use preflight::{KvmProbe, PINNED_RUNTIME_VERSION, PreflightError};
 pub use run::{RunRequest, WorkspaceRequest, run};

@@ -33,7 +33,7 @@ use crate::guest::{
     box_name, collect_patch_command, copy_in_command, login_state_command, new_box_name,
     parse_login_state, runtime_log_path,
 };
-use crate::plan::BoxPlan;
+use crate::plan::{BoxPlan, HostServicePlan};
 use crate::secret_log::{SecretRef, parse_secret_violations};
 
 /// How long a graceful stop may take before destroy gives up on it (destroy forces anyway).
@@ -54,18 +54,19 @@ pub struct MicrosandboxRuntime {
     host_upstream: Option<HostUpstream>,
 }
 
-/// The name under which a box reaches its host (microsandbox's host alias).
-#[cfg(feature = "l2")]
+/// The name under which a box reaches its host (microsandbox's host alias). The policy calls it
+/// [`microbox::HOST_SERVICE_NAME`]; an L1 test checks that both agree.
 pub const HOST_ALIAS: &str = "host.microsandbox.internal";
 
 /// A TLS server on the host's loopback that boxes may reach as [`HOST_ALIAS`]`:<port>`, with
 /// interception on that port and `ca_cert` (PEM) trusted for the upstream connection.
 ///
 /// **For the adapter contract test only**, which needs an endpoint it owns to see what the
-/// runtime substitutes. It is an IP-group rule (the runtime's host group) that the policy
-/// loader never produces. It exists only with the `l2` feature, which only the L2 test targets
-/// enable: a production build, the CLI included, cannot construct a runtime with host access
-/// (INV-10). The architecture test fails if another crate enables `l2` on this one.
+/// runtime substitutes, with a secret bound to it. It opens the same runtime rules as the
+/// policy's host service ([`crate::HostServicePlan`], ADR-0012), but bypasses the policy loader,
+/// which never binds a secret to the host. It exists only with the `l2` feature, which only the
+/// L2 test targets enable: a production build, the CLI included, reaches the host only through
+/// the policy (INV-10). The architecture test fails if another crate enables `l2` on this one.
 #[cfg(feature = "l2")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostUpstream {
@@ -237,39 +238,51 @@ fn box_context(home: &Path) -> Result<LocalContext, RuntimeError> {
 impl MicrosandboxRuntime {
     /// Builds the SDK sandbox for `plan` in its own runtime home.
     async fn create(&self, plan: &BoxPlan, home: &Path) -> Result<Sandbox, RuntimeError> {
+        // Contract test only (feature `l2`): host access without the policy, see `HostUpstream`.
         #[cfg(feature = "l2")]
-        return create(plan, home, self.host_upstream.as_ref()).await;
+        let test_upstream = self.host_upstream.as_ref().map(|u| HostServicePlan {
+            port: u.port,
+            ca_cert: u.ca_cert.clone(),
+        });
         #[cfg(not(feature = "l2"))]
-        return create(plan, home).await;
+        let test_upstream: Option<HostServicePlan> = None;
+        let host_service = match (&plan.host_service, test_upstream) {
+            (Some(_), Some(_)) => {
+                return Err(RuntimeError::new(
+                    "a box has at most one host service, and the policy already opens one",
+                ));
+            }
+            (Some(service), None) => Some(service.clone()),
+            (None, upstream) => upstream,
+        };
+        create(plan, home, host_service).await
     }
 }
 
-/// Builds the SDK sandbox for `plan` in its own runtime home.
+/// Builds the SDK sandbox for `plan` in its own runtime home. `host_service` opens one port on
+/// the host's loopback: the runtime's host group for that TCP port only, TLS interception on
+/// it, and its CA trusted for [`HOST_ALIAS`] only (ADR-0012).
 async fn create(
     plan: &BoxPlan,
     home: &Path,
-    #[cfg(feature = "l2")] host_upstream: Option<&HostUpstream>,
+    host_service: Option<HostServicePlan>,
 ) -> Result<Sandbox, RuntimeError> {
-    #[cfg_attr(not(feature = "l2"), allow(unused_mut))]
     let mut policy = NetworkPolicy::builder()
         .default_deny()
         .egress(|rule| rule.allow_domains(plan.allowed_hosts.iter().cloned()));
-    // Contract test only (feature `l2`): the host group on one port, see `HostUpstream`.
-    #[cfg(feature = "l2")]
-    if let Some(upstream) = host_upstream {
-        let port = upstream.port;
+    if let Some(service) = &host_service {
+        service.check_ca_file()?;
+        let port = service.port;
         policy = policy.egress(|rule| rule.tcp().port(port).allow_host());
     }
     let policy = policy
         .build()
         .map_err(|e| RuntimeError::new(format!("cannot build the network policy: {e}")))?;
-    #[cfg(feature = "l2")]
-    let host_upstream = host_upstream.cloned();
     let log_level = match RUNTIME_LOG_LEVEL {
         "debug" => LogLevel::Debug,
         other => return Err(RuntimeError::new(format!("unsupported log level {other}"))),
     };
-    let tls = plan.tls_intercept;
+    let tls = plan.tls_intercept || host_service.is_some();
     let egress_bytes = plan.egress_bytes_per_sec;
     let context = box_context(home)?;
     let mut builder = context
@@ -287,14 +300,12 @@ async fn create(
             n.policy(policy)
                 .tls(|t| {
                     let t = t.enabled(tls);
-                    #[cfg(feature = "l2")]
-                    let t = match host_upstream {
-                        Some(upstream) => t
-                            .intercepted_ports(vec![443, upstream.port])
-                            .upstream_ca_cert_for(HOST_ALIAS, upstream.ca_cert),
+                    match host_service {
+                        Some(service) => t
+                            .intercepted_ports(vec![443, service.port])
+                            .upstream_ca_cert_for(HOST_ALIAS, service.ca_cert),
                         None => t,
-                    };
-                    t
+                    }
                 })
                 .rate_limiter(|r| r.egress(|b| b.bandwidth(egress_bytes, Duration::from_secs(1))))
         });

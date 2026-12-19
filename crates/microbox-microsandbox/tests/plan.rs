@@ -4,11 +4,13 @@
 
 use std::time::Duration;
 
+use std::path::Path;
+
 use microbox::{
-    BootImage, BoxSpec, EffectivePolicy, Hostname, ImageRef, Limits, ProjectPolicy, SecretBinding,
-    SecretValue,
+    BootImage, BoxSpec, EffectivePolicy, HOST_SERVICE_NAME, Hostname, ImageRef, Limits, Profile,
+    ProjectPolicy, SecretBinding, SecretValue,
 };
-use microbox_microsandbox::{BoxPlan, ENTRYPOINT, RUNTIME_LOG_LEVEL};
+use microbox_microsandbox::{BoxPlan, ENTRYPOINT, HOST_ALIAS, HostServicePlan, RUNTIME_LOG_LEVEL};
 
 const DIGEST: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
 
@@ -36,6 +38,19 @@ fn allowing(hosts: &[&str]) -> EffectivePolicy {
         ProjectPolicy::from_toml(&format!("[egress]\nallow = [ {} ]\n", entries.join(", ")))
             .unwrap();
     EffectivePolicy::build(&[], Some(&project)).unwrap()
+}
+
+/// A policy whose only profile opens a host service on `port`.
+fn with_host_service(port: u16, project: Option<&ProjectPolicy>) -> EffectivePolicy {
+    let profile = Profile::from_toml(
+        "forwarder",
+        &format!(
+            "[host_service]\nport = {port}\nupstream_ca = \"file:/etc/microbox/hs/ca.pem\"\n\
+             reason = \"model forwarder\"\n"
+        ),
+    )
+    .unwrap();
+    EffectivePolicy::from_profiles(vec![profile], project).unwrap()
 }
 
 fn binding(name: &str, host: &str) -> SecretBinding {
@@ -178,4 +193,76 @@ fn the_runtime_logs_at_debug_level_so_that_denials_reach_the_runtime_log() {
     // ADR-0003: denials appear only as debug lines.
     assert_eq!(RUNTIME_LOG_LEVEL, "debug");
     assert_eq!(ENTRYPOINT, "/usr/local/bin/microbox-entrypoint");
+}
+
+#[test]
+fn a_box_without_a_host_service_reaches_nothing_on_the_host() {
+    let plan = BoxPlan::new(&spec(allowing(&["example.org"]), vec![]), "microbox-test").unwrap();
+    assert_eq!(plan.host_service, None);
+}
+
+#[test]
+fn a_host_service_becomes_one_host_port_with_its_scoped_upstream_ca() {
+    let plan = BoxPlan::new(
+        &spec(with_host_service(8443, None), vec![]),
+        "microbox-test",
+    )
+    .unwrap();
+    let service = plan.host_service.as_ref().expect("the host service");
+    assert_eq!(service.port, 8443);
+    assert_eq!(service.ca_cert, Path::new("/etc/microbox/hs/ca.pem"));
+    // It is not a hostname rule: no domain rule names the host alias.
+    assert!(plan.allowed_hosts.is_empty());
+    // The runtime terminates TLS on the port to verify the upstream (INV-15).
+    assert!(plan.tls_intercept);
+}
+
+#[test]
+fn a_host_service_keeps_the_allowed_hostnames_as_they_are() {
+    let project = ProjectPolicy::from_toml(
+        "[egress]\nallow = [ { host = \"example.org\", reason = \"test\" } ]\n",
+    )
+    .unwrap();
+    let plan = BoxPlan::new(
+        &spec(with_host_service(9000, Some(&project)), vec![]),
+        "microbox-test",
+    )
+    .unwrap();
+    assert_eq!(plan.allowed_hosts, ["example.org"]);
+    assert_eq!(plan.host_service.as_ref().unwrap().port, 9000);
+}
+
+#[test]
+fn the_adapter_reaches_the_host_service_by_the_policy_name_of_it() {
+    assert_eq!(HOST_ALIAS, HOST_SERVICE_NAME);
+}
+
+#[test]
+fn the_host_service_ca_must_be_a_pem_certificate_without_a_private_key() {
+    let dir = std::env::temp_dir().join(format!("microbox-plan-ca-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let check = |name: &str, content: Option<&str>| {
+        let path = dir.join(name);
+        if let Some(content) = content {
+            std::fs::write(&path, content).unwrap();
+        }
+        HostServicePlan {
+            port: 8443,
+            ca_cert: path,
+        }
+        .check_ca_file()
+        .map_err(|e| e.to_string())
+    };
+    let cert = "-----BEGIN CERTIFICATE-----\ndummy\n-----END CERTIFICATE-----\n";
+    check("ca.pem", Some(cert)).unwrap();
+
+    let missing = check("missing.pem", None).unwrap_err();
+    assert!(missing.contains("cannot open"), "{missing}");
+    let empty = check("empty.pem", Some("")).unwrap_err();
+    assert!(empty.contains("no PEM certificate"), "{empty}");
+    let with_key = format!("{cert}-----BEGIN PRIVATE KEY-----\ndummy\n-----END PRIVATE KEY-----\n");
+    let key = check("key.pem", Some(&with_key)).unwrap_err();
+    assert!(key.contains("private key"), "{key}");
+    assert!(!key.contains("dummy"), "the error quotes the file: {key}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

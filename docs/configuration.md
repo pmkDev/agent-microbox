@@ -30,11 +30,35 @@ A profile may set these top-level tables, all optional:
 | Key | Type | Meaning |
 |---|---|---|
 | `egress.allow` | array of `{ host, reason }` | Hostnames the box may reach. `reason` is required and non-empty. |
+| `host_service` | table | The one service on the host's loopback the box may reach, see [Host service](#host-service). Profiles only. |
 | `secrets.<NAME>` | table | A secret binding, see [Secrets](#secrets). |
 | `hooks.pre_start`, `hooks.on_violation` | array of `{ command }` | Hooks, see [Hooks](#hooks). |
 | `limits.<name>` | value, or `{ value, reason }` | Limits, see [Default limits](#default-limits). |
 
 A profile has no `profiles` key and no `egress.exclude`; those belong to the project policy.
+
+### Host service
+
+The one exception to hostname-only egress (INV-10, [ADR-0012](adr/0012-host-service-entry.md)): a profile may open one TCP port on the host's loopback, for a service such as a forwarder container in the same Kubernetes pod. The box reaches it as `host.microsandbox.internal:<port>`; nothing else on the host becomes reachable.
+
+```toml
+# profiles/<name>.toml
+[host_service]
+port = 8443
+upstream_ca = "file:/etc/microbox/host-service/ca.pem"
+reason = "model forwarder on the pod's loopback"
+```
+
+| Key | Type | Meaning |
+|---|---|---|
+| `port` | integer | Required. 1 to 65535, not 53 or 853 (a host rule on a DNS port would let every name resolve, INV-14) and not 443 (intercepted HTTPS to allowed hostnames). The same port on the host's loopback and at `host.microsandbox.internal`. |
+| `upstream_ca` | string | Required. `file:<absolute path>` of a PEM CA certificate on the host, without `.` or `..` components. The runtime verifies the service's certificate against this CA, for this upstream only. Never inline PEM (rejected as token-shaped, INV-21). Before the box starts, the file must hold a PEM certificate and no private key, or the start fails. |
+| `reason` | string | Required, non-empty. |
+
+- Only profiles can set it. `host_service` in a project policy is rejected (INV-12). A project policy may select a profile that has one.
+- At most one per run: two selected profiles with a host service are rejected.
+- The runtime terminates TLS on the port (TLS interception is on, INV-15) and connects to `127.0.0.1:<port>` on the host. Clients in the box use `https://host.microsandbox.internal:<port>/`; the service's certificate must name `host.microsandbox.internal` and chain to `upstream_ca`.
+- No substitution: no secret may be bound to it. `host.microsandbox.internal` and every name in `microsandbox.internal` are rejected as `egress.allow`, `egress.exclude` and secret `hosts` entries; a placeholder sent to the host service is blocked as a secret violation.
 
 ## Project policy (consuming repo, `.microbox.toml`)
 
@@ -70,6 +94,8 @@ pre_start = [
 | `profiles` | array of profile names | Profiles to merge, after those given with `--profile`. An unknown name is rejected (exit 4). |
 | `egress.allow` | array of `{ host, reason }` | Additional hostnames. `reason` is required and non-empty. |
 | `egress.exclude` | array of hostnames | Narrows the selected profiles: removes these hostnames. Each must be allowed by a selected profile and must not also be in `egress.allow`. |
+
+A project policy has no `host_service` key ([Host service](#host-service)).
 | `hooks.pre_start`, `hooks.on_violation` | array of `{ command }` | Hooks, see [Hooks](#hooks). |
 | `limits.<name>` | value, or `{ value, reason }` | Sets one limit, see [Default limits](#default-limits). |
 | `secrets.<NAME>` | table | An additional secret binding, see [Secrets](#secrets). |
@@ -81,7 +107,7 @@ pre_start = [
 3. The project policy's `egress.exclude` removes hostnames; its `egress.allow` adds entries. A hostname already allowed keeps its first entry.
 4. Hooks: those of the selected profiles in selection order, then the project policy's. A hook whose `command` is already listed for the same event is kept once.
 5. Limits start from the defaults; each profile's `[limits]`, then the project policy's, replaces the value in force. Raising a value above the one in force (the default, or what a profile set) needs a non-empty `reason`, so a project policy cannot undo a profile's narrowing without one (INV-12). `run_started` lists the resulting settings under `policy.limits` (`limit`, `value` with durations in ms, `reason` if given, `origin`); the key is absent when no policy sets a limit.
-6. TLS interception is enabled whenever the result allows at least one hostname (INV-15, ADR-0010). There is no key to turn it off.
+6. TLS interception is enabled whenever the result allows at least one hostname or opens a host service (INV-15, ADR-0010, ADR-0012). There is no key to turn it off.
 7. Secrets of all selected profiles are combined (first definition of a name wins). Hosts that `egress.exclude` removed are removed from the profiles' secret bindings too; a binding left without hosts is dropped. The project policy's secrets are added; a project secret may not redefine a profile's secret and may only bind hosts the merged policy allows.
 
 A project policy can only select profiles, narrow them and add entries with a `reason` (INV-12). It has no key that removes a profile's restrictions or changes TLS interception or DNS behaviour.
@@ -92,6 +118,8 @@ A violation rejects the run with `policy_rejected` (exit 4); no box is started.
 
 - Unknown keys are errors, in profiles and project policies (INV-10).
 - Hostname rules only: a fully qualified, lowercase hostname such as `api.example.com` (at least two labels, each 1 to 63 characters of `a-z`, `0-9` and inner hyphens), without scheme, port, path or trailing dot. Wildcards (`*.example.com`), IP addresses, CIDR ranges, `all` and runtime rule strings such as `allow@dns` are rejected (INV-10, INV-14). The same rules apply to `egress.exclude` and to secret `hosts`.
+- The runtime's host alias `host.microsandbox.internal`, and any name in `microsandbox.internal`, is never a hostname rule, exclusion or secret host; the host is reached only through a profile's `host_service` (ADR-0012).
+- `host_service` is rejected in a project policy, and needs a valid `port`, a `file:` `upstream_ca` and a `reason` in a profile; at most one selected profile may have one ([Host service](#host-service)).
 - Every allow entry needs a non-empty `reason` (INV-12).
 - Every limit increase needs a non-empty `reason` (INV-12); a blank `reason` is rejected even on a narrowing.
 - `egress.exclude` must name a hostname that a selected profile allows, and not one that the same file allows.
@@ -226,7 +254,7 @@ Types, in the order a run normally writes them:
 {"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:01.004Z","type":"secret_violation","secret":"CLAUDE_CODE_OAUTH_TOKEN","destination":"example.org","observed_at":"2026-12-01T22:06:14.002113Z"}
 ```
 
-`policy` holds `profiles` (merged profile names), `project_policy` (`{"commit": "<sha>"}` or `null`), `egress_allow` (list of `{host, reason, origin}`; `origin` is `profile:<name>` or `project`), `tls_interception` (bool), `secrets` (list of `{name, source, hosts, headers, reason, origin}`; references only, see [Secrets](#secrets); `[]` when none), and, only when set, `hooks` (`{"pre_start": [...], "on_violation": [...]}`, each a list of `{command, origin}`) and `limits` (see [Merging](#merging)).
+`policy` holds `profiles` (merged profile names), `project_policy` (`{"commit": "<sha>"}` or `null`), `egress_allow` (list of `{host, reason, origin}`; `origin` is `profile:<name>` or `project`), only when a profile opens one `host_service` (`{port, upstream_ca, reason, origin}`, [Host service](#host-service)), `tls_interception` (bool), `secrets` (list of `{name, source, hosts, headers, reason, origin}`; references only, see [Secrets](#secrets); `[]` when none), and, only when set, `hooks` (`{"pre_start": [...], "on_violation": [...]}`, each a list of `{command, origin}`) and `limits` (see [Merging](#merging)).
 
 The event file is created before the policy is loaded; a run whose event file cannot be created or written starts no box and exits `internal_error`. A rejected policy is recorded as `run_finished` with status `policy_rejected` (there is no `run_started`, because there is no effective policy). A `--dev-image` in CI is refused before the policy is loaded, so that run has `image_rejected` and `run_finished` only. Preflight failures, rejected secrets and rejected images happen after `run_started` and are recorded as `run_finished` with their status.
 

@@ -1,4 +1,5 @@
-//! L2 adapter contract test (INV-01, INV-10, INV-14, INV-15, INV-20, INV-23, INV-30, INV-50):
+//! L2 adapter contract test (INV-01, INV-10, INV-14, INV-15, INV-20, INV-23, INV-30, INV-50,
+//! and the host service of ADR-0012):
 //! drives [`SandboxRuntime`] with the real microsandbox runtime and pins the behaviour the fake
 //! runtime of the L1 tests assumes. Needs KVM and microsandbox 0.8.4 on the host and **fails**
 //! without them (ADR-0007). Run: `cargo test -p microbox-microsandbox --features l2 --test
@@ -13,15 +14,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, UdpSocket};
+use std::net::{IpAddr, TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use microbox::{
     Activity, AgentCommand, BootImage, BoxId, BoxSpec, DenialKind, EffectivePolicy, EgressEvent,
-    ExecResult, Hostname, Limits, PINNED_RUNTIME_VERSION, ProjectPolicy, RuntimeLogParser,
+    ExecResult, Hostname, Limits, PINNED_RUNTIME_VERSION, Profile, ProjectPolicy, RuntimeLogParser,
     SandboxRuntime, SecretBinding, SecretValue, Workspace,
 };
 use microbox_microsandbox::{
@@ -42,6 +44,21 @@ const ECHO_NAME: &str = "MICROBOX_CONTRACT_ECHO";
 const ECHO_VALUE: &str = "dummy-secret-0000-l2-echo";
 const ECHO_PLACEHOLDER: &str = "microbox-placeholder-MICROBOX_CONTRACT_ECHO-00000000c0ffee01";
 const ECHO_HEADER: &str = "X-Microbox-Bound";
+
+/// A third dummy secret for the host service box, bound to `example.org` only: its placeholder
+/// sent to the host service shows that nothing is substituted there (ADR-0012).
+const HOST_SERVICE_SECRET: &str = "MICROBOX_CONTRACT_HOST_SERVICE";
+const HOST_SERVICE_VALUE: &str = "dummy-secret-0000-l2-host-service";
+const HOST_SERVICE_PLACEHOLDER: &str =
+    "microbox-placeholder-MICROBOX_CONTRACT_HOST_SERVICE-00000000c0ffee02";
+
+/// The tests in this file boot one box each, one after the other: the residue scans read the
+/// whole microsandbox home, and timing checks should not compete for the runner's CPUs.
+static ONE_BOX_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+fn one_box_at_a_time() -> MutexGuard<'static, ()> {
+    ONE_BOX_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// The virtiofs tag of the runtime's own control channel, mounted at `/.msb` by microsandbox
 /// 0.8.4 (`microsandbox_protocol::RUNTIME_FS_TAG`): the host writes the TLS CA and scripts into
@@ -230,16 +247,23 @@ fn runtime_channel_contract(boxed: &LiveBox<'_>) -> PathBuf {
 }
 
 /// A test-owned HTTPS endpoint on the host's loopback: its own test CA (trusted by the runtime
-/// for this upstream only, [`HostUpstream`]), a leaf for [`HOST_ALIAS`], and a record of the
-/// request head of every connection. It answers `200 ok` and never reflects what it got, so
-/// nothing it receives reaches the guest.
+/// for this upstream only, [`HostUpstream`] or the policy's host service), a leaf for
+/// [`HOST_ALIAS`], and a record of the request head of every connection. It answers `200 ok`
+/// and never reflects what it got, so nothing it receives reaches the guest. After
+/// [`EchoServer::serve_wrong_leaf`] it presents a leaf for the same name signed by another CA.
 struct EchoServer {
     port: u16,
     ca_cert: PathBuf,
     requests: Arc<Mutex<Vec<String>>>,
+    wrong_leaf: Arc<AtomicBool>,
 }
 
 impl EchoServer {
+    /// From the next connection on, present a leaf that the trusted CA did not sign.
+    fn serve_wrong_leaf(&self) {
+        self.wrong_leaf.store(true, Ordering::SeqCst);
+    }
+
     /// The request heads received so far, in order.
     fn requests(&self) -> Vec<String> {
         self.requests
@@ -256,43 +280,54 @@ fn echo_server(dir: &Path) -> EchoServer {
     use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
     use std::io::{Read, Write};
 
-    let ca_key = KeyPair::generate().unwrap();
-    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    ca_params
-        .distinguished_name
-        .push(DnType::CommonName, "microbox contract test CA");
-    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
-    let ca = Issuer::new(ca_params, ca_key);
-    let leaf_key = KeyPair::generate().unwrap();
-    let leaf = CertificateParams::new(vec![HOST_ALIAS.to_owned()])
+    // A CA and a leaf for HOST_ALIAS signed by it; returns the CA's PEM and the server config.
+    let ca_and_leaf = |common_name: &str| {
+        let ca_key = KeyPair::generate().unwrap();
+        let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params
+            .distinguished_name
+            .push(DnType::CommonName, common_name);
+        let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+        let ca = Issuer::new(ca_params, ca_key);
+        let leaf_key = KeyPair::generate().unwrap();
+        let leaf = CertificateParams::new(vec![HOST_ALIAS.to_owned()])
+            .unwrap()
+            .signed_by(&leaf_key, &ca)
+            .unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
         .unwrap()
-        .signed_by(&leaf_key, &ca)
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
+        )
         .unwrap();
+        (ca_cert.pem(), Arc::new(config))
+    };
+    let (ca_pem, config) = ca_and_leaf("microbox contract test CA");
+    // Signed by a CA the runtime is never told about.
+    let (_, wrong_config) = ca_and_leaf("microbox contract test wrong CA");
     let ca_path = dir.join("echo-ca.pem");
-    std::fs::write(&ca_path, ca_cert.pem()).unwrap();
+    std::fs::write(&ca_path, ca_pem).unwrap();
 
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(
-        vec![leaf.der().clone()],
-        rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
-    )
-    .unwrap();
-    let config = Arc::new(config);
-
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&requests);
+    let wrong_leaf = Arc::new(AtomicBool::new(false));
+    let serve_wrong = Arc::clone(&wrong_leaf);
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
-            let config = Arc::clone(&config);
+            let config = if serve_wrong.load(Ordering::SeqCst) {
+                Arc::clone(&wrong_config)
+            } else {
+                Arc::clone(&config)
+            };
             let seen = Arc::clone(&seen);
             std::thread::spawn(move || {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
@@ -323,7 +358,24 @@ fn echo_server(dir: &Path) -> EchoServer {
         port,
         ca_cert: ca_path,
         requests,
+        wrong_leaf,
     }
+}
+
+/// A plain TCP listener on the host's loopback that counts the connections it accepts.
+fn tcp_counter() -> (u16, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&accepted);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            if stream.is_ok() {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+    (port, accepted)
 }
 
 /// The values of header `name` (case-insensitive) in an HTTP/1 request head.
@@ -598,6 +650,7 @@ fn files_containing(dir: &Path, needle: &[u8]) -> Vec<PathBuf> {
 
 #[test]
 fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
+    let _one_box = one_box_at_a_time();
     require_kvm();
     let echo = echo_server(&temp_dir("echo"));
     let runtime = MicrosandboxRuntime::with_host_upstream(HostUpstream {
@@ -1022,4 +1075,172 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
     let _ = std::fs::remove_dir_all(&escape_canary);
     workspace.remove().unwrap();
     let _ = std::fs::remove_dir_all(&repo);
+}
+
+/// ADR-0012, INV-10: the host service a profile opens is one port on the host's loopback, built
+/// by the production path (policy loader, `BoxPlan`, `MicrosandboxRuntime::new`, no `l2`
+/// host upstream). The box reaches it as `HOST_ALIAS:<port>`; another port on the host's
+/// loopback stays denied; the runtime verifies the upstream against the configured CA only
+/// (a leaf from another CA fails); a placeholder sent to it is not substituted.
+#[test]
+fn the_host_service_is_one_host_port_verified_against_its_own_ca_without_substitution() {
+    let _one_box = one_box_at_a_time();
+    require_kvm();
+    let dir = temp_dir("host-service");
+    let echo = echo_server(&dir);
+    let (other_port, other_accepted) = tcp_counter();
+    let profile = Profile::from_toml(
+        "contract-host-service",
+        &format!(
+            "[host_service]\nport = {}\nupstream_ca = \"file:{}\"\nreason = \"contract test\"\n",
+            echo.port,
+            echo.ca_cert.display()
+        ),
+    )
+    .unwrap();
+    let policy = EffectivePolicy::from_profiles(vec![profile], None).unwrap();
+    assert_eq!(policy.host_service().unwrap().port, echo.port);
+    assert!(policy.egress_allow().is_empty());
+    let runtime = MicrosandboxRuntime::new().unwrap();
+    let spec = BoxSpec {
+        image: BootImage::Dev(TEST_IMAGE.to_owned()),
+        policy,
+        // Bound to another host: the host service itself never gets a binding (the loader
+        // rejects one), so its placeholder must not be substituted there.
+        secrets: vec![SecretBinding {
+            name: HOST_SERVICE_SECRET.to_owned(),
+            placeholder: HOST_SERVICE_PLACEHOLDER.to_owned(),
+            value: SecretValue::new(HOST_SERVICE_VALUE),
+            hosts: vec![Hostname::parse("example.org").unwrap()],
+            headers: vec![ECHO_HEADER.to_owned()],
+        }],
+        limits: Limits {
+            vcpus: 1,
+            memory_mib: 512,
+            disk_mib: 1024,
+            ..Limits::default()
+        },
+    };
+    let id = runtime.start(&spec).unwrap();
+    println!("box {}", id.as_str());
+    let boxed = LiveBox {
+        runtime: &runtime,
+        id: id.clone(),
+    };
+    let url = format!("https://{HOST_ALIAS}:{}/", echo.port);
+
+    // The box reaches the host service on the configured port, TLS verified against its CA.
+    let reached = boxed.probe(&format!("wget -q -T 20 -O - {url}"));
+    assert_eq!(reached.exit_code, 0, "the host service is not reachable");
+    assert_eq!(reached.stdout, "ok\n");
+    assert_eq!(echo.requests().len(), 1, "{:?}", echo.requests());
+
+    // Another port on the host's loopback stays denied, over TLS, plain HTTP and raw TCP.
+    for script in [
+        format!("wget -q -T 10 -O /dev/null https://{HOST_ALIAS}:{other_port}/"),
+        format!("wget -q -T 10 -O /dev/null http://{HOST_ALIAS}:{other_port}/"),
+    ] {
+        assert_ne!(boxed.probe(&script).exit_code, 0, "{script} succeeded");
+    }
+    let raw = boxed.probe(&format!(
+        "echo microbox-raw-probe | nc -w 5 {HOST_ALIAS} {other_port}; echo done"
+    ));
+    assert!(raw.stdout.contains("done"), "nc did not run: {raw:?}");
+    // Plain HTTP to the service port itself does not get through either: the runtime
+    // intercepts TLS there.
+    let plain = boxed.probe(&format!(
+        "wget -q -T 10 -O /dev/null http://{HOST_ALIAS}:{}/",
+        echo.port
+    ));
+    println!(
+        "plain HTTP to the host service port: exit {}",
+        plain.exit_code
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(
+        other_accepted.load(Ordering::SeqCst),
+        0,
+        "a connection reached another port on the host's loopback"
+    );
+
+    // The host service opens no name: other names still get NXDOMAIN (INV-14).
+    assert_ne!(
+        boxed.probe("nslookup not-allowed.example.com").exit_code,
+        0,
+        "a name resolved next to the host service"
+    );
+
+    // No substitution on the host service: the placeholder is blocked there as a secret
+    // violation (it is bound to example.org only) and the value never arrives.
+    let before = echo.requests().len();
+    let sent = request_with_header(
+        &boxed,
+        &url,
+        ECHO_HEADER,
+        &format!("${HOST_SERVICE_SECRET}"),
+    );
+    let requests = echo.requests();
+    println!("--- host service requests\n{requests:#?}");
+    assert!(
+        !requests.iter().any(|r| r.contains(HOST_SERVICE_VALUE)),
+        "the secret value was substituted on the host service"
+    );
+    assert!(
+        !sent.stdout.contains(HOST_SERVICE_VALUE) && !sent.stderr.contains(HOST_SERVICE_VALUE),
+        "the guest saw the value"
+    );
+    assert_ne!(
+        sent.exit_code, 0,
+        "the placeholder reached the host service: microsandbox no longer blocks it there"
+    );
+    assert_eq!(requests.len(), before, "{requests:?}");
+    let violations = runtime.secret_violations(&id).unwrap();
+    println!("--- secret violations {violations:?}");
+    assert!(
+        violations.iter().any(|v| v.secret == HOST_SERVICE_SECRET),
+        "no secret violation for the placeholder sent to the host service: {violations:?}"
+    );
+
+    // The upstream is verified against the configured CA only: a leaf for the same name from
+    // another CA fails and no request reaches the service.
+    echo.serve_wrong_leaf();
+    let before = echo.requests().len();
+    let wrong = boxed.probe(&format!("wget -q -T 20 -O /dev/null {url}"));
+    assert_ne!(
+        wrong.exit_code, 0,
+        "the runtime accepted an upstream certificate from another CA"
+    );
+    assert_eq!(
+        echo.requests().len(),
+        before,
+        "a request reached the service over an unverified upstream"
+    );
+
+    let lines = runtime.runtime_log(&id).unwrap();
+    println!("--- policy-related runtime.log lines of the host service box");
+    for line in lines.iter().filter(|l| {
+        [
+            "denied",
+            "intercept",
+            "violation",
+            "upstream",
+            "certificate",
+        ]
+        .iter()
+        .any(|k| l.contains(k))
+    }) {
+        println!("{line}");
+    }
+    assert!(
+        !lines.iter().any(|l| l.contains(HOST_SERVICE_VALUE)),
+        "a secret value is in the runtime log"
+    );
+
+    drop(boxed);
+    let residue = files_containing(&msb_home(), HOST_SERVICE_VALUE.as_bytes());
+    assert!(
+        residue.is_empty(),
+        "secret value on disk after destroy: {residue:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

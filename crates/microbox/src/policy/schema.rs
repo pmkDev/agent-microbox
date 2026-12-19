@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use super::host_service::{self, HostService, UpstreamCa};
 pub(super) use super::limits::RawLimits;
 use super::secret::{SecretEntry, SecretSource, is_env_name, is_header_name};
 use super::token_shape::find_token;
@@ -19,6 +20,7 @@ const SECRET_KEYS: [&str; 4] = ["source", "hosts", "headers", "reason"];
 pub(super) struct ProfileFile {
     #[serde(default)]
     pub(super) egress: ProfileEgress,
+    pub(super) host_service: Option<RawHostService>,
     #[serde(default)]
     pub(super) secrets: BTreeMap<String, RawSecretEntry>,
     #[serde(default)]
@@ -41,6 +43,8 @@ pub(super) struct ProjectFile {
     pub(super) profiles: Vec<String>,
     #[serde(default)]
     pub(super) egress: ProjectEgress,
+    /// Only to reject it with a clear message: a project policy cannot open a host service.
+    pub(super) host_service: Option<toml::Value>,
     #[serde(default)]
     pub(super) secrets: BTreeMap<String, RawSecretEntry>,
     #[serde(default)]
@@ -62,6 +66,15 @@ pub(super) struct ProjectEgress {
 #[serde(deny_unknown_fields)]
 pub(super) struct RawAllowEntry {
     host: String,
+    reason: Option<String>,
+}
+
+/// `[host_service]` of a profile: a port, a CA reference and a reason; no host, address or range.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawHostService {
+    port: Option<i64>,
+    upstream_ca: Option<String>,
     reason: Option<String>,
 }
 
@@ -150,7 +163,7 @@ pub(super) fn secret_entries(
             }
             let hosts = hosts
                 .iter()
-                .map(|h| Hostname::parse(h).map_err(fail))
+                .map(|h| Hostname::parse_rule(h).map_err(fail))
                 .collect::<Result<Vec<_>, _>>()?;
             let headers = entry.headers.ok_or_else(|| missing("headers"))?;
             if headers.is_empty() {
@@ -187,7 +200,7 @@ pub(super) fn allow_entries(
 ) -> Result<Vec<AllowEntry>, PolicyError> {
     raw.into_iter()
         .map(|entry| {
-            let host = Hostname::parse(&entry.host).map_err(|m| invalid(origin, m))?;
+            let host = Hostname::parse_rule(&entry.host).map_err(|m| invalid(origin, m))?;
             let reason = entry.reason.unwrap_or_default().trim().to_owned();
             if reason.is_empty() {
                 return Err(invalid(
@@ -202,6 +215,36 @@ pub(super) fn allow_entries(
             })
         })
         .collect()
+}
+
+/// Validates a profile's host service: a valid port, a CA file reference and a reason (ADR-0012).
+pub(super) fn host_service(
+    origin: &str,
+    entry_origin: &str,
+    raw: Option<RawHostService>,
+) -> Result<Option<HostService>, PolicyError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let fail = |m: String| invalid(origin, m);
+    let port = raw
+        .port
+        .ok_or_else(|| fail("host service needs `port`".to_owned()))?;
+    let port = host_service::port(port).map_err(fail)?;
+    let upstream_ca = raw.upstream_ca.ok_or_else(|| {
+        fail("host service needs `upstream_ca` (`file:<absolute path>`)".to_owned())
+    })?;
+    let upstream_ca = UpstreamCa::parse(&upstream_ca).map_err(fail)?;
+    let reason = raw.reason.unwrap_or_default().trim().to_owned();
+    if reason.is_empty() {
+        return Err(fail("host service needs a non-empty `reason`".to_owned()));
+    }
+    Ok(Some(HostService {
+        port,
+        upstream_ca,
+        reason,
+        origin: entry_origin.to_owned(),
+    }))
 }
 
 /// Validates the configured hooks; `entry_origin` is recorded with each of them.

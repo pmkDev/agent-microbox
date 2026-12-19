@@ -16,10 +16,11 @@ pub use guest::{
     box_home, box_lock, box_name, collect_patch_command, copy_in_command, login_state_command,
     new_box_name, parse_login_state, runtime_log_path,
 };
-pub use plan::{BoxPlan, LIFETIME_BACKSTOP, SecretPlan};
-/// Contract-test-only host access (INV-10): compiled only with the `l2` feature, which no
-/// production crate may enable (checked by `tests/architecture.rs`).
+pub use plan::{BoxPlan, HostServicePlan, LIFETIME_BACKSTOP, SecretPlan};
+/// Contract-test-only host access that bypasses the policy (INV-10): compiled only with the
+/// `l2` feature, which no production crate may enable (checked by `tests/architecture.rs`).
+/// Production host access is the policy's host service (ADR-0012).
 #[cfg(feature = "l2")]
-pub use sdk::{HOST_ALIAS, HostUpstream};
-pub use sdk::{MicrosandboxRuntime, ProbeOutput};
+pub use sdk::HostUpstream;
+pub use sdk::{HOST_ALIAS, MicrosandboxRuntime, ProbeOutput};
 pub use secret_log::{SecretRef, parse_secret_violations};

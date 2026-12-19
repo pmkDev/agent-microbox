@@ -10,6 +10,7 @@
 | **Project policy** | `.microbox.toml` in a consuming repo. Selects and narrows profiles, adds entries with a `reason`. Read from the base commit only. | config (ambiguous) |
 | **Effective policy** | Profiles merged with the project policy for one run. | |
 | **Allow entry** | One opened hostname (or limit increase) with its `reason`. | whitelist |
+| **Host service** | The one service on the host's loopback a profile may open: a port, the CA its certificate is verified against, and a `reason`. The box reaches it as `host.microsandbox.internal:<port>` ([ADR-0012](docs/adr/0012-host-service-entry.md)). | host rule, sidecar rule |
 | **Denial** | A request the runtime refused and logged (DNS, TCP/TLS, secret violation). | block (as a noun) |
 | **Event** | One structured JSONL record produced on the host (denial, lifecycle, hook result, summary). | log line |
 | **Placeholder** | What the guest sees instead of a secret value. | fake secret |

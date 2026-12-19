@@ -5,11 +5,14 @@
 //! from the base commit object, never from a working tree (INV-11). Both are validated at load
 //! time: unknown keys, wildcards, IP and CIDR rules, `all` and `allow@dns` are rejected (INV-10,
 //! INV-14), every allow entry needs a `reason` (INV-12). The effective policy enables TLS
-//! interception whenever it allows a hostname (INV-15). Secret entries are references bound to
-//! hosts and headers; token-shaped strings anywhere in a policy file are rejected (INV-21).
+//! interception whenever it allows a hostname or a host service (INV-15). Secret entries are
+//! references bound to hosts and headers; token-shaped strings anywhere in a policy file are
+//! rejected (INV-21). A profile may open one host service, the only egress that is not a
+//! hostname rule (ADR-0012); a project policy cannot.
 
 mod base_commit;
 mod host;
+mod host_service;
 mod limits;
 mod schema;
 mod secret;
@@ -20,6 +23,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 pub use host::Hostname;
+pub use host_service::{HOST_SERVICE_NAME, HostService, UpstreamCa};
 pub use secret::{SecretEntry, SecretSource};
 
 use crate::hooks::{HookCommand, HookKind, Hooks};
@@ -86,6 +90,7 @@ pub struct AllowEntry {
 pub struct Profile {
     name: String,
     egress_allow: Vec<AllowEntry>,
+    host_service: Option<HostService>,
     secrets: Vec<SecretEntry>,
     hooks: Hooks,
     limits: Vec<LimitSetting>,
@@ -99,6 +104,7 @@ impl Profile {
         let file: schema::ProfileFile = schema::parse(&origin, text)?;
         let entry_origin = format!("profile:{name}");
         let egress_allow = schema::allow_entries(&origin, &entry_origin, file.egress.allow)?;
+        let host_service = schema::host_service(&origin, &entry_origin, file.host_service)?;
         let secrets = schema::secret_entries(&origin, &entry_origin, file.secrets)?;
         let hooks = schema::hooks(&origin, &entry_origin, file.hooks)?;
         let limits = limits::settings(&origin, &entry_origin, file.limits)?;
@@ -106,6 +112,7 @@ impl Profile {
         Ok(Self {
             name: name.to_owned(),
             egress_allow,
+            host_service,
             secrets,
             hooks,
             limits,
@@ -168,6 +175,13 @@ impl ProjectPolicy {
 
     fn parse(origin: &str, text: &str, commit: Option<String>) -> Result<Self, PolicyError> {
         let file: schema::ProjectFile = schema::parse(origin, text)?;
+        if file.host_service.is_some() {
+            return Err(invalid(
+                origin,
+                "`host_service` is not allowed in a project policy: only a reviewed profile can \
+                 open a path to the host (INV-12, ADR-0012)",
+            ));
+        }
         let egress_allow = schema::allow_entries(origin, "project", file.egress.allow)?;
         let secrets = schema::secret_entries(origin, "project", file.secrets)?;
         let hooks = schema::hooks(origin, "project", file.hooks)?;
@@ -175,7 +189,7 @@ impl ProjectPolicy {
             .egress
             .exclude
             .iter()
-            .map(|h| Hostname::parse(h).map_err(|m| invalid(origin, m)))
+            .map(|h| Hostname::parse_rule(h).map_err(|m| invalid(origin, m)))
             .collect::<Result<Vec<_>, _>>()?;
         if let Some(host) = egress_exclude
             .iter()
@@ -225,12 +239,15 @@ pub struct PolicyRequest {
 
 /// The rules one run is held to: profiles merged with the project policy.
 ///
-/// Egress is default-deny: only the listed hostnames are reachable. Constructed only by
-/// [`EffectivePolicy::build`] and [`EffectivePolicy::resolve`], so every entry is validated.
+/// Egress is default-deny: only the listed hostnames (and a profile's host service,
+/// ADR-0012) are reachable. Constructed only by
+/// [`EffectivePolicy::build`], [`EffectivePolicy::from_profiles`] and [`EffectivePolicy::resolve`],
+/// so every entry is validated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectivePolicy {
     profiles: Vec<String>,
     egress_allow: Vec<AllowEntry>,
+    host_service: Option<HostService>,
     secrets: Vec<SecretEntry>,
     hooks: Hooks,
     /// Limits set by the profiles and the project policy, the last setting of each limit.
@@ -259,26 +276,61 @@ impl EffectivePolicy {
         profiles: &[String],
         project: Option<&ProjectPolicy>,
     ) -> Result<Self, PolicyError> {
-        let mut names: Vec<String> = Vec::new();
-        let selected = profiles
-            .iter()
-            .chain(project.into_iter().flat_map(|p| p.profiles.iter()));
-        for name in selected {
-            if !names.contains(name) {
-                names.push(name.clone());
+        let mut loaded: Vec<Profile> = Vec::new();
+        for name in profiles {
+            if !loaded.iter().any(|p| &p.name == name) {
+                loaded.push(Profile::builtin(name)?);
             }
         }
-        if names.is_empty() {
-            names.push(DEFAULT_PROFILE.to_owned());
+        Self::from_profiles(loaded, project)
+    }
+
+    /// Merges `profiles`, then the built-in profiles the project policy selects, with the
+    /// project policy, like [`EffectivePolicy::build`]. Without any profile `offline` applies.
+    ///
+    /// `run()` only ever uses built-in profiles ([`EffectivePolicy::resolve`]); this exists for
+    /// tests that need a profile with other values, such as the adapter's contract test.
+    pub fn from_profiles(
+        profiles: Vec<Profile>,
+        project: Option<&ProjectPolicy>,
+    ) -> Result<Self, PolicyError> {
+        let mut loaded: Vec<Profile> = Vec::new();
+        for profile in profiles {
+            if !loaded.iter().any(|p| p.name == profile.name) {
+                loaded.push(profile);
+            }
         }
+        for name in project.into_iter().flat_map(|p| p.profiles.iter()) {
+            if !loaded.iter().any(|p| &p.name == name) {
+                loaded.push(Profile::builtin(name)?);
+            }
+        }
+        if loaded.is_empty() {
+            loaded.push(Profile::builtin(DEFAULT_PROFILE)?);
+        }
+        let names: Vec<String> = loaded.iter().map(|p| p.name.clone()).collect();
 
         let mut egress_allow: Vec<AllowEntry> = Vec::new();
+        let mut host_service: Option<HostService> = None;
         let mut secrets: Vec<SecretEntry> = Vec::new();
         let mut hooks = Hooks::default();
         let mut current_limits = Limits::default();
         let mut limit_settings = Vec::new();
-        for name in &names {
-            let profile = Profile::builtin(name)?;
+        for profile in loaded {
+            let name = &profile.name;
+            if let Some(service) = profile.host_service {
+                if let Some(first) = &host_service {
+                    return Err(invalid(
+                        &format!("profile `{name}`"),
+                        format!(
+                            "a run has at most one host service, and {} already opens one \
+                             (ADR-0012)",
+                            first.origin
+                        ),
+                    ));
+                }
+                host_service = Some(service);
+            }
             hooks.merge(&profile.hooks);
             limits::merge_layer(
                 &format!("profile `{name}`"),
@@ -362,6 +414,7 @@ impl EffectivePolicy {
         Ok(Self {
             profiles: names,
             egress_allow,
+            host_service,
             secrets,
             hooks,
             limits: limit_settings,
@@ -381,14 +434,21 @@ impl EffectivePolicy {
         &self.egress_allow
     }
 
+    /// The one service on the host's loopback the box may reach, if a profile opens it
+    /// (ADR-0012). No secret is ever bound to it.
+    pub fn host_service(&self) -> Option<&HostService> {
+        self.host_service.as_ref()
+    }
+
     /// Secret entries of the run: references with their bound hosts and headers, no values.
     pub fn secrets(&self) -> &[SecretEntry] {
         &self.secrets
     }
 
-    /// Whether the runtime intercepts TLS: always when a hostname is allowed (INV-15, ADR-0010).
+    /// Whether the runtime intercepts TLS: always when a hostname is allowed or a host service
+    /// is open (INV-15, ADR-0010, ADR-0012).
     pub fn tls_interception(&self) -> bool {
-        !self.egress_allow.is_empty()
+        !self.egress_allow.is_empty() || self.host_service.is_some()
     }
 
     /// The hooks run for `kind`: those of the selected profiles, then the project policy's
@@ -416,6 +476,8 @@ impl Serialize for EffectivePolicy {
             profiles: &'a [String],
             project_policy: &'a Option<ProjectPolicyRef>,
             egress_allow: &'a [AllowEntry],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            host_service: &'a Option<HostService>,
             tls_interception: bool,
             secrets: &'a [SecretEntry],
             #[serde(skip_serializing_if = "Hooks::is_empty")]
@@ -427,6 +489,7 @@ impl Serialize for EffectivePolicy {
             profiles: &self.profiles,
             project_policy: &self.project_policy,
             egress_allow: &self.egress_allow,
+            host_service: &self.host_service,
             tls_interception: self.tls_interception(),
             secrets: &self.secrets,
             hooks: &self.hooks,
