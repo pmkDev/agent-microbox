@@ -1,0 +1,15 @@
+# amp-forwarder: AMP's model calls go only through its forwarder, a container in the same pod
+# listening on the pod's loopback (ADR-0012). The box reaches it as
+# https://host.microsandbox.internal:8443/. The forwarder must present a certificate for
+# host.microsandbox.internal signed by the CA the AMP Job mounts at the path below.
+#
+# No hostname is allowed, so api.anthropic.com is not reachable from the box, and no secret is
+# bound: the agent holds a dummy model key, the forwarder holds the real credential.
+
+[egress]
+allow = []
+
+[host_service]
+port = 8443
+upstream_ca = "file:/var/run/amp/forwarder/ca.pem"
+reason = "AMP model forwarder on the pod's loopback; the agent holds a dummy key"

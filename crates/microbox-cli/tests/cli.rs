@@ -135,6 +135,41 @@ fn an_unknown_profile_is_a_usage_error() {
 }
 
 #[test]
+fn amp_forwarder_is_listed_in_the_help_and_selectable_with_profile() {
+    let help = String::from_utf8(microbox(&["--help"]).stdout).unwrap();
+    assert!(help.contains("amp-forwarder"), "{help}");
+
+    let dir = temp_dir("amp-forwarder");
+    let out = microbox(&[
+        "run",
+        "--task",
+        "x",
+        "--profile",
+        "amp-forwarder",
+        "--events-dir",
+        dir.to_str().unwrap(),
+        "--json",
+    ]);
+
+    // Accepted (not a usage error); the run ends in preflight, after `run_started`.
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let summary: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let events = std::fs::read_to_string(summary["events_file"].as_str().unwrap()).unwrap();
+    let started: serde_json::Value = events
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|event| event["type"] == "run_started")
+        .expect("run_started");
+    assert_eq!(
+        started["policy"]["profiles"],
+        serde_json::json!(["amp-forwarder"])
+    );
+    assert_eq!(started["policy"]["host_service"]["port"], 8443);
+    assert_eq!(started["policy"]["egress_allow"], serde_json::json!([]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_base_that_is_not_a_commit_is_a_policy_rejection() {
     let dir = temp_dir("policy-rejected");
 

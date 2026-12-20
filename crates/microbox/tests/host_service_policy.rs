@@ -60,10 +60,14 @@ fn a_host_service_turns_tls_interception_on() {
 }
 
 #[test]
-fn without_a_host_service_entry_no_policy_has_one() {
+fn among_the_built_in_profiles_only_amp_forwarder_opens_a_host_service() {
     for name in microbox::profile_names() {
         let policy = EffectivePolicy::build(&[name.to_owned()], None).unwrap();
-        assert!(policy.host_service().is_none(), "profile {name}");
+        assert_eq!(
+            policy.host_service().is_some(),
+            name == "amp-forwarder",
+            "profile {name}"
+        );
     }
 }
 
