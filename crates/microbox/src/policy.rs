@@ -34,7 +34,7 @@ use limits::LimitSetting;
 pub const PROJECT_POLICY_FILE: &str = ".microbox.toml";
 
 /// The profiles compiled into this binary, by name.
-const BUILTIN_PROFILES: [(&str, &str); 2] = [
+const BUILTIN_PROFILES: [(&str, &str); 3] = [
     (
         "offline",
         include_str!(concat!(
@@ -47,6 +47,13 @@ const BUILTIN_PROFILES: [(&str, &str); 2] = [
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../profiles/llm-anthropic.toml"
+        )),
+    ),
+    (
+        "amp-forwarder",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../profiles/amp-forwarder.toml"
         )),
     ),
 ];
@@ -66,7 +73,7 @@ pub enum PolicyError {
     #[error("{origin}: {message}")]
     Invalid { origin: String, message: String },
     /// A selected profile does not exist.
-    #[error("unknown profile `{0}` (known: offline, llm-anthropic)")]
+    #[error("unknown profile `{0}` (known: offline, llm-anthropic, amp-forwarder)")]
     UnknownProfile(String),
     /// A secret the effective policy references could not be loaded on this host.
     #[error(transparent)]

@@ -15,7 +15,8 @@ Usage:
   microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
   microbox --help
 
-Runs a coding agent inside a box (microVM). Profiles: offline (default), llm-anthropic.
+Runs a coding agent inside a box (microVM). Profiles: offline (default), llm-anthropic,
+amp-forwarder.
 --base reads the project policy (.microbox.toml) from that commit of the current repository.
 --image picks a pinned, signature-verified image (default microbox-claude); --dev-image boots
 an unverified local image, warns, tags every event and is refused when CI is set.

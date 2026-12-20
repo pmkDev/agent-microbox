@@ -10,6 +10,7 @@ Reusable, reviewed building blocks, compiled into the binary (a profile change s
 
 - `offline`: no egress, no secrets. The default when nothing selects a profile.
 - `llm-anthropic`: only `api.anthropic.com`, with the `CLAUDE_CODE_OAUTH_TOKEN` binding.
+- `amp-forwarder`: only the [host service](#host-service) to AMP's model forwarder on port 8443, no hostname (so no `api.anthropic.com`) and no secret binding: the agent holds a dummy model key. See [The `amp-forwarder` profile](#the-amp-forwarder-profile).
 
 ```toml
 # profiles/llm-anthropic.toml
@@ -59,6 +60,29 @@ reason = "model forwarder on the pod's loopback"
 - At most one per run: two selected profiles with a host service are rejected.
 - The runtime terminates TLS on the port (TLS interception is on, INV-15) and connects to `127.0.0.1:<port>` on the host. Clients in the box use `https://host.microsandbox.internal:<port>/`; the service's certificate must name `host.microsandbox.internal` and chain to `upstream_ca`.
 - No substitution: no secret may be bound to it. `host.microsandbox.internal` and every name in `microsandbox.internal` are rejected as `egress.allow`, `egress.exclude` and secret `hosts` entries; a placeholder sent to the host service is blocked as a secret violation.
+
+### The `amp-forwarder` profile
+
+For AMP, whose model calls leave the box only through a forwarder container in the same pod. Its whole effective policy, when selected alone:
+
+```toml
+# profiles/amp-forwarder.toml
+[egress]
+allow = []
+
+[host_service]
+port = 8443
+upstream_ca = "file:/var/run/amp/forwarder/ca.pem"
+reason = "AMP model forwarder on the pod's loopback; the agent holds a dummy key"
+```
+
+The contract for the consumer:
+
+- The forwarder listens on `127.0.0.1:8443` on the host (the pod's loopback). The agent in the box calls it as `https://host.microsandbox.internal:8443/`.
+- The forwarder presents a certificate for `host.microsandbox.internal` signed by the CA at `/var/run/amp/forwarder/ca.pem`. The AMP Job mounts that PEM CA certificate (no private key) at exactly this path on the host; if it is missing or holds a key, the box does not start.
+- The agent holds a dummy model key (for example `dummy-secret-0000`); the forwarder holds the real credential. No secret is bound, and a placeholder sent to the forwarder is blocked as a secret violation.
+- `api.anthropic.com` and every other hostname are denied. A project policy that selects `amp-forwarder` may add hostnames with a `reason` (e.g. a package index); it cannot add or change a host service (INV-12).
+- The profile ships with a release: AMP pins the microbox release that contains it.
 
 ## Project policy (consuming repo, `.microbox.toml`)
 
@@ -308,7 +332,7 @@ microbox --help
 | Flag | Meaning |
 |---|---|
 | `--task <command>` | Required. The command the agent runs inside the box: `/bin/sh -c <command>` in `/workspace`, started through the image's `microbox-entrypoint` as the unprivileged user `agent`. |
-| `--profile <name>` | Profile to merge into the effective policy; repeatable. Known: `offline`, `llm-anthropic`. Without any profile (here or in the project policy) `offline` applies. An unknown name is a usage error (exit 2). |
+| `--profile <name>` | Profile to merge into the effective policy; repeatable. Known: `offline`, `llm-anthropic`, `amp-forwarder`. Without any profile (here or in the project policy) `offline` applies. An unknown name is a usage error (exit 2). |
 | `--base <rev>` | Revision of the base commit in the current repository; the project policy is read from it. Without it, no project policy applies. The workspace is a clean worktree of this commit (default `HEAD`): untracked files and uncommitted edits never reach the box. |
 | `--events-dir <dir>` | Where the run's event file goes, and the patch (`<run_id>.patch`) of a successful run with a non-empty diff. Created if missing. Default `.microbox-runs/`. |
 | `--keepassxc-db <file>` | The KeePassXC database for `keepassxc:` sources. |
