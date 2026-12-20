@@ -59,7 +59,15 @@ fn stop_all_destroys_every_running_box_and_their_runs_end() {
             std::thread::spawn(move || run(req, &*rt))
         })
         .collect();
-    runtime.wait_until_execs(2, WAIT);
+    if let Err(e) = runtime.try_wait_until_execs(2, WAIT) {
+        // A run that ended before its agent started says why.
+        let ended: Vec<String> = runs
+            .into_iter()
+            .filter(|h| h.is_finished())
+            .map(|h| format!("{:?}", h.join().map(|o| o.status)))
+            .collect();
+        panic!("{e}; runs that ended: {ended:?}");
+    }
 
     let report = stop_all(&state, &*runtime);
 

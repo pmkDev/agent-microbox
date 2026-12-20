@@ -66,6 +66,20 @@ impl Hostname {
         Ok(Self(s.to_owned()))
     }
 
+    /// Validates `s` as a hostname in a policy file: like [`Hostname::parse`], and never the
+    /// runtime's host alias or a name below its domain. The host is reached only through a
+    /// profile's host service, never by a hostname rule or a secret binding (ADR-0012).
+    pub(super) fn parse_rule(s: &str) -> Result<Self, String> {
+        let host = Self::parse(s)?;
+        if super::host_service::is_host_alias(host.as_str()) {
+            return Err(format!(
+                "egress rule `{s}` is not allowed: the host is reached only through a profile's \
+                 `[host_service]`, never by a hostname rule or a secret binding (ADR-0012)"
+            ));
+        }
+        Ok(host)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

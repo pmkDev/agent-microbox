@@ -221,8 +221,10 @@ fn sdk_types_appear_only_in_the_adapter_module() {
 #[test]
 fn no_production_crate_can_enable_the_contract_test_host_access() {
     // INV-10: `MicrosandboxRuntime::with_host_upstream` (host group access for the contract
-    // test's own echo endpoint) exists only with the adapter's `l2` feature. It must stay off
-    // by default, and no other crate (the CLI above all) may turn it on.
+    // test's own echo endpoint, bypassing the policy loader, which never binds a secret to the
+    // host) exists only with the adapter's `l2` feature. It must stay off by default, and no
+    // other crate (the CLI above all) may turn it on. Production host access is the policy's
+    // host service (ADR-0012).
     let adapter = fs::read_to_string(workspace_root().join(ADAPTER_MANIFEST)).unwrap();
     let default = adapter
         .lines()
