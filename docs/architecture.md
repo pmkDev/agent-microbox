@@ -157,6 +157,18 @@ See [ADR-0001](adr/0001-the-box-is-the-boundary.md) and [SECURITY_INVARIANTS.md]
 
 Box start contract: images start as root; `/usr/local/bin/microbox-entrypoint` adds the runtime CA (`/.msb/tls/ca.pem`, present only with TLS interception) to the system trust store and drops to the unprivileged user `agent` before running the command. The adapter runs every command it starts for the agent through this entrypoint. Details, checks and the signature identity: [images/README.md](../images/README.md).
 
+### Distribution
+
+The CLI itself ships as the CLI image `ghcr.io/pmkdev/microbox-cli`: `FROM scratch` with only `/usr/local/bin/microbox` (linux x86_64, needs glibc >= 2.39 and `libgcc_s` in the consumer's image), a carrier for consumers that copy the binary into their own image, pinned by digest. `.github/workflows/release.yml` publishes it for a tag `vX.Y.Z` on a commit of `main` that matches the workspace version: the binary is compiled in a read-only job; a separate job packages those exact bytes, pushes, attaches SBOM (from `Cargo.lock`) and provenance attestations and signs keyless with cosign (GitHub OIDC, no secret); the GitHub release notes record the digest. Manual dispatch is a dry run. Consumers verify it as the CLI verifies agent images, with the identity of the release workflow on the tag:
+
+```sh
+cosign verify ghcr.io/pmkdev/microbox-cli@sha256:<digest> \
+  --certificate-identity https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/vX.Y.Z \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The image contains only the CLI. Where it runs, the consumer provides KVM, the microsandbox runtime `msb` 0.8.4 (INV-03), `cosign` and `git`. The agent image digests (`images/image-digests.json` at the tag) are compiled into the binary, so a release also fixes which agent images it boots. Details: [images/README.md](../images/README.md#cli-image).
+
 ## Tests
 
 | Layer | Needs | Runs |
