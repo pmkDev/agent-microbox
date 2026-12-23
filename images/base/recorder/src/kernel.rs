@@ -42,15 +42,11 @@ const ANSWER_PATIENCE: Duration = Duration::from_secs(5);
 
 const LIST_EXIT: u32 = 4;
 const LIST_EXCLUDE: u32 = 5;
-const NEVER: u32 = 0;
 const ALWAYS: u32 = 2;
 const FIELD_ARCH: u32 = 11;
 const FIELD_MSGTYPE: u32 = 12;
 const FIELD_SUCCESS: u32 = 104;
-const FIELD_ARG0: u32 = 200;
 const EQUAL: u32 = 0x4000_0000;
-const ANY_BIT: u32 = 0x0800_0000;
-const CLONE_THREAD: u32 = 0x0001_0000;
 /// `CWD`, `PATH` and `PROCTITLE`: parts of an event the recorder does not use.
 const UNUSED_RECORDS: [u32; 3] = [1307, 1302, 1327];
 
@@ -289,37 +285,25 @@ fn status(mask: u32, enabled: u32, pid: u32, backlog_limit: u32) -> Vec<u8> {
     bytes(&[mask, enabled, 0, pid, 0, backlog_limit, 0, 0, 0, 0, 0])
 }
 
-/// Reports every successful program start and process fork and every exit call, through either
-/// system call table. New threads are no processes, so they are left out where the flags tell:
-/// `clone3` keeps its flags in memory, and a thread it reports as a process does no harm.
+/// Reports every successful program start, every attempt to fork or start a thread, because each
+/// can use up a pid, and every exit call, through either system call table.
 fn rules() -> Vec<Vec<u8>> {
     let mut rules = Vec::new();
     for table in &TABLES {
         let arch = (FIELD_ARCH, table.arch, EQUAL);
         let success = (FIELD_SUCCESS, 1, EQUAL);
-        rules.push(rule(
-            LIST_EXIT,
-            NEVER,
-            &[table.clone],
-            &[arch, (FIELD_ARG0, CLONE_THREAD, ANY_BIT)],
-        ));
-        let starts = [table.exec.as_slice(), &table.fork].concat();
-        rules.push(rule(LIST_EXIT, ALWAYS, &starts, &[arch, success]));
-        rules.push(rule(LIST_EXIT, ALWAYS, &[table.exit_group], &[arch]));
+        rules.push(rule(LIST_EXIT, &table.exec, &[arch, success]));
+        let always = [table.fork.as_slice(), &[table.exit_group]].concat();
+        rules.push(rule(LIST_EXIT, &always, &[arch]));
     }
     for kind in UNUSED_RECORDS {
-        rules.push(rule(
-            LIST_EXCLUDE,
-            ALWAYS,
-            &[],
-            &[(FIELD_MSGTYPE, kind, EQUAL)],
-        ));
+        rules.push(rule(LIST_EXCLUDE, &[], &[(FIELD_MSGTYPE, kind, EQUAL)]));
     }
     rules
 }
 
 /// `struct audit_rule_data`: `fields` holds (field, value, operator); no `calls` means all.
-fn rule(list: u32, action: u32, calls: &[u32], fields: &[(u32, u32, u32)]) -> Vec<u8> {
+fn rule(list: u32, calls: &[u32], fields: &[(u32, u32, u32)]) -> Vec<u8> {
     const SLOTS: usize = 64;
     let mut mask = [if calls.is_empty() { u32::MAX } else { 0 }; SLOTS];
     for &call in calls {
@@ -332,7 +316,7 @@ fn rule(list: u32, action: u32, calls: &[u32], fields: &[(u32, u32, u32)]) -> Ve
         (names[i], values[i], operators[i]) = (name, value, operator);
     }
     let count = u32::try_from(fields.len()).unwrap_or(0);
-    let mut words = vec![list, action, count];
+    let mut words = vec![list, ALWAYS, count];
     for block in [mask, names, values, operators] {
         words.extend(block);
     }

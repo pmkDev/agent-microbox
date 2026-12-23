@@ -1,12 +1,17 @@
 //! Turns the kernel's audit records into the records of the protocol: what started, as whose
 //! child, and how it ended.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde::Serialize;
 
-use crate::audit::{Assembler, Event, serial};
+use crate::audit::{Assembler, Event, stamp};
 
+/// How many barriers later an event still counts as merely late: about a second for one whose
+/// record is missing, two for the fork that another one waits for. A process that does not get
+/// to run can hold up either.
+const LATE_RECORD: usize = 10;
+const LATE_FORK: usize = 20;
 /// The most argument bytes one start carries, each argument counted one longer than it is; the
 /// rest is cut and marked.
 const MAX_ARGV_BYTES: usize = 128 * 1024;
@@ -14,8 +19,6 @@ const MAX_ARGV_BYTES: usize = 128 * 1024;
 /// a record holds instead. The runtime blocks a request that carries a placeholder to the host
 /// service (ADR-0012), so a command line with one would stop the recording.
 const PLACEHOLDER: (&str, &str) = ("microbox-placeholder-", "microbox_placeholder_");
-/// How far up an unreported process is looked up before its parent counts as unknown.
-const MAX_LOOKUPS: usize = 64;
 
 /// One record sent to the host service. `docs/process-recorder.md` specifies the JSON form.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -99,9 +102,11 @@ struct Process {
     program: Option<u64>,
     /// It started a program itself; a mere fork (a subshell) did not.
     own: bool,
-    since_ms: u64,
-    /// It was gone at the last sweep.
-    missing: bool,
+    /// The kernel's report of its fork was seen, so the next one with this pid is another
+    /// process.
+    forked: bool,
+    /// How many barriers there were before it became known.
+    round: usize,
 }
 
 /// Which of the kernel's events arrived. The kernel numbers every event it reports, without a
@@ -109,23 +114,162 @@ struct Process {
 #[derive(Debug, Default)]
 struct Serials {
     seen: HashSet<u64>,
-    /// The last two barriers' numbers. Events up to the older one have arrived by now.
-    barriers: Option<(u64, u64)>,
+    /// Up to here every number was looked for. `None` before the first barrier.
+    checked: Option<u64>,
+    /// The numbers of the last barriers, the oldest first.
+    barriers: VecDeque<u64>,
 }
 
 impl Serials {
-    /// Takes the next barrier and returns how many events before the last one are missing.
+    /// Takes the next barrier and returns how many events are missing that are not just late.
     fn barrier(&mut self, number: u64) -> u64 {
         self.seen.insert(number);
-        let Some((checked, last)) = self.barriers else {
-            self.barriers = Some((number, number));
+        self.barriers.push_back(number);
+        if self.checked.is_none() {
+            self.checked = Some(number);
+        }
+        if self.barriers.len() <= LATE_RECORD {
             return 0;
-        };
-        let missing = (checked + 1..=last).filter(|n| !self.seen.contains(n));
+        }
+        self.barriers.pop_front().map_or(0, |n| self.missing(n))
+    }
+
+    /// How many events up to the last barrier are missing, once nothing can be late any more.
+    fn close(&mut self) -> u64 {
+        self.barriers.back().copied().map_or(0, |n| self.missing(n))
+    }
+
+    fn missing(&mut self, until: u64) -> u64 {
+        let checked = self.checked.unwrap_or(until);
+        let missing = (checked + 1..=until).filter(|n| !self.seen.contains(n));
         let missing = missing.count() as u64;
-        self.seen.retain(|&n| n > last);
-        self.barriers = Some((last, number));
+        self.seen.retain(|&n| n > until);
+        self.checked = Some(checked.max(until));
         missing
+    }
+}
+
+/// Whether a pid can have been given out a second time. The kernel gives them out in a circle,
+/// and every attempt to use one is reported. The limit is half a circle: one half for a fork
+/// whose report comes late, one for the two barriers until a dead process is noticed.
+#[derive(Debug)]
+struct Pids {
+    /// How many others are given out at least before one that has become free comes again.
+    until_reuse: u64,
+    /// How many were used since the last barrier.
+    used: u64,
+    /// The times of earlier barriers, the oldest first, and how many were used after each until
+    /// the next.
+    before: VecDeque<(u64, u64)>,
+    /// A pid that was given out before this time can have been given out again.
+    reused_since_ms: u64,
+}
+
+impl Pids {
+    /// Takes the time of the next barrier. Returns whether a pid can have been used twice before
+    /// its first process was noticed to be gone.
+    fn barrier(&mut self, time_ms: u64) -> bool {
+        let limit = self.until_reuse / 2;
+        let used = std::mem::take(&mut self.used);
+        if let Some(last) = self.before.back_mut() {
+            last.1 = used;
+        }
+        let recent: u64 = self.before.iter().rev().take(2).map(|b| b.1).sum();
+        self.before.push_back((time_ms, 0));
+        let mut since: u64 = self.before.iter().map(|b| b.1).sum();
+        while let Some(&(time_ms, used)) = self.before.front()
+            && since >= limit
+        {
+            self.reused_since_ms = time_ms;
+            since -= used;
+            self.before.pop_front();
+        }
+        recent >= limit
+    }
+}
+
+/// Events in the order they arrived, held back until the process they are about is known.
+///
+/// The kernel reports every fork, but when the call returns to the parent: the child may have
+/// been reported by then. What the kernel says about a child's parent (`ppid`) is no substitute,
+/// because the parent decides that (`CLONE_PARENT`). So the child waits, and with it everything
+/// behind it, normally for less than a millisecond.
+#[derive(Debug, Default)]
+struct Waiting {
+    events: VecDeque<Held>,
+    /// The number of barriers so far.
+    round: usize,
+    /// The process whose fork the first event waits for.
+    missing: Option<u32>,
+}
+
+#[derive(Debug)]
+struct Held {
+    time_ms: u64,
+    what: What,
+    round: usize,
+}
+
+#[derive(Debug)]
+enum What {
+    Event(Event),
+    /// The processes that were alive shortly before a barrier was queued.
+    Alive(HashSet<u32>),
+}
+
+impl Waiting {
+    fn push(&mut self, time_ms: u64, what: What) {
+        if matches!(what, What::Event(Event::Fork { child, .. }) if self.missing == Some(child)) {
+            self.missing = None;
+        }
+        let round = self.round;
+        self.events.push_back(Held {
+            time_ms,
+            what,
+            round,
+        });
+    }
+
+    /// The next one that can be recorded: the first, or the fork it waits for.
+    fn next(&mut self, known: impl Fn(u32) -> bool) -> Option<Held> {
+        if self.missing.is_some() {
+            return None;
+        }
+        let mut at = 0;
+        // A fork can itself wait for the fork of its parent.
+        for _ in 0..=self.events.len() {
+            let process = match &self.events.get(at)?.what {
+                What::Event(event @ (Event::Exec { .. } | Event::Fork { .. })) => event.process(),
+                // The exit of an unknown process ends no program: its start would come first.
+                _ => return self.take(at),
+            };
+            if known(process) {
+                return self.take(at);
+            }
+            let fork = self.events.iter().position(
+                |h| matches!(h.what, What::Event(Event::Fork { child, .. }) if child == process),
+            );
+            match fork {
+                Some(found) => at = found,
+                None => {
+                    self.missing = Some(process);
+                    return None;
+                }
+            }
+        }
+        None
+    }
+
+    /// The first one if it has waited too long: what it waits for was lost, or its parent does
+    /// not get to run.
+    fn next_overdue(&mut self) -> Option<Held> {
+        let first = self.events.front()?;
+        (first.round + LATE_FORK <= self.round).then(|| self.take(0))?
+    }
+
+    fn take(&mut self, at: usize) -> Option<Held> {
+        self.missing = None;
+        self.events.remove(at)
     }
 }
 
@@ -134,64 +278,68 @@ impl Serials {
 pub struct Recording {
     assembler: Assembler,
     serials: Serials,
+    waiting: Waiting,
     processes: HashMap<u32, Process>,
+    pids: Pids,
     seq: u64,
     starts: u64,
     lost: u64,
 }
 
 impl Recording {
-    /// A recording whose tree starts at the process `recorder`.
-    pub fn new(recorder: u32) -> Self {
-        let root = Process {
-            program: Some(0),
-            own: false,
-            since_ms: 0,
-            missing: false,
-        };
+    /// An empty recording. After a process has ended, the kernel gives out at least
+    /// `pids_until_reuse` other pids before it uses the same one again.
+    pub fn new(pids_until_reuse: u64) -> Self {
         Self {
             assembler: Assembler::default(),
             serials: Serials::default(),
-            processes: HashMap::from([(recorder, root)]),
+            waiting: Waiting::default(),
+            processes: HashMap::new(),
+            pids: Pids {
+                until_reuse: pids_until_reuse,
+                used: 0,
+                before: VecDeque::new(),
+                reused_since_ms: 0,
+            },
             seq: 0,
             starts: 0,
             lost: 0,
         }
     }
 
-    /// Takes one audit record of type `kind`. `parent_of` gives the current parent of a live
-    /// process, for a fork that was not reported (yet).
-    pub fn feed(
-        &mut self,
-        kind: u16,
-        text: &[u8],
-        parent_of: &dyn Fn(u32) -> Option<u32>,
-    ) -> Vec<Record> {
-        self.serials.seen.extend(serial(text));
-        match self.assembler.add(kind, text) {
-            Ok(None) => Vec::new(),
-            Ok(Some((time_ms, event))) => self.apply(time_ms, event, parent_of),
-            Err(time_ms) => vec![self.lost(time_ms, 1)],
-        }
+    /// Tells that the recorder started the process `pid` itself: a root of the tree.
+    pub fn begin(&mut self, pid: u32) {
+        let process = Process {
+            program: Some(0),
+            own: false,
+            forked: true,
+            round: self.waiting.round,
+        };
+        self.processes.insert(pid, process);
     }
 
-    /// Looks for processes that ended without an exit call. One counts as gone when two sweeps
-    /// in a row miss it: by then its exit record, if there is one, was read.
-    pub fn sweep(&mut self, now_ms: u64, alive: &dyn Fn(u32) -> bool) -> Vec<Record> {
-        let mut gone = Vec::new();
-        for (&pid, process) in &mut self.processes {
-            if process.program == Some(0) && !process.own || alive(pid) {
-                process.missing = false;
-            } else if process.missing {
-                gone.push(pid);
-            } else {
-                process.missing = true;
+    /// Takes one audit record of type `kind`.
+    pub fn feed(&mut self, kind: u16, text: &[u8]) -> Vec<Record> {
+        self.serials
+            .seen
+            .extend(stamp(text).map(|(_, serial)| serial));
+        match self.assembler.add(kind, text) {
+            Ok(None) => Vec::new(),
+            Ok(Some((time_ms, event))) => {
+                match event {
+                    Event::Fork { .. } | Event::FailedFork { .. } => self.pids.used += 1,
+                    _ => {}
+                }
+                // Its child's pid can be another process's by now.
+                let stale = time_ms < self.pids.reused_since_ms;
+                if stale && matches!(event, Event::Fork { .. }) {
+                    return Vec::new();
+                }
+                self.waiting.push(time_ms, What::Event(event));
+                self.settle()
             }
+            Err(time_ms) => vec![self.lost(time_ms, 1)],
         }
-        gone.sort_unstable();
-        gone.into_iter()
-            .filter_map(|pid| self.ended(now_ms, pid, Outcome::Unknown))
-            .collect()
     }
 
     /// Reports at least `count` lost events.
@@ -204,23 +352,55 @@ impl Recording {
         })
     }
 
-    /// Takes a barrier, a record the recorder queued itself, and reports the events that went
-    /// missing before the previous one. `counted` is what the kernel says it lost since then.
-    pub fn barrier(&mut self, now_ms: u64, text: &[u8], counted: u64) -> Vec<Record> {
-        let missing = serial(text).map_or(1, |number| self.serials.barrier(number));
+    /// Takes a barrier, a record the recorder queued itself, and reports what went missing.
+    /// `alive` are the processes that ran at one moment between the last barrier and this one:
+    /// any other one that began before the last barrier had ended by then, and everything it did
+    /// was reported before this one. `counted` is what the
+    /// kernel says it lost since it was last asked.
+    pub fn barrier(
+        &mut self,
+        now_ms: u64,
+        text: &[u8],
+        alive: HashSet<u32>,
+        counted: u64,
+    ) -> Vec<Record> {
+        let (missing, reused) = match stamp(text) {
+            Some((time_ms, serial)) => (self.serials.barrier(serial), self.pids.barrier(time_ms)),
+            None => (1, false),
+        };
         // The kernel counts drops of numbered events and of others: the larger number is the
         // least that is missing.
-        let count = missing.max(counted);
-        (count > 0)
-            .then(|| self.lost(now_ms, count))
-            .into_iter()
-            .collect()
+        let mut lost = missing.max(counted);
+        // A process may have ended unnoticed and another one have its pid.
+        lost += u64::from(reused);
+        self.waiting.round += 1;
+        self.waiting.push(now_ms, What::Alive(alive));
+        let mut records = self.settle();
+        while let Some(held) = self.waiting.next_overdue() {
+            records.extend(self.apply(held));
+            records.extend(self.settle());
+        }
+        if lost > 0 {
+            records.push(self.lost(now_ms, lost));
+        }
+        records
     }
 
-    /// Reports the events whose records did not all arrive. Only once everything was read.
-    pub fn unfinished(&mut self, now_ms: u64) -> Option<Record> {
-        let open = self.assembler.discard_open();
-        (open > 0).then(|| self.lost(now_ms, open))
+    /// To be called after the last barrier, when nobody is left who could still report
+    /// anything: records what waits and reports everything that did not arrive. `counted` as for
+    /// [`Recording::barrier`].
+    pub fn finish(&mut self, now_ms: u64, counted: u64) -> Vec<Record> {
+        let mut records = self.settle();
+        while let Some(held) = self.waiting.take(0) {
+            records.extend(self.apply(held));
+            records.extend(self.settle());
+        }
+        let missing = self.serials.close() + self.assembler.discard_open();
+        let lost = missing.max(counted);
+        if lost > 0 {
+            records.push(self.lost(now_ms, lost));
+        }
+        records
     }
 
     /// Closes the recording.
@@ -239,12 +419,41 @@ impl Recording {
         self.seq
     }
 
-    fn apply(
-        &mut self,
-        time_ms: u64,
-        event: Event,
-        parent_of: &dyn Fn(u32) -> Option<u32>,
-    ) -> Vec<Record> {
+    /// Records everything up to the first event that has to wait.
+    fn settle(&mut self) -> Vec<Record> {
+        let mut records = Vec::new();
+        while let Some(held) = self.waiting.next(|pid| self.processes.contains_key(&pid)) {
+            records.extend(self.apply(held));
+        }
+        records
+    }
+
+    fn apply(&mut self, held: Held) -> Vec<Record> {
+        let time_ms = held.time_ms;
+        match held.what {
+            What::Event(event) => {
+                let record = self.apply_event(time_ms, held.round, event);
+                record.into_iter().collect()
+            }
+            What::Alive(alive) => {
+                let judged = self
+                    .processes
+                    .iter()
+                    .filter(|(_, p)| p.round + 2 <= held.round);
+                let mut gone: Vec<u32> = judged
+                    .map(|(&pid, _)| pid)
+                    .filter(|pid| !alive.contains(pid))
+                    .collect();
+                gone.sort_unstable();
+                gone.into_iter()
+                    .filter_map(|pid| self.ended(time_ms, pid, Outcome::Unknown))
+                    .collect()
+            }
+        }
+    }
+
+    /// Records one event. If its process is not known, its parent stays unknown.
+    fn apply_event(&mut self, time_ms: u64, round: usize, event: Event) -> Option<Record> {
         match event {
             Event::Exec {
                 pid,
@@ -253,66 +462,51 @@ impl Recording {
                 exe,
                 argv,
             } => {
-                let known = self.processes.get(&pid).copied();
-                let parent = known
-                    .and_then(|p| p.program)
-                    .or_else(|| self.program_of(ppid, parent_of));
+                let before = self.processes.get(&pid).copied();
                 let seq = self.next();
                 self.starts += 1;
-                self.processes.insert(
-                    pid,
-                    Process {
-                        program: Some(seq),
-                        own: true,
-                        since_ms: time_ms,
-                        missing: false,
-                    },
-                );
+                let process = Process {
+                    program: Some(seq),
+                    own: true,
+                    forked: before.is_some_and(|p| p.forked),
+                    round: before.map_or(round, |p| p.round),
+                };
+                self.processes.insert(pid, process);
                 let (argv, argv_truncated) = capped(argv);
-                vec![Record::Start(Start {
+                Some(Record::Start(Start {
                     seq,
                     time_ms,
                     pid,
                     ppid,
                     uid,
-                    parent,
-                    replaced: known.is_some_and(|p| p.own),
+                    parent: before.and_then(|p| p.program),
+                    replaced: before.is_some_and(|p| p.own),
                     exe: printable(&exe),
                     argv,
                     argv_truncated,
-                })]
+                }))
             }
             Event::Fork { parent, child } => {
-                // The parent's call returns after the child ran: the child may be known already.
-                if self
-                    .processes
-                    .get(&child)
-                    .is_some_and(|p| p.since_ms >= time_ms)
-                {
-                    return Vec::new();
+                if let Some(process) = self.processes.get_mut(&child).filter(|p| !p.forked) {
+                    // Late: the child was recorded without it.
+                    process.forked = true;
+                    return None;
                 }
                 // Otherwise an entry under this pid is an older process that vanished.
                 let old = self.ended(time_ms, child, Outcome::Unknown);
-                let program = self.program_of(parent, parent_of);
-                self.processes.insert(
-                    child,
-                    Process {
-                        program,
-                        own: false,
-                        since_ms: time_ms,
-                        missing: false,
-                    },
-                );
-                old.into_iter().collect()
+                let program = self.processes.get(&parent).and_then(|p| p.program);
+                let process = Process {
+                    program,
+                    own: false,
+                    forked: true,
+                    round,
+                };
+                self.processes.insert(child, process);
+                old
             }
-            Event::Exit { pid, code } => self
-                .ended(time_ms, pid, Outcome::Code(code))
-                .into_iter()
-                .collect(),
-            Event::Crash { pid, signal } => self
-                .ended(time_ms, pid, Outcome::Signal(signal))
-                .into_iter()
-                .collect(),
+            Event::FailedFork { .. } => None,
+            Event::Exit { pid, code } => self.ended(time_ms, pid, Outcome::Code(code)),
+            Event::Crash { pid, signal } => self.ended(time_ms, pid, Outcome::Signal(signal)),
         }
     }
 
@@ -326,18 +520,6 @@ impl Recording {
             start,
             outcome,
         }))
-    }
-
-    /// The program running in `pid`, or in its nearest ancestor that is known.
-    fn program_of(&self, pid: u32, parent_of: &dyn Fn(u32) -> Option<u32>) -> Option<u64> {
-        let mut pid = pid;
-        for _ in 0..MAX_LOOKUPS {
-            if let Some(process) = self.processes.get(&pid) {
-                return process.program;
-            }
-            pid = parent_of(pid).filter(|&p| p > 1)?;
-        }
-        None
     }
 }
 

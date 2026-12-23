@@ -1,24 +1,48 @@
 //! What `/proc` says about live processes.
 
+use std::collections::HashSet;
 use std::fs;
 
-/// The state letter and the parent of `pid`.
-fn stat(pid: u32) -> Option<(char, u32)> {
+/// Every process that still runs.
+pub(crate) fn running() -> std::io::Result<HashSet<u32>> {
+    let mut running = HashSet::new();
+    for entry in fs::read_dir("/proc")? {
+        let name = entry?.file_name();
+        if let Some(pid) = name.to_str().and_then(|n| n.parse().ok())
+            && alive(pid)
+        {
+            running.insert(pid);
+        }
+    }
+    Ok(running)
+}
+
+/// Whether `pid` still runs. A process whose main thread has ended shows as a zombie, but it is
+/// one only when no other thread is left.
+fn alive(pid: u32) -> bool {
+    match state(pid) {
+        None | Some('X') => false,
+        Some('Z') => other_threads(pid),
+        Some(_) => true,
+    }
+}
+
+/// The state letter of `pid`.
+fn state(pid: u32) -> Option<char> {
     let stat = fs::read(format!("/proc/{pid}/stat")).ok()?;
     let stat = String::from_utf8_lossy(&stat);
     // The program's name in front may hold spaces and brackets.
     let (_, rest) = stat.rsplit_once(')')?;
-    let mut fields = rest.split_whitespace();
-    Some((fields.next()?.chars().next()?, fields.next()?.parse().ok()?))
+    rest.trim_start().chars().next()
 }
 
-pub(crate) fn parent_of(pid: u32) -> Option<u32> {
-    stat(pid).map(|(_, parent)| parent)
-}
-
-/// Whether `pid` still runs; a zombie does not.
-pub(crate) fn alive(pid: u32) -> bool {
-    stat(pid).is_some_and(|(state, _)| !matches!(state, 'Z' | 'X'))
+fn other_threads(pid: u32) -> bool {
+    let own = pid.to_string();
+    fs::read_dir(format!("/proc/{pid}/task")).is_ok_and(|threads| {
+        threads
+            .flatten()
+            .any(|thread| thread.file_name() != own.as_str())
+    })
 }
 
 #[cfg(test)]
@@ -38,12 +62,12 @@ mod tests {
         std::io::Write::write_all(&mut file.open(&path).unwrap(), &programs::leaderless()).unwrap();
         let mut child = Command::new(&path).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(500));
-        let stat = super::stat(child.id()).unwrap();
-        let alive = super::alive(child.id());
-        assert_eq!(stat.0, 'Z', "the main thread has ended");
+        let state = super::state(child.id());
+        let alive = super::running().unwrap().contains(&child.id());
+        assert_eq!(state, Some('Z'), "the main thread has ended");
         // Not waited for yet, so what is left at the end is a real zombie.
         std::thread::sleep(Duration::from_secs(3));
-        let after = super::alive(child.id());
+        let after = super::running().unwrap().contains(&child.id());
         assert_eq!(child.wait().unwrap().code(), Some(7));
         std::fs::remove_file(&path).unwrap();
         assert!(alive);

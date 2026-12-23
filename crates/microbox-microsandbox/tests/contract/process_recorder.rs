@@ -376,10 +376,80 @@ echo "victim $victim ended with $?"
     assert_eq!(exit["outcome"]["code"], 7, "{exit}");
     assert_eq!(boxed.end()["lost"], 0);
 
-    // The kernel would allow such a namespace; the recorder keeps it from doing so.
-    assert!(!results.contains("reached"));
+    // The kernel would allow such namespaces; the recorder keeps it from doing so.
+    assert!(!results.contains("reached") && !results.contains("user namespaces work"));
+    assert_eq!(results.matches("No space left on device").count(), 2);
+    let settings = boxed.root(
+        "cat /proc/sys/user/max_user_namespaces /proc/sys/user/max_pid_namespaces \
+         /proc/sys/kernel/pid_max",
+    );
+    // The most pids this kernel has; it starts with 4,096.
+    assert_eq!(settings, "0\n0\n32768\n");
+}
+
+/// Every way the kernel has to change what a path means to a process, and to name another program
+/// file for it. Prints `<name>: <errno, or 0 if it worked>`.
+const REMAP: &[u8] = br#"
+sub report { my ($name, $result) = @_; print "$name: ", ($result == -1 ? $! + 0 : 0), "\n"; }
+my ($from, $to, $dir, $usr) = ("/workspace/other\0", "/usr/bin/ls\0", "/workspace\0", "/usr\0");
+my ($none, $tmpfs) = ("none\0", "tmpfs\0");
+report('unshare user', syscall(272, 0x10000000));
+report('unshare user and mount', syscall(272, 0x10020000));
+report('unshare mount', syscall(272, 0x20000));
+my $child = syscall(56, 0x10000011, 0, 0, 0, 0); syscall(231, 0) if $child == 0;
+report('clone user', $child);
+report('bind mount', syscall(165, $from, $to, $none, 4096, 0));
+report('new tmpfs', syscall(165, $none, $usr, $tmpfs, 0, 0));
+report('open_tree', syscall(428, -100, $from, 1));
+report('fsopen', syscall(430, $tmpfs, 0));
+report('chroot', syscall(161, $dir));
+report('pivot_root', syscall(155, $dir, $dir));
+open(my $file, '<', '/usr/bin/ls'); report('set exe', syscall(157, 35, 13, fileno($file), 0, 0));
+"#;
+
+#[test]
+fn the_agent_cannot_run_a_program_under_the_path_of_another() {
+    let attack = br#"cp /usr/bin/id other
+unshare -Urm sh -c 'mount --bind other /usr/bin/ls && /usr/bin/ls -u'
+perl remap.pl > remapped
+/usr/bin/ls / > /dev/null
+"#;
+    let boxed = RecordedBox::start(true, &[("attack.sh", attack), ("remap.pl", REMAP)]);
+    let result = boxed.agent("sh attack.sh > results 2>&1").unwrap();
+    assert_eq!(result.exit_code, 0);
+    let results = boxed.root("cat results");
+
+    // `ls -u` would have been `id -u`. The honest `ls` is the only one.
+    let mut starts = boxed.records("start");
+    starts.retain(|s| s["exe"] == "/usr/bin/ls");
+    let ran: Vec<String> = starts.iter().map(line).collect();
+    assert_eq!(ran, ["/usr/bin/ls /"]);
     assert!(results.contains("No space left on device"));
-    assert!(results.contains("user namespaces work"));
+
+    // EPERM, or ENOSPC where a limit says no.
+    let remapped = boxed.root("cat remapped");
+    let refused = |l: &str| l.ends_with(": 1") || l.ends_with(": 28");
+    assert_eq!(remapped.lines().count(), 11);
+    assert!(remapped.lines().all(refused), "{remapped}");
+}
+
+#[test]
+fn a_child_that_gives_itself_another_parent_is_still_its_makers() {
+    // The kernel names the shell as the parent of each `/bin/true`, and reports the fork after
+    // or before the start.
+    let boxed = RecordedBox::start(true, &[("sibling", &programs::sibling())]);
+    let task = "chmod +x sibling; i=0; while [ $i -lt 100 ]; do ./sibling; i=$((i+1)); done; \
+                exec ./sibling";
+    assert_eq!(boxed.agent(task).unwrap().exit_code, 0);
+    let starts = boxed.records("start");
+    let mut children = starts.clone();
+    children.retain(|s| line(s) == "/bin/true");
+    assert_eq!(children.len(), 101);
+    for child in &children {
+        let parent = starts.iter().find(|s| s["seq"] == child["parent"]);
+        assert_eq!(parent.map(line).as_deref(), Some("./sibling"), "{child}");
+    }
+    assert_eq!(boxed.end()["lost"], 0);
 }
 
 #[test]
@@ -405,10 +475,11 @@ fn nothing_of_the_agent_outlives_the_end_of_the_recording() {
             "{forks}; a=$(forks); sleep 1; echo $(($(forks) - a))"
         ));
         let during = count("cat forked");
-        println!("round {round}: {during} forks before the end, {after} after it");
+        let end = boxed.end();
+        println!("round {round}: {during} forks before the end, {after} after it, {end}");
         assert!(during > 1000, "the chains did not run");
         assert!(after < 50, "a chain survived the end of the recording");
-        assert_eq!(boxed.end()["left_running"], 0);
+        assert_eq!(end["left_running"], 0);
     }
 }
 
@@ -584,8 +655,9 @@ fn a_recorder_that_ends_early_ends_the_run_and_leaves_the_recording_open() {
     let boxed = RecordedBox::start(true, &[]);
     let result = std::thread::scope(|scope| {
         let agent = scope.spawn(|| boxed.agent("touch started; sleep 10"));
+        // The first records are sent after at most 100 ms; they are to have arrived.
         boxed.root(&format!(
-            "until [ -e started ]; do sleep 0.1; done; perl -e 'kill 9, shift' $({FIND_RECORDER})"
+            "until [ -e started ]; do sleep 0.1; done; sleep 1; perl -e 'kill 9, shift' $({FIND_RECORDER})"
         ));
         agent.join().unwrap()
     });

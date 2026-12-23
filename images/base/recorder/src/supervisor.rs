@@ -3,6 +3,7 @@
 //! on. While this process lives the command is recorded; when it ends early, the box's command
 //! has ended too, so the run cannot succeed unrecorded.
 
+use std::collections::{HashSet, VecDeque};
 use std::ffi::OsString;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus};
@@ -10,7 +11,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, channel, sync_channel}
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::agent::{AgentError, AgentGroup, forbid_pid_namespaces};
+use crate::agent::{AgentError, AgentGroup, confine};
 use crate::kernel::{Audit, KernelError, Message};
 use crate::procfs;
 use crate::recording::{Record, Recording};
@@ -22,8 +23,11 @@ const FLUSH_AT: usize = 512;
 /// Batches that wait for the host service. When they are full, reading pauses; the kernel's
 /// queue fills, and then the kernel makes the box's processes wait.
 const QUEUE: usize = 64;
-/// Time between two looks for lost records and vanished processes.
-const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// Time between two barriers. Much less than the kernel needs to give out every pid once.
+const BARRIER_EVERY: Duration = Duration::from_millis(100);
+/// Every how many barriers the kernel is asked for its own count of losses.
+const ASK_EVERY: u64 = 10;
+/// How long the kernel's queue may deliver nothing while a barrier is in it.
 const BARRIER_PATIENCE: Duration = Duration::from_secs(10);
 
 #[derive(Debug, thiserror::Error)]
@@ -41,6 +45,8 @@ pub enum RecorderError {
         program: OsString,
         why: std::io::Error,
     },
+    #[error("cannot list the box's processes: {0}")]
+    Processes(std::io::Error),
     #[error("the kernel's audit queue delivers nothing")]
     Deaf,
     #[error("the sending thread ended unexpectedly")]
@@ -52,12 +58,13 @@ pub enum RecorderError {
 /// they can be.
 pub fn supervise(endpoint: &Endpoint, command: &[OsString]) -> Result<u8, RecorderError> {
     let service = HostService::register(endpoint)?;
-    forbid_pid_namespaces()?;
+    let pids_until_reuse = confine()?;
     let agent = AgentGroup::create()?;
     let mut audit = Audit::start()?;
-    let mut recording = Recording::new(std::process::id());
+    let mut recording = Recording::new(pids_until_reuse);
     first_barrier(&mut audit, &mut recording)?;
-    let status = agent.start_inside(|| watch(command))??;
+    let (pid, status) = agent.start_inside(|| watch(command))??;
+    recording.begin(pid);
     // Started first: the agent must not inherit this. A recorder killed for memory would end
     // the run, not hide anything, so failing here is no reason to stop.
     let _ = std::fs::write("/proc/self/oom_score_adj", "-1000");
@@ -69,6 +76,9 @@ pub fn supervise(endpoint: &Endpoint, command: &[OsString]) -> Result<u8, Record
         flushed: Instant::now(),
         batches,
         agent,
+        barriers: VecDeque::new(),
+        sent: 0,
+        heard: Instant::now(),
     };
     let result = session.run(&status);
     if result.is_err() {
@@ -89,7 +99,7 @@ fn first_barrier(audit: &mut Audit, recording: &mut Recording) -> Result<(), Rec
     let deadline = Instant::now() + BARRIER_PATIENCE;
     while Instant::now() < deadline {
         if let Some(Message::Barrier { number: 0, text }) = audit.next()? {
-            recording.barrier(now_ms(), &text, 0);
+            recording.barrier(now_ms(), &text, HashSet::new(), 0);
             return Ok(());
         }
     }
@@ -104,20 +114,21 @@ fn exit_code(status: ExitStatus) -> u8 {
         .unwrap_or(1)
 }
 
-/// Starts `command`; the receiver gets its exit status.
-fn watch(command: &[OsString]) -> Result<Receiver<ExitStatus>, RecorderError> {
+/// Starts `command` and returns its pid; the receiver gets its exit status.
+fn watch(command: &[OsString]) -> Result<(u32, Receiver<ExitStatus>), RecorderError> {
     let program = command.first().cloned().unwrap_or_default();
     let mut child = Command::new(&program)
         .args(command.iter().skip(1))
         .spawn()
         .map_err(|why| RecorderError::Command { program, why })?;
+    let pid = child.id();
     let (ended, status) = channel();
     std::thread::spawn(move || {
         if let Ok(status) = child.wait() {
             let _ = ended.send(status);
         }
     });
-    Ok(status)
+    Ok((pid, status))
 }
 
 type Sender = JoinHandle<Result<(), ServiceError>>;
@@ -140,19 +151,23 @@ struct Session {
     flushed: Instant,
     batches: SyncSender<Vec<Record>>,
     agent: AgentGroup,
+    /// The barriers in the kernel's queue, and who was alive just before each was put there.
+    barriers: VecDeque<(u64, HashSet<u32>)>,
+    /// The number of the last barrier.
+    sent: u64,
+    /// When the kernel's queue last delivered something.
+    heard: Instant,
 }
 
 impl Session {
     /// Records until the command ended and everything it caused was read.
     fn run(&mut self, command: &Receiver<ExitStatus>) -> Result<ExitStatus, RecorderError> {
-        let mut looked = Instant::now();
-        let mut looks = 0;
+        let mut last = Instant::now();
         let status = loop {
             self.read()?;
-            if looked.elapsed() >= LOOK_EVERY {
-                looks += 1;
-                self.look(looks)?;
-                looked = Instant::now();
+            if last.elapsed() >= BARRIER_EVERY {
+                last = Instant::now();
+                self.send_barrier()?;
             }
             match command.try_recv() {
                 Ok(status) => break status,
@@ -162,10 +177,17 @@ impl Session {
         };
         // Nothing of the agent may go on unrecorded once this process is gone.
         let left_running = self.agent.end()?;
-        // Two looks: a loss or a vanished process is certain only at the second.
-        self.look(looks + 1)?;
-        self.look(looks + 2)?;
-        self.pending.extend(self.recording.unfinished(now_ms()));
+        // Nobody is left who could cause or hold up a report: all are in front of these barriers.
+        // Three, because the last one judges only who was known two barriers before.
+        for _ in 0..3 {
+            self.send_barrier()?;
+        }
+        while !self.barriers.is_empty() {
+            self.read()?;
+        }
+        let counted = u64::from(self.audit.new_losses()?);
+        self.pending
+            .extend(self.recording.finish(now_ms(), counted));
         self.pending
             .push(self.recording.end(now_ms(), left_running));
         self.flush()?;
@@ -175,42 +197,55 @@ impl Session {
         Ok(status)
     }
 
-    /// Reads everything queued so far, then checks for losses and vanished processes.
-    fn look(&mut self, number: u64) -> Result<(), RecorderError> {
-        self.audit.send_barrier(number)?;
-        let deadline = Instant::now() + BARRIER_PATIENCE;
-        let text = loop {
-            match self.read()? {
-                Some((got, text)) if got == number => break text,
-                // Without its text it counts as lost itself.
-                _ if Instant::now() >= deadline => break Vec::new(),
-                _ => {}
-            }
-        };
-        let counted = u64::from(self.audit.new_losses()?);
-        self.pending
-            .extend(self.recording.barrier(now_ms(), &text, counted));
-        self.pending
-            .extend(self.recording.sweep(now_ms(), &procfs::alive));
+    fn send_barrier(&mut self) -> Result<(), RecorderError> {
+        // In this order: who began before the last barrier and is not alive now did everything
+        // before this one.
+        let alive = procfs::running().map_err(RecorderError::Processes)?;
+        self.sent += 1;
+        self.audit.send_barrier(self.sent)?;
+        if self.barriers.is_empty() {
+            self.heard = Instant::now();
+        }
+        self.barriers.push_back((self.sent, alive));
         Ok(())
     }
 
-    /// Takes one message, or waits a moment for it, and sends what is due. Returns a
-    /// barrier's number and text.
-    fn read(&mut self) -> Result<Option<(u64, Vec<u8>)>, RecorderError> {
-        let mut barrier = None;
-        match self.audit.next()? {
+    /// Takes one message, or waits a moment for it, and sends what is due.
+    fn read(&mut self) -> Result<(), RecorderError> {
+        let message = self.audit.next()?;
+        if message.is_some() {
+            self.heard = Instant::now();
+        }
+        match message {
             Some(Message::Record { kind, text }) => {
-                self.pending
-                    .extend(self.recording.feed(kind, &text, &procfs::parent_of))
+                self.pending.extend(self.recording.feed(kind, &text));
             }
-            Some(Message::Barrier { number, text }) => barrier = Some((number, text)),
+            Some(Message::Barrier { number, text }) => {
+                // An earlier one that did not arrive leaves a gap in the kernel's numbers.
+                while self.barriers.front().is_some_and(|b| b.0 < number) {
+                    self.barriers.pop_front();
+                }
+                if let Some((_, alive)) = self.barriers.pop_front() {
+                    let counted = if number.is_multiple_of(ASK_EVERY) {
+                        u64::from(self.audit.new_losses()?)
+                    } else {
+                        0
+                    };
+                    self.pending
+                        .extend(self.recording.barrier(now_ms(), &text, alive, counted));
+                }
+            }
+            None if !self.barriers.is_empty() && self.heard.elapsed() >= BARRIER_PATIENCE => {
+                // The queue lost them all, and maybe more.
+                self.barriers.clear();
+                self.pending.push(self.recording.lost(now_ms(), 1));
+            }
             None => {}
         }
         if self.pending.len() >= FLUSH_AT || self.flushed.elapsed() >= FLUSH_AFTER {
             self.flush()?;
         }
-        Ok(barrier)
+        Ok(())
     }
 
     fn flush(&mut self) -> Result<(), RecorderError> {

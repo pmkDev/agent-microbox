@@ -28,7 +28,7 @@ fn endpoint(receiver: &Receiver) -> Endpoint {
 
 /// `n` records of a recording.
 fn records(n: u64) -> Vec<Record> {
-    let mut recording = Recording::new(1);
+    let mut recording = Recording::new(1000);
     (0..n).map(|i| recording.lost(i, 1)).collect()
 }
 
@@ -98,7 +98,8 @@ fn a_request_never_exceeds_what_the_protocol_promises() {
     // The worst case: command lines full of characters JSON writes in six.
     let receiver = Receiver::start(&temp_dir("large"));
     let mut service = HostService::register(&endpoint(&receiver)).unwrap();
-    let mut recording = Recording::new(1);
+    let mut recording = Recording::new(1000);
+    recording.begin(2);
     let argument = "01".repeat(100 * 1024);
     let mut batch = Vec::new();
     for serial in 1..=30 {
@@ -111,7 +112,7 @@ fn a_request_never_exceeds_what_the_protocol_promises() {
             (1320, String::new()),
         ] {
             let text = format!("audit(1.0:{serial}): {text}");
-            batch.extend(recording.feed(kind, text.as_bytes(), &|_| None));
+            batch.extend(recording.feed(kind, text.as_bytes()));
         }
     }
     assert_eq!(batch.len(), 30);

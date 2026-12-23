@@ -60,7 +60,7 @@ reason = "model forwarder on the pod's loopback"
 - At most one per run: two selected profiles with a host service are rejected.
 - The runtime terminates TLS on the port (TLS interception is on, INV-15) and connects to `127.0.0.1:<port>` on the host. Clients in the box use `https://host.microsandbox.internal:<port>/`; the service's certificate must name `host.microsandbox.internal` and chain to `upstream_ca`.
 - No substitution: no secret may be bound to it. `host.microsandbox.internal` and every name in `microsandbox.internal` are rejected as `egress.allow`, `egress.exclude` and secret `hosts` entries; a placeholder sent to the host service is blocked as a secret violation.
-- The service has to implement the [process recorder's protocol](process-recorder.md): in a box with a host service every program start is reported to it, and without a registration the agent does not start (INV-60). There is no switch. The image needs `microbox-recorder` (part of `microbox-base`). When the agent's command ends, its background processes are killed, before the patch is collected. The agent cannot create pid namespaces there.
+- The service has to implement the [process recorder's protocol](process-recorder.md): in a box with a host service every program start is reported to it, and without a registration the agent does not start (INV-60). There is no switch. The image needs `microbox-recorder` (part of `microbox-base`). When the agent's command ends, its background processes are killed, before the patch is collected. The agent cannot create namespaces there, so tools with a sandbox of their own (Chromium, bubblewrap) [need it switched off](limits.md#process-recorder-limits).
 
 ### The `amp-forwarder` profile
 

@@ -154,7 +154,8 @@ Runs exactly in boxes whose profile opens a host service ([ADR-0014](adr/0014-pr
 adapter ─► microbox-entrypoint --record-processes <port> /bin/sh -c <task>     root
              └─ exec microbox-recorder --port <port> -- setpriv … /bin/sh -c <task>
                   1. register with the host service, get the run's key
-                  2. forbid pid namespaces, create the agent's control group
+                  2. forbid user and pid namespaces, create the agent's control
+                     group
                   3. become the kernel's audit daemon, set the rules, lock them
                   4. see a first message come through the queue
                   5. start setpriv … /bin/sh -c <task> in that group            agent
@@ -164,8 +165,8 @@ adapter ─► microbox-entrypoint --record-processes <port> /bin/sh -c <task>  
 ```
 
 - Anything that fails in steps 1 to 4 keeps the agent from starting; a failure later ends it. Either way the exit code is 125 and the run ends as `agent_failed`.
-- The kernel reports successful `execve`/`execveat`, `fork`/`vfork`/`clone`/`clone3` (new threads only where `clone3` hides that they are) and `exit_group`. From the forks the recorder knows which program a process came from, also through subshells.
-- Once a second it queues a message of its own. When it comes back, everything before it was read: numbers of kernel reports missing until the message before are losses, and processes that are gone without an exit call are reported as ended.
+- The kernel reports successful `execve`/`execveat`, every attempt to `fork`/`vfork`/`clone`/`clone3`, threads included, because each can use up a pid, and `exit_group`. The recorder takes the parent of a program only from the forks, also through subshells; a start that comes before its fork waits for it.
+- Ten times a second it looks who is alive and queues a message of its own (a barrier). When that comes back, everything before it was read: known processes that were not alive have ended, and numbers of kernel reports that are still missing a second later are losses.
 - **L2 test** (module `process_recorder` of `tests/contract.rs`; needs docker as well): the recorder as the image build makes it and this commit's entrypoint, in the published base image, against a stand-in receiver.
 
 ## Trust model

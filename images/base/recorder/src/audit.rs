@@ -18,11 +18,9 @@ pub(crate) const ARCH_32: u32 = 0x4000_0003;
 pub(crate) struct Calls {
     pub arch: u32,
     pub exec: [u32; 2],
-    /// `clone`, `fork`, `vfork` and `clone3`.
+    /// `clone`, `fork`, `vfork` and `clone3`: also what starts a thread.
     pub fork: [u32; 4],
     pub exit_group: u32,
-    /// `clone`, one of `fork`: its first argument holds the flags.
-    pub clone: u32,
 }
 
 pub(crate) const TABLES: [Calls; 2] = [
@@ -31,14 +29,12 @@ pub(crate) const TABLES: [Calls; 2] = [
         exec: [59, 322],
         fork: [56, 57, 58, 435],
         exit_group: 231,
-        clone: 56,
     },
     Calls {
         arch: ARCH_32,
         exec: [11, 358],
         fork: [120, 2, 190, 435],
         exit_group: 252,
-        clone: 120,
     },
 ];
 
@@ -56,6 +52,10 @@ pub(crate) enum Event {
         parent: u32,
         child: u32,
     },
+    /// It can have used up a pid all the same.
+    FailedFork {
+        parent: u32,
+    },
     Exit {
         pid: u32,
         code: u8,
@@ -65,6 +65,19 @@ pub(crate) enum Event {
         pid: u32,
         signal: u32,
     },
+}
+
+impl Event {
+    /// The process that did it.
+    pub fn process(&self) -> u32 {
+        match *self {
+            Self::Exec { pid, .. }
+            | Self::Fork { parent: pid, .. }
+            | Self::FailedFork { parent: pid }
+            | Self::Exit { pid, .. }
+            | Self::Crash { pid, .. } => pid,
+        }
+    }
 }
 
 /// Collects the records of open events.
@@ -129,7 +142,7 @@ fn event(syscall: &[u8], execve: &[Vec<u8>]) -> Option<Option<Event>> {
         return Some(None);
     };
     // `exit=` of a fork is the child's pid as the parent's pid namespace sees it. The box has
-    // only one such namespace while it is recorded: [`crate::agent::forbid_pid_namespaces`].
+    // only one such namespace while it is recorded: [`crate::agent::confine`].
     Some(if calls.exec.contains(&call) {
         Some(Event::Exec {
             pid,
@@ -139,9 +152,12 @@ fn event(syscall: &[u8], execve: &[Vec<u8>]) -> Option<Option<Event>> {
             argv: argv(execve)?,
         })
     } else if calls.fork.contains(&call) {
-        Some(Event::Fork {
-            parent: pid,
-            child: number(syscall, "exit")?,
+        Some(match number::<i64>(syscall, "exit")? {
+            child @ 1.. => Event::Fork {
+                parent: pid,
+                child: u32::try_from(child).ok()?,
+            },
+            _ => Event::FailedFork { parent: pid },
         })
     } else if call == calls.exit_group {
         // The kernel keeps the low byte of the code.
@@ -155,9 +171,9 @@ fn event(syscall: &[u8], execve: &[Vec<u8>]) -> Option<Option<Event>> {
     })
 }
 
-/// The serial number of a record.
-pub(crate) fn serial(record: &[u8]) -> Option<u64> {
-    header(record).map(|(_, serial, _)| serial)
+/// The time and the serial number of a record.
+pub(crate) fn stamp(record: &[u8]) -> Option<(u64, u64)> {
+    header(record).map(|(time_ms, serial, _)| (time_ms, serial))
 }
 
 /// Splits `audit(<seconds>.<millis>:<serial>): <body>`.

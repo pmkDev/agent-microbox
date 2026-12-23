@@ -67,10 +67,10 @@ Every record has `type`, `seq` and `time_ms` (milliseconds since the Unix epoch,
 
 | Field | Meaning |
 |---|---|
-| `parent` | `seq` of the start that caused this one: the program that ran in the process it was forked from. `0`: the recorder itself, so this is the root of the agent's tree. `null`: could not be determined; show it under the run, marked. Processes that were forked but started no program (a subshell) are skipped. |
+| `parent` | `seq` of the start that caused this one: the program that ran in the process it was forked from. `0`: the recorder itself, so this is the root of the agent's tree. `null`: the kernel's report of the fork is missing; show it under the run, marked. Processes that were forked but started no program (a subshell) are skipped. |
 | `replaced` | `true` when the program took over its parent's process with `exec`. The parent then has no `exit` of its own; its process ends with this program. |
-| `pid`, `ppid`, `uid` | As the kernel saw them. Pids are reused; identify a start by its `seq`. |
-| `exe` | The program file. For a script it is the interpreter. The kernel knows this itself; when it matters what ran, trust `exe`, not `argv`. |
+| `pid`, `ppid`, `uid` | As the kernel saw them. `ppid` can name another process than the one that started this: use `parent`. Pids are reused; identify a start by its `seq`. |
+| `exe` | The program file. For a script it is the interpreter. For a program started through the dynamic loader, the loader. The agent cannot make the kernel report another file, unlike `argv`; what the program did with it is another question ([limits](limits.md#process-recorder-limits)). |
 | `argv` | The command line. The agent can falsify it ([limits](limits.md#process-recorder-limits)). Invalid UTF-8 is replaced by U+FFFD. For a script the kernel puts the interpreter in front. The start of a microbox secret placeholder, `microbox-placeholder-`, is written as `microbox_placeholder_`, because the runtime blocks placeholders sent to the host service. |
 | `argv_truncated` | `true` when the command line was cut at 128 KiB. |
 
@@ -82,9 +82,9 @@ The start with `parent` 0 is `setpriv` with `uid` 0, the entrypoint's step from 
 {"type": "exit", "seq": 9, "time_ms": 1798061076187, "start": 7, "outcome": {"code": 2}}
 ```
 
-`start` is the `seq` of its start. `outcome` is `{"code": <0 to 255>}`, `{"signal": <n>}` after a signal that dumps core (such as a segmentation fault), or `"unknown"`: the process is gone without an exit call the kernel reported, in practice killed by another signal such as `SIGKILL` or `SIGTERM`. For `"unknown"` the time is when it was noticed, up to about 2 s later.
+`start` is the `seq` of its start. `outcome` is `{"code": <0 to 255>}`, `{"signal": <n>}` after a signal that dumps core (such as a segmentation fault), or `"unknown"`: the process is gone without an exit call the kernel reported, in practice killed by another signal such as `SIGKILL` or `SIGTERM`. For `"unknown"` the time is when it was noticed, normally within 0.3 s.
 
-**`lost`**: at least `count` reports of the kernel (starts, forks or exits) are missing.
+**`lost`**: at least `count` reports of the kernel (starts, forks or exits) are missing, or so many processes came and went at once that two could have been confused.
 
 ```json
 {"type": "lost", "seq": 10, "time_ms": 1798061077000, "count": 3}

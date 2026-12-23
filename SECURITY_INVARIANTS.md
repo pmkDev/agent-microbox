@@ -67,9 +67,7 @@ Only in boxes whose profile opens a host service ([ADR-0014](docs/adr/0014-proce
 | ID | Invariant | Proven by |
 |---|---|---|
 | INV-60 | The agent's command starts only after the process recorder registered with the host service and records. A run whose recording fails or stops early never succeeds, and a missing record is reported, never hidden. | L1: arguments of the agent command (`guest`), records, losses (`recording`), refusals (`host_service`); L2 (`contract`, module `process_recorder`): exact starts of a nested script, a refused registration, records refused midway, a killed recorder, provoked losses, process chains that try to outlive the recording |
-| INV-61 | The agent cannot stop the recorder, change what it records, read its key or send records itself. | L2 (`contract`, module `process_recorder`): each attempt as the agent, also with a user namespace and a pid namespace of its own; the lock on the rules, as root |
-
-**Known gap in INV-61:** the command line. A process that controls another one (`ptrace`, `/proc/<pid>/mem`) can change the arguments the kernel reports for it; the program (`exe`), parent, time and exit code stay true. The pinned kernel offers no way to close this for the agent's own processes ([docs/limits.md](docs/limits.md#process-recorder-limits)).
+| INV-61 | The agent cannot stop the recorder, change its rules, read its key or send records itself. It cannot make it report a start or an end that did not happen, or a wrong program file (`exe`), parent or exit code for one that did. The arguments (`argv`), and what a program does once it runs, are the agent's own ([docs/limits.md](docs/limits.md#process-recorder-limits)). | L1 (`recording`, `procfs`): parents only from reported forks, a process whose main thread has ended; L2 (`contract`, module `process_recorder`): each attempt as the agent, with user, mount and pid namespaces, a bind mount over another program, `CLONE_PARENT`; the lock on the rules, as root |
 
 ## Not covered (documented limits)
 

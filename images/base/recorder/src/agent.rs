@@ -1,14 +1,28 @@
 //! What root arranges around the agent before it exists, so that the recording stays true: its
-//! processes stay together in one control group and in the box's one pid namespace.
+//! processes stay together in one control group and in the box's own namespaces.
 
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use rustix::process::{Resource, Rlimit, setrlimit};
+
 /// Where the runtime mounts the cgroup v2 hierarchy in a box.
 const CGROUPS: &str = "/sys/fs/cgroup";
-const MAX_PID_NAMESPACES: &str = "/proc/sys/user/max_pid_namespaces";
+/// How many user and pid namespaces may be created, for [`confine`].
+const NAMESPACES: [&str; 2] = [
+    "/proc/sys/user/max_user_namespaces",
+    "/proc/sys/user/max_pid_namespaces",
+];
+const PID_MAX: &str = "/proc/sys/kernel/pid_max";
+/// What to raise it to: the most a kernel supports, or a small one.
+const PID_MAX_VALUES: [&str; 2] = ["4194304", "32768"];
+/// The pids below this one are given out only once.
+const RESERVED_PIDS: u64 = 300;
+/// How many processes and threads the agent may have, and room for root's.
+const AGENT_TASKS: u64 = 8 * 1024;
+const ROOT_TASKS: u64 = 1024;
 /// How long the agent's processes may take to end.
 const KILL_PATIENCE: Duration = Duration::from_secs(5);
 
@@ -28,24 +42,53 @@ fn failed<'a>(what: &'static str, path: &'a Path) -> impl Fn(std::io::Error) -> 
     }
 }
 
-/// Makes the kernel refuse every new pid namespace, also inside a user namespace of the agent's
-/// own; only root can allow them again. The kernel reports a fork with the child's pid *as the
-/// parent's namespace sees it*. With one namespace in the box that is the pid all other records
-/// use; with more, an agent could name any process it likes as its child.
-pub(crate) fn forbid_pid_namespaces() -> Result<(), AgentError> {
-    let path = Path::new(MAX_PID_NAMESPACES);
-    match fs::write(path, "0") {
-        // Without user namespaces the agent, which has no capabilities, can create none.
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        written => written.map_err(failed("forbid pid namespaces", path))?,
+/// Keeps the kernel's reports about the agent unambiguous. Only root can undo it. Returns how
+/// many pids are given out at least before one that has become free is used again.
+///
+/// - No new user namespace. In one of its own the agent would have capabilities, and with them
+///   could mount a program over another one: the kernel reports the path the process sees.
+/// - No new pid namespace, which it could not have without a user namespace either. The kernel
+///   reports a fork with the child's pid as the parent's namespace sees it.
+/// - As many pids as the kernel supports, and not all of them for the agent at one time. A small
+///   kernel starts with 4,096, which a build uses up in a second.
+pub(crate) fn confine() -> Result<u64, AgentError> {
+    for path in NAMESPACES.map(Path::new) {
+        match fs::write(path, "0") {
+            // A kernel without such namespaces has nothing to forbid.
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            written => written.map_err(failed("forbid namespaces", path))?,
+        }
+        if number(path)? != 0 {
+            let why = std::io::Error::other("the kernel kept another value");
+            return Err(failed("forbid namespaces", path)(why));
+        }
     }
-    let set = fs::read_to_string(path).map_err(failed("read the limit", path))?;
-    if set.trim() == "0" {
-        Ok(())
-    } else {
-        let why = std::io::Error::other(format!("the kernel kept {}", set.trim()));
-        Err(failed("forbid pid namespaces", path)(why))
-    }
+    let pid_max = Path::new(PID_MAX);
+    // What it is afterwards counts, not whether a value was taken.
+    let _ = PID_MAX_VALUES
+        .iter()
+        .any(|value| fs::write(pid_max, value).is_ok());
+    let limit = Rlimit {
+        current: Some(AGENT_TASKS),
+        maximum: Some(AGENT_TASKS),
+    };
+    // Inherited by the agent, which cannot raise it. It does not apply to root.
+    setrlimit(Resource::Nproc, limit)
+        .map_err(|e| failed("limit the agent's processes", pid_max)(e.into()))?;
+    number(pid_max)?
+        .checked_sub(RESERVED_PIDS + AGENT_TASKS + ROOT_TASKS)
+        .filter(|&left| left > 0)
+        .ok_or_else(|| {
+            let why = std::io::Error::other("the kernel has too few pids");
+            failed("tell processes apart", pid_max)(why)
+        })
+}
+
+fn number(path: &Path) -> Result<u64, AgentError> {
+    let text = fs::read_to_string(path).map_err(failed("read a kernel setting", path))?;
+    text.trim()
+        .parse()
+        .map_err(|e| failed("read a kernel setting", path)(std::io::Error::other(e)))
 }
 
 /// The control group that holds every process the agent's command starts. A process joins its
@@ -70,7 +113,12 @@ impl AgentGroup {
         let own = own_group()?;
         join(&self.dir)?;
         let started = start();
-        join(&own)?;
+        if let Err(e) = join(&own) {
+            // The agent runs already. This process is in the group too, so it ends as well, and
+            // with it the run.
+            let _ = self.end();
+            return Err(e);
+        }
         Ok(started)
     }
 

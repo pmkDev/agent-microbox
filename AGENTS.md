@@ -33,7 +33,7 @@ Anyone reading the repository later must be able to follow how a feature came ab
 
 ## Commands
 
-Cargo workspace: `crates/microbox` (library, main seam `run()`) and `crates/microbox-cli` (the `microbox` binary, a thin shell over `run()`).
+Cargo workspace: `crates/microbox` (library, main seam `run()`), `crates/microbox-microsandbox` (the runtime adapter), `crates/microbox-cli` (the `microbox` binary, a thin shell over `run()`) and `images/base/recorder` (the process recorder in the base image).
 
 ```sh
 cargo build                                   # build

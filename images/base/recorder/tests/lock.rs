@@ -1,4 +1,5 @@
-//! L1: the image is built with the same dependencies that CI tests.
+//! L1: the image is built with the same dependencies that CI tests, and held to the same rules
+//! as the rest of the workspace.
 
 #![allow(clippy::unwrap_used)]
 
@@ -36,4 +37,32 @@ fn the_images_lock_file_agrees_with_the_workspaces() {
         "not in the workspace's Cargo.lock: {other:#?}\nTo repair: copy images/base/recorder \
          elsewhere, put the workspace's Cargo.lock into it and run `cargo metadata` there"
     );
+}
+
+#[test]
+fn the_manifest_repeats_the_workspaces_settings() {
+    let read = |path: &str| {
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap()
+    };
+    // The lines of a table, in order of name.
+    let table = |text: &str, name: &str| -> BTreeSet<String> {
+        text.lines()
+            .skip_while(|l| *l != name)
+            .skip(1)
+            .take_while(|l| !l.starts_with('['))
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(str::to_owned)
+            .collect()
+    };
+    let (workspace, own) = (read("../../../Cargo.toml"), read("Cargo.toml"));
+    for (shared, repeated) in [
+        ("[workspace.package]", "[package]"),
+        ("[workspace.lints.rust]", "[lints.rust]"),
+        ("[workspace.lints.clippy]", "[lints.clippy]"),
+    ] {
+        let shared = table(&workspace, shared);
+        assert!(!shared.is_empty());
+        let missing: Vec<_> = shared.difference(&table(&own, repeated)).cloned().collect();
+        assert!(missing.is_empty(), "{repeated} lacks {missing:?}");
+    }
 }

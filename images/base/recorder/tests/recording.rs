@@ -6,15 +6,34 @@
 
 use microbox_recorder::{Outcome, Record, Recording};
 
-/// The recorder's own pid in these tests, the parent of the agent's first program.
+/// The recorder's own pid in these tests.
 const RECORDER: u32 = 100;
+
+/// A recording of the processes `begun`, which the recorder started itself.
+fn recording_of(begun: &[u32]) -> Recording {
+    let mut recording = Recording::new(2000);
+    for &pid in begun {
+        recording.begin(pid);
+    }
+    recording
+}
+
+/// The barrier with audit serial number `serial`, queued at `serial` seconds while `alive` ran.
+fn barrier(recording: &mut Recording, serial: u32, alive: &[u32], counted: u64) -> Vec<Record> {
+    let text = format!("audit({serial}.000:{serial}): pid=100 uid=0 msg='microbox-barrier-1'");
+    let alive = alive.iter().copied().collect();
+    recording.barrier(u64::from(serial) * 1000, text.as_bytes(), alive, counted)
+}
+
+/// The processes of the fixture that were started by what recorded it.
+const FIXTURE: [u32; 2] = [20324, 20332];
 
 /// Feeds `<type> <text>` lines and returns the records.
 fn feed(recording: &mut Recording, lines: &str) -> Vec<Record> {
     let mut out = Vec::new();
     for line in lines.lines() {
         let (kind, text) = line.trim_start().split_once(' ').unwrap();
-        out.extend(recording.feed(kind.parse().unwrap(), text.as_bytes(), &|_| None));
+        out.extend(recording.feed(kind.parse().unwrap(), text.as_bytes()));
     }
     out
 }
@@ -53,6 +72,13 @@ fn exec(serial: u32, ppid: u32, pid: u32, name: &str) -> String {
     )
 }
 
+fn exit(serial: u32, pid: u32, code: u8) -> String {
+    format!(
+        "1300 audit(1.000:{serial}): arch=c000003e syscall=231 a0={code:x} ppid=1 pid={pid} \
+         uid=1000 comm=\"x\" exe=\"/bin/x\" key=(null)\n1320 audit(1.000:{serial}): \n"
+    )
+}
+
 fn fork(serial: u32, parent: u32, child: u32) -> String {
     format!(
         "1300 audit(1.000:{serial}): arch=c000003e syscall=56 success=yes exit={child} a0=1200011 \
@@ -63,7 +89,7 @@ fn fork(serial: u32, parent: u32, child: u32) -> String {
 
 #[test]
 fn a_script_with_nested_commands_yields_exactly_its_starts_with_parents_and_exits() {
-    let mut recording = Recording::new(20321);
+    let mut recording = recording_of(&FIXTURE);
     let records = feed(&mut recording, include_str!("fixtures/nested-script.audit"));
     let started = starts(&records);
     let seq_of = |first: &str, nth: usize| {
@@ -132,7 +158,7 @@ fn a_script_with_nested_commands_yields_exactly_its_starts_with_parents_and_exit
 
 #[test]
 fn a_start_carries_its_time_process_user_and_program() {
-    let mut recording = Recording::new(20321);
+    let mut recording = recording_of(&FIXTURE);
     let records = feed(&mut recording, include_str!("fixtures/nested-script.audit"));
     let Record::Start(first) = &records[0] else {
         panic!("{records:?}");
@@ -151,7 +177,7 @@ fn records_of_different_events_may_interleave() {
         .zip(b.lines())
         .flat_map(|(a, b)| [a, "\n", b, "\n"])
         .collect();
-    let records = feed(&mut Recording::new(RECORDER), &mixed);
+    let records = feed(&mut recording_of(&[200, 201]), &mixed);
     assert_eq!(
         starts(&records),
         [
@@ -162,14 +188,17 @@ fn records_of_different_events_may_interleave() {
 }
 
 #[test]
-fn a_child_that_started_before_its_fork_was_reported_keeps_its_parent() {
-    // posix_spawn: the parent's clone returns only after the child's execve.
-    let mut recording = Recording::new(RECORDER);
+fn a_program_belongs_to_the_one_that_forked_it_whatever_comes_first() {
+    // posix_spawn: the parent's clone returns only after the child's execve. And with
+    // CLONE_PARENT the kernel names the caller's own parent as the child's (`ppid`), here the
+    // recorder, which is no reason to believe it.
+    let mut recording = recording_of(&[200]);
     let log = [
         exec(1, RECORDER, 200, "make"),
-        exec(3, 200, 201, "cc"),
-        fork(2, 200, 201),
+        exec(3, RECORDER, 201, "cc"),
         exec(4, 201, 202, "as"),
+        fork(5, 201, 202),
+        fork(2, 200, 201),
     ]
     .concat();
     assert_eq!(
@@ -183,66 +212,171 @@ fn a_child_that_started_before_its_fork_was_reported_keeps_its_parent() {
 }
 
 #[test]
-fn an_unreported_process_in_between_is_looked_up_and_an_unknown_parent_is_not_guessed() {
-    let mut recording = Recording::new(RECORDER);
-    feed(&mut recording, &exec(1, RECORDER, 200, "sh"));
-    let parent_of = |pid| (pid == 300).then_some(200);
-    let mut out = Vec::new();
-    for line in [exec(2, 300, 301, "a"), exec(3, 999, 302, "b")]
-        .concat()
-        .lines()
-    {
-        let (kind, text) = line.split_once(' ').unwrap();
-        out.extend(recording.feed(kind.parse().unwrap(), text.as_bytes(), &parent_of));
+fn a_parent_that_is_never_reported_is_unknown_not_guessed() {
+    let mut recording = recording_of(&[200]);
+    let log = [
+        exec(1, RECORDER, 200, "sh"),
+        exec(2, 200, 201, "a"),
+        exec(3, 200, 200, "b"),
+    ]
+    .concat();
+    // `a` waits for the report of its fork, and what comes after it waits too.
+    assert_eq!(starts(&feed(&mut recording, &log)).len(), 1);
+    let mut rest = Vec::new();
+    for serial in 4..24 {
+        assert_eq!(starts(&rest), []);
+        rest = barrier(&mut recording, serial, &[200, 201], 0);
     }
     assert_eq!(
-        starts(&out),
+        starts(&rest),
         [
-            (2, Some(1), false, argv(&["a"])),
-            (3, None, false, argv(&["b"]))
+            (2, None, false, argv(&["a"])),
+            (3, Some(1), true, argv(&["b"]))
         ]
     );
+    // Should the report come after all, the process is still the same one.
+    let late = fork(24, 200, 201).replace("1.000", "23.000");
+    assert_eq!(feed(&mut recording, &late), []);
+    let ended = feed(&mut recording, &exit(25, 201, 3));
+    assert_eq!(exits(&ended), [(2, Outcome::Code(3))]);
 }
 
 #[test]
-fn a_process_that_vanished_without_an_exit_call_ends_with_an_unknown_outcome() {
-    let mut recording = Recording::new(RECORDER);
+fn a_process_that_was_gone_at_a_barrier_without_an_exit_call_has_an_unknown_outcome() {
+    let mut recording = recording_of(&[200]);
     let log = [
         exec(1, RECORDER, 200, "sh"),
-        exec(2, 200, 201, "sleep"),
-        fork(3, 200, 202),
+        fork(2, 200, 201),
+        exec(3, 200, 201, "sleep"),
+        // A subshell: it never started a program, so it ends none.
+        fork(4, 200, 202),
+        fork(5, 200, 203),
+        exec(6, 200, 203, "stays"),
     ]
     .concat();
     feed(&mut recording, &log);
-    let alive = |pid| pid == 200;
-    // Its exit record may still be on the way: one look is not enough.
-    assert_eq!(recording.sweep(5, &alive), []);
-    let gone = recording.sweep(6, &alive);
-    // The subshell 202 never started a program, so it ends none.
+    // Who was alive is looked up before the barrier is queued. A process that began in between
+    // is missing there too, so only the next barrier tells.
+    assert_eq!(barrier(&mut recording, 7, &[200], 0), []);
+    let gone = barrier(&mut recording, 8, &[200, 203], 0);
     assert_eq!(exits(&gone), [(2, Outcome::Unknown)]);
-    assert_eq!(recording.sweep(7, &alive), []);
+    assert_eq!(gone.len(), 1);
+}
+
+#[test]
+fn a_report_from_before_a_barrier_counts_even_if_it_had_to_wait() {
+    let mut recording = recording_of(&[200]);
+    let log = [
+        exec(1, RECORDER, 200, "a"),
+        // Not known yet, so everything behind it waits.
+        exec(2, 200, 201, "b"),
+        exit(3, 200, 5),
+    ]
+    .concat();
+    feed(&mut recording, &log);
+    assert_eq!(barrier(&mut recording, 4, &[201], 0), []);
+    assert_eq!(barrier(&mut recording, 5, &[201], 0), []);
+    let rest = feed(&mut recording, &fork(6, 200, 201));
+    assert_eq!(exits(&rest), [(1, Outcome::Code(5))]);
+}
+
+#[test]
+fn a_killed_process_is_not_confused_with_the_next_one_that_has_its_pid() {
+    // 201 is killed, which nobody reports. Its pid comes round again, and the new process
+    // reports its start before its fork is reported.
+    let mut recording = recording_of(&[200]);
+    let log = [
+        exec(1, RECORDER, 200, "sh"),
+        fork(2, 200, 201),
+        exec(3, 200, 201, "killed"),
+        fork(4, 200, 202),
+        exec(5, 200, 202, "other"),
+    ]
+    .concat();
+    feed(&mut recording, &log);
+    let mut records = barrier(&mut recording, 6, &[200, 202], 0);
+    records.extend(barrier(&mut recording, 7, &[200, 202], 0));
+    let log = [
+        exec(8, 202, 201, "next"),
+        fork(9, 202, 201),
+        exit(10, 201, 4),
+    ]
+    .concat();
+    records.extend(feed(&mut recording, &log));
+    assert_eq!(starts(&records), [(5, Some(3), false, argv(&["next"]))]);
+    assert_eq!(
+        exits(&records),
+        [(2, Outcome::Unknown), (5, Outcome::Code(4))]
+    );
+}
+
+/// 600 attempts to fork, which failed after they used up a pid.
+fn failed_forks(serial: u32) -> String {
+    (0..600)
+        .map(|i| fork(serial + i, 200, 1).replace("success=yes exit=1 ", "success=no exit=-14 "))
+        .collect()
+}
+
+#[test]
+fn a_recording_that_could_have_confused_two_processes_says_so() {
+    let mut recording = recording_of(&[200]);
+    barrier(&mut recording, 1, &[200], 0);
+    feed(&mut recording, &failed_forks(2));
+    // 600 of the 2000 pids before one can come again. Half of them is the limit, because a dead
+    // process can stay unnoticed for two barriers.
+    assert_eq!(barrier(&mut recording, 602, &[200], 0), []);
+    feed(&mut recording, &failed_forks(603));
+    feed(&mut recording, &failed_forks(1203));
+    assert_eq!(lost(&barrier(&mut recording, 1803, &[200], 0)), 1);
+}
+
+#[test]
+fn a_fork_reported_after_its_childs_pid_was_free_again_is_not_believed() {
+    let mut recording = recording_of(&[200]);
+    barrier(&mut recording, 1, &[200], 0);
+    feed(&mut recording, &failed_forks(2));
+    barrier(&mut recording, 602, &[200], 0);
+    feed(&mut recording, &failed_forks(603));
+    barrier(&mut recording, 1203, &[200], 0);
+    // 1200 pids after this call began, which is when the kernel dates it.
+    let log = [
+        exec(1204, 200, 201, "a").replace("1.000", "1203.000"),
+        fork(1205, 200, 201).replace("1.000", "0.500"),
+    ]
+    .concat();
+    assert_eq!(feed(&mut recording, &log), []);
+    let real = fork(1206, 200, 201).replace("1.000", "1203.000");
+    assert_eq!(starts(&feed(&mut recording, &real)).len(), 1);
+}
+
+#[test]
+fn an_exit_of_a_process_without_a_program_holds_nothing_up() {
+    // A subshell can end before its fork is reported, and two threads can end one process.
+    let mut recording = recording_of(&[200]);
+    let log = [
+        exit(1, 201, 0),
+        exit(2, 201, 0),
+        exec(3, RECORDER, 200, "a"),
+    ]
+    .concat();
+    assert_eq!(starts(&feed(&mut recording, &log)).len(), 1);
 }
 
 #[test]
 fn a_reused_pid_starts_a_new_process() {
-    let mut recording = Recording::new(RECORDER);
-    let later = fork(3, 200, 201).replace("1.000", "9.000");
+    let mut recording = recording_of(&[200]);
     let log = [
         exec(1, RECORDER, 200, "sh"),
-        exec(2, 200, 201, "killed"),
-        later,
-        exec(4, 200, 201, "next").replace("1.000", "9.000"),
+        fork(2, 200, 201),
+        exec(3, 200, 201, "killed"),
+        fork(4, 200, 201),
+        exec(5, 200, 201, "next"),
     ]
     .concat();
     let records = feed(&mut recording, &log);
     assert_eq!(exits(&records), [(2, Outcome::Unknown)]);
     let started = starts(&records);
     assert_eq!(started[2], (4, Some(1), false, argv(&["next"])));
-}
-
-/// The barrier with audit serial number `serial`.
-fn barrier(serial: u32) -> String {
-    format!("audit(5.000:{serial}): pid=100 uid=0 msg='microbox-barrier-1'")
 }
 
 /// The sum of the losses `records` report.
@@ -259,8 +393,9 @@ fn lost(records: &[Record]) -> u64 {
 #[test]
 fn events_the_kernel_dropped_without_counting_are_found_by_their_serial_numbers() {
     // Seen with a real kernel: a stalled recorder missed thousands of events, `lost` said 1.
-    let mut recording = Recording::new(RECORDER);
-    assert_eq!(recording.barrier(5, barrier(10).as_bytes(), 0), []);
+    let mut recording = recording_of(&[200, 201, 202]);
+    let all = [200, 201, 202];
+    assert_eq!(barrier(&mut recording, 10, &all, 0), []);
     let log = [
         exec(11, RECORDER, 200, "a"),
         // 12 and 13 are missing. 14 is of no interest, but it is there.
@@ -269,26 +404,34 @@ fn events_the_kernel_dropped_without_counting_are_found_by_their_serial_numbers(
     ]
     .concat();
     assert_eq!(lost(&feed(&mut recording, &log)), 0);
-    // An event numbered before a barrier may still arrive after it, so the next one tells.
-    assert_eq!(recording.barrier(6, barrier(17).as_bytes(), 0), []);
+    // An event numbered before a barrier may still arrive after it, so only later ones tell.
+    assert_eq!(barrier(&mut recording, 17, &all, 0), []);
     let late = feed(&mut recording, &exec(16, RECORDER, 202, "late"));
     assert_eq!(starts(&late).len(), 1);
-    assert_eq!(lost(&recording.barrier(7, barrier(18).as_bytes(), 0)), 2);
-    assert_eq!(lost(&recording.barrier(8, barrier(19).as_bytes(), 0)), 0);
+    let later: Vec<u64> = (18..29)
+        .map(|serial| lost(&barrier(&mut recording, serial, &all, 0)))
+        .collect();
+    assert_eq!(later.iter().sum::<u64>(), 2);
+    assert_eq!(later[..5], [0; 5]);
+    // At the end nothing can be late: 29 is missing.
+    feed(&mut recording, &exec(30, 200, 200, "c"));
+    barrier(&mut recording, 31, &[], 0);
+    assert_eq!(lost(&recording.finish(1, 0)), 1);
 }
 
 #[test]
 fn losses_the_kernel_counted_are_reported_once() {
-    // It counts some drops before they get a number, others after.
-    let mut recording = Recording::new(RECORDER);
-    recording.barrier(5, barrier(10).as_bytes(), 0);
-    recording.barrier(6, barrier(12).as_bytes(), 0);
-    assert_eq!(lost(&recording.barrier(7, barrier(13).as_bytes(), 5)), 5);
+    // It counts some drops before they get a number, others after: 2 is missing, 5 it counted.
+    let mut recording = recording_of(&[]);
+    barrier(&mut recording, 1, &[], 0);
+    barrier(&mut recording, 3, &[], 0);
+    assert_eq!(lost(&recording.finish(1, 5)), 5);
+    assert_eq!(lost(&barrier(&mut recording, 4, &[], 7)), 7);
 }
 
 #[test]
 fn incomplete_events_and_unreadable_records_count_as_lost() {
-    let mut recording = Recording::new(RECORDER);
+    let mut recording = recording_of(&[200]);
     let whole = exec(1, RECORDER, 200, "a");
     let without = |kind: &str| -> String {
         whole
@@ -307,10 +450,7 @@ fn incomplete_events_and_unreadable_records_count_as_lost() {
     }
     // Still open when everything was read: its end will never come.
     assert_eq!(lost(&feed(&mut recording, &without("1320"))), 0);
-    assert_eq!(
-        lost(&recording.unfinished(9).into_iter().collect::<Vec<_>>()),
-        1
-    );
+    assert_eq!(lost(&recording.finish(9, 0)), 1);
 }
 
 #[test]
@@ -328,7 +468,7 @@ fn a_lost_piece_of_a_long_argument_is_lost_not_a_shorter_argument() {
             .filter(|l| *l != piece)
             .map(|l| format!("{l}\n"))
             .collect();
-        let records = feed(&mut Recording::new(20321), &cut);
+        let records = feed(&mut recording_of(&FIXTURE), &cut);
         assert_eq!(lost(&records), 1, "{}", &piece[..60]);
         assert_eq!(starts(&records).len(), 8);
     }
@@ -340,17 +480,18 @@ fn an_argument_split_without_need_for_encoding_is_read_too() {
     let log = "1300 audit(1.0:1): arch=c000003e syscall=59 success=yes exit=0 ppid=100 pid=200 \
                uid=0 exe=\"/bin/a\"\n1309 audit(1.0:1): argc=3 a0=\"a\" a1_len=5 a1[0]=\"he\"\n\
                1309 audit(1.0:1):  a1[1]=\"llo\" a2=\"\"\n1320 audit(1.0:1): ";
-    let records = feed(&mut Recording::new(RECORDER), log);
+    let records = feed(&mut recording_of(&[200]), log);
     assert_eq!(starts(&records)[0].3, argv(&["a", "hello", ""]));
 }
 
 #[test]
 fn a_process_from_clone3_is_known_by_its_parent() {
-    let mut recording = Recording::new(RECORDER);
+    let mut recording = recording_of(&[200]);
     let log = [
         exec(1, RECORDER, 200, "sh"),
         fork(2, 200, 201).replace("syscall=56", "syscall=435"),
-        exec(3, 201, 202, "a"),
+        fork(3, 201, 202),
+        exec(4, 201, 202, "a"),
     ]
     .concat();
     assert_eq!(starts(&feed(&mut recording, &log))[1].1, Some(1));
@@ -358,7 +499,7 @@ fn a_process_from_clone3_is_known_by_its_parent() {
 
 #[test]
 fn an_oversized_command_line_is_cut_and_marked() {
-    let mut recording = Recording::new(RECORDER);
+    let mut recording = recording_of(&[200]);
     let args: String = (0..300)
         .map(|i| format!("a{i}={} ", "78".repeat(1000)))
         .collect();
@@ -379,13 +520,13 @@ fn an_oversized_command_line_is_cut_and_marked() {
     let log = log
         .replace("argc=300", "argc=200000")
         .replace(&args, &empty);
-    let records = feed(&mut Recording::new(RECORDER), &log);
+    let records = feed(&mut recording_of(&[200]), &log);
     assert!(serde_json::to_vec(&records[0]).unwrap().len() < 1024 * 1024);
 }
 
 #[test]
 fn records_have_the_documented_json_form() {
-    let mut recording = Recording::new(RECORDER);
+    let mut recording = recording_of(&[200]);
     let records = feed(&mut recording, &exec(1, RECORDER, 200, "a"));
     assert_eq!(
         serde_json::to_value(&records[0]).unwrap(),
@@ -394,12 +535,11 @@ fn records_have_the_documented_json_form() {
             "parent": 0, "replaced": false, "exe": "/bin/a", "argv": ["a"], "argv_truncated": false
         })
     );
-    let gone = recording.sweep(5, &|_| false);
-    assert!(gone.is_empty());
-    let exit = &recording.sweep(6, &|_| false)[0];
+    assert_eq!(barrier(&mut recording, 5, &[], 0), []);
+    let exit = &barrier(&mut recording, 6, &[], 0)[0];
     assert_eq!(
         serde_json::to_value(exit).unwrap(),
-        serde_json::json!({"type": "exit", "seq": 2, "time_ms": 6, "start": 1, "outcome": "unknown"})
+        serde_json::json!({"type": "exit", "seq": 2, "time_ms": 6000, "start": 1, "outcome": "unknown"})
     );
     for (outcome, json) in [
         (Outcome::Code(3), serde_json::json!({"code": 3})),
@@ -419,7 +559,7 @@ fn records_have_the_documented_json_form() {
 #[test]
 fn a_secret_placeholder_on_a_command_line_cannot_trip_the_runtimes_secret_check() {
     // The runtime blocks a placeholder sent to the host service (ADR-0012), records included.
-    let mut recording = Recording::new(RECORDER);
+    let mut recording = recording_of(&[200]);
     let log = exec(1, RECORDER, 200, "a").replace(
         "argc=1 a0=\"a\"",
         "argc=2 a0=\"curl\" a1=\"x-api-key:microbox-placeholder-token-00000000c0ffee00\"",
