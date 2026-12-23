@@ -3,6 +3,10 @@
 # ghcr.io/pmkdev/, sign them keyless with cosign (GitHub OIDC) and attach SBOM
 # and provenance attestations.
 #
+# The job `images` is the required check (ticket #38): it reports on every pull request and
+# passes when the images were built and passed their checks, or when the pull request
+# touches nothing they are built from (.github/scripts/image-changes.sh).
+#
 # The CLI verifies the signature identity of this workflow on main:
 #   https://github.com/pmkDev/agent-microbox/.github/workflows/images.yml@refs/heads/main
 # issued by https://token.actions.githubusercontent.com (INV-02).
@@ -14,10 +18,8 @@ on:
     paths:
       - "images/**"
       - ".github/workflows/images.yml"
+  # No path filter: the required check `images` has to report on every pull request.
   pull_request:
-    paths:
-      - "images/**"
-      - ".github/workflows/images.yml"
   workflow_dispatch:
 
 permissions: {}
@@ -30,10 +32,31 @@ env:
   REGISTRY: ghcr.io/pmkdev
 
 jobs:
+  # Whether this run has to build the images: `false` only for a pull request into main
+  # that changes nothing they are built from.
+  images-changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      images: ${{ steps.changes.outputs.images }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge commit of a pull request and its base.
+          fetch-depth: 2
+
+      - name: What changed
+        id: changes
+        run: sh .github/scripts/image-changes.sh
+
   # Pull requests and runs outside main: build and check only. No push, no
-  # signing, no OIDC token.
+  # signing, no OIDC token. `!cancelled()`: when the look at the changes fails, this runs.
   build:
-    if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
+    needs: images-changes
+    if: "!cancelled() && needs.images-changes.outputs.images != 'false' && (github.event_name == 'pull_request' || github.ref != 'refs/heads/main')"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -219,6 +242,30 @@ jobs:
             cat image-digests.json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # The required check. It judges the builds instead of being one, because GitHub counts a
+  # skipped required check as passed. `always()`: without it GitHub would skip this job
+  # when a build fails. It passes when `build` (pull requests, other refs) or `publish`
+  # (main) succeeded, or when neither ran because no image is affected.
+  images:
+    needs: [images-changes, build, publish]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The images were built and checked, or none is affected
+        env:
+          CHANGES: ${{ needs.images-changes.result }}
+          IMAGES: ${{ needs.images-changes.outputs.images }}
+          BUILD: ${{ needs.build.result }}
+          PUBLISH: ${{ needs.publish.result }}
+        run: |
+          echo "changes: $CHANGES, images affected: $IMAGES, build: $BUILD, publish: $PUBLISH"
+          case "$BUILD $PUBLISH" in
+            "success skipped" | "skipped success") ;;
+            *) [ "$CHANGES $IMAGES $BUILD $PUBLISH" = "success false skipped skipped" ] ;;
+          esac
 
   # INV-15 against the real runtime: boot the published base image in a
   # microsandbox box with TLS interception and an allowed hostname.

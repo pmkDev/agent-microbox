@@ -30,7 +30,8 @@ The `runtime-ca` job in `.github/workflows/images.yml` checks INV-15 against rea
 
 `.github/workflows/images.yml`:
 
-- Pull requests: build and check only. No push, no signing, no OIDC token.
+- Pull requests: build and check only. No push, no signing, no OIDC token. A pull request into `main` that touches neither `images/`, the workflow nor [`.github/scripts/image-changes.sh`](../.github/scripts/image-changes.sh) builds nothing; every other pull request, and any doubt about the changed files, builds.
+- The job `images` reports on every pull request, so it can be a required check: it passes when the images were built and passed their checks, or when none is affected. A failed, cancelled or unexpectedly skipped build fails it.
 - `main` (changes under `images/`) and manual dispatch on `main`: build, check, push, SBOM (SPDX) and provenance attestations, keyless cosign signature. The job summary lists the digest references to pin in the CLI.
 
 Signature identity the CLI verifies (INV-02):
