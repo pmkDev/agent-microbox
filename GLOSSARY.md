@@ -18,7 +18,8 @@
 | **Secret violation** | A placeholder sent to a destination it is not bound to. | |
 | **Base commit** | The reviewed commit a run starts from. Workspace and project policy come from it. | |
 | **Workspace** | Clean worktree of the base commit, copied into the box. | working dir |
-| **Copy-in** | Streaming the workspace into the box as a tar archive at start. | mount |
+| **Toolchain bundle** | One signed package holding one language's tools in one exact version (`python@3.13.18`), copied into the box beside the workspace ([ADR-0013](docs/adr/0013-toolchain-bundles.md)). | toolchain image, mount |
+| **Copy-in** | Streaming a toolchain bundle or the workspace into the box as a tar archive at start. | mount |
 | **Patch** | The only artefact leaving the box: a diff against the base commit, validated before use. | output, result |
 | **Hook** | External host command run on a lifecycle event (`pre-start`, `on-violation`). | plugin |
 | **Contract test** | L2 test that provokes each denial type and checks the resulting event, so runtime log format changes fail CI. | |
