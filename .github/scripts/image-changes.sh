@@ -3,7 +3,9 @@
 # `images=false` to $GITHUB_OUTPUT.
 #
 # `false` only for a pull request into main that changes files, none of which the image
-# build reads or is decided by. Every other event, and every doubt, is `true`: a mistake
+# build reads or is decided by. The root's `.gitattributes` is one of them: it can change the
+# line endings of the scripts in the images. `.grype.yaml` is another: it holds the exceptions
+# of the scan. Every other event, and every doubt, is `true`: a mistake
 # here costs time, never a check. A pull request into another branch is a doubt too:
 # pointed at main later, it would keep its check and bring that branch's changes along,
 # because GitHub starts no new run for that.
@@ -19,7 +21,7 @@ if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && [ "${GITHUB_BASE_REF:-}" = mai
   git rev-parse --verify --quiet 'HEAD^2' > /dev/null &&
   ! git diff --quiet --no-renames HEAD^1 HEAD &&
   git diff --quiet --no-renames HEAD^1 HEAD -- \
-    images .github/workflows/images.yml .github/scripts/image-changes.sh; then
+    images .gitattributes .grype.yaml .github/workflows/images.yml .github/scripts/image-changes.sh; then
   images=false
 fi
 echo "images=$images" | tee -a "$GITHUB_OUTPUT"

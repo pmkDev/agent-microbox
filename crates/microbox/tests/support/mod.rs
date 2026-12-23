@@ -9,11 +9,13 @@ use std::time::{Duration, Instant};
 use std::sync::Arc;
 
 use microbox::{
-    Activity, AgentCommand, BaseCommit, BoxId, BoxSpec, ExecResult, HostEnv, ImageChoice, ImageRef,
-    ImageRequest, ImageVerifier, KvmProbe, Limits, PINNED_RUNTIME_VERSION, PinnedImages,
-    PolicyRequest, RunRequest, RuntimeError, SandboxRuntime, SecretProviders, SignatureIdentity,
-    UntrustedPatch, VerifyError, WorkspaceRequest,
+    Activity, AgentCommand, BaseCommit, BoxId, BoxSpec, BundleFetcher, CopyIn, ExecResult, HostEnv,
+    ImageChoice, ImageRef, ImageRequest, ImageVerifier, KvmProbe, Limits, PINNED_RUNTIME_VERSION,
+    PinnedImages, PinnedToolchains, PolicyRequest, RunRequest, RuntimeError, SandboxRuntime,
+    SecretProviders, SignatureIdentity, Toolchain, ToolchainSupply, UntrustedPatch, VerifyError,
+    WorkspaceRequest,
 };
+use sha2::{Digest, Sha256};
 
 /// How the fake agent behaves once `exec` is called.
 #[derive(Debug, Clone, Default)]
@@ -32,6 +34,7 @@ pub enum ExecMode {
 /// A setup step of the box that never returns until the box is destroyed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupHang {
+    CopyInToolchain,
     LoginState,
     CopyIn,
 }
@@ -93,8 +96,12 @@ pub enum Call {
     Start(BoxSpec),
     LoginState,
     CopyIn,
+    /// A toolchain bundle, `<name>@<version>`, with the bytes of its archive.
+    CopyInToolchain(String, Vec<u8>),
     Exec(AgentCommand),
-    CollectPatch { limit_bytes: u64 },
+    CollectPatch {
+        limit_bytes: u64,
+    },
     RuntimeLog,
     Destroy(BoxId),
 }
@@ -106,6 +113,7 @@ impl Call {
             Self::Start(_) => "start".to_owned(),
             Self::LoginState => "login_state".to_owned(),
             Self::CopyIn => "copy_in".to_owned(),
+            Self::CopyInToolchain(toolchain, _) => format!("copy_in {toolchain}"),
             Self::Exec(_) => "exec".to_owned(),
             Self::CollectPatch { .. } => "collect_patch".to_owned(),
             Self::RuntimeLog => "runtime_log".to_owned(),
@@ -300,7 +308,22 @@ impl SandboxRuntime for FakeRuntime {
         Ok(self.script.secret_violations.clone())
     }
 
-    fn copy_in(&self, id: &BoxId, archive: &mut dyn std::io::Read) -> Result<(), RuntimeError> {
+    fn copy_in(
+        &self,
+        id: &BoxId,
+        what: CopyIn<'_>,
+        archive: &mut dyn std::io::Read,
+    ) -> Result<(), RuntimeError> {
+        if let CopyIn::Toolchain(toolchain) = what {
+            let mut bytes = Vec::new();
+            archive.read_to_end(&mut bytes).unwrap();
+            self.record(Call::CopyInToolchain(toolchain.to_string(), bytes));
+            if self.script.setup_hang == Some(SetupHang::CopyInToolchain) {
+                self.hang_until_destroyed(id);
+                return Err(RuntimeError::new("box destroyed during copy-in"));
+            }
+            return Ok(());
+        }
         self.record(Call::CopyIn);
         if self.script.setup_hang == Some(SetupHang::CopyIn) {
             self.hang_until_destroyed(id);
@@ -409,6 +432,147 @@ pub fn request(dir: &TempDir, kvm: KvmProbe) -> RunRequest {
             worktrees_dir: dir.path().join("worktrees"),
         },
         image: image_request(Arc::new(FakeVerifier::accepting())),
+        toolchains: no_toolchains(),
+    }
+}
+
+/// The one toolchain [`toolchain_supply`] pins.
+pub const PYTHON: &str = "python@3.13.18";
+
+pub fn toolchain(text: &str) -> Toolchain {
+    Toolchain::parse(text).unwrap()
+}
+
+/// A build that pins no toolchain.
+pub fn no_toolchains() -> ToolchainSupply {
+    ToolchainSupply {
+        pinned: PinnedToolchains::default(),
+        verifier: Arc::new(FakeVerifier::accepting()),
+        fetcher: Arc::new(FakeFetcher::default()),
+    }
+}
+
+/// `sha256:<hex>` of `bytes`.
+pub fn sha256(bytes: &[u8]) -> String {
+    let hex: String = Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("sha256:{hex}")
+}
+
+/// A bundle as a registry holds it: a manifest and the blobs it names.
+#[derive(Debug, Clone)]
+pub struct Bundle {
+    pub manifest: Vec<u8>,
+    pub blobs: Vec<Vec<u8>>,
+}
+
+impl Bundle {
+    /// A manifest that lists `layers` (media type, content), and those layers.
+    pub fn new(layers: &[(&str, &[u8])]) -> Self {
+        let listed: Vec<serde_json::Value> = layers
+            .iter()
+            .map(|(media_type, blob)| {
+                serde_json::json!({
+                    "mediaType": media_type, "digest": sha256(blob), "size": blob.len(),
+                })
+            })
+            .collect();
+        let manifest = serde_json::json!({
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "config": {
+                "mediaType": "application/vnd.oci.image.config.v1+json",
+                "digest": sha256(b"{}"), "size": 2,
+            },
+            "layers": listed,
+        });
+        Self {
+            manifest: manifest.to_string().into_bytes(),
+            blobs: layers.iter().map(|(_, blob)| blob.to_vec()).collect(),
+        }
+    }
+
+    pub fn reference(&self) -> String {
+        format!(
+            "ghcr.io/pmkdev/microbox-toolchain-python@{}",
+            sha256(&self.manifest)
+        )
+    }
+}
+
+pub const GZIP_LAYER: &str = "application/vnd.oci.image.layer.v1.tar+gzip";
+/// Stands for the bundle's gzip tar archive; the fake runtime does not unpack it.
+pub const ARCHIVE: &[u8] = b"the archive of the python bundle";
+
+pub fn python_bundle() -> Bundle {
+    Bundle::new(&[(GZIP_LAYER, ARCHIVE)])
+}
+
+/// Writes each blob under the digest it was published with, whatever its content is now.
+#[derive(Debug, Default)]
+pub struct FakeFetcher {
+    /// Digest and content of every blob.
+    pub served: Vec<(String, Vec<u8>)>,
+    pub error: Option<String>,
+    /// The directories the run fetched into.
+    pub dirs: Mutex<Vec<PathBuf>>,
+}
+
+impl BundleFetcher for FakeFetcher {
+    fn fetch(&self, _bundle: &ImageRef, dir: &Path) -> Result<(), VerifyError> {
+        self.dirs.lock().unwrap().push(dir.to_path_buf());
+        let blobs = dir.join("blobs/sha256");
+        std::fs::create_dir_all(&blobs).unwrap();
+        for (digest, content) in &self.served {
+            std::fs::write(blobs.join(digest.strip_prefix("sha256:").unwrap()), content).unwrap();
+        }
+        match &self.error {
+            Some(error) => Err(VerifyError::new(error.clone())),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A [`ToolchainSupply`] with [`PYTHON`] pinned to `bundle`, and its parts to look at.
+pub struct Supply {
+    pub bundle: Bundle,
+    pub verifier: Arc<FakeVerifier>,
+    pub fetcher: Arc<FakeFetcher>,
+}
+
+pub fn toolchain_supply(bundle: Bundle, verifier: Arc<FakeVerifier>) -> Supply {
+    let served = std::iter::once(&bundle.manifest)
+        .chain(&bundle.blobs)
+        .map(|content| (sha256(content), content.clone()))
+        .collect();
+    Supply {
+        bundle,
+        verifier,
+        fetcher: Arc::new(FakeFetcher {
+            served,
+            ..FakeFetcher::default()
+        }),
+    }
+}
+
+impl Supply {
+    pub fn request(&self) -> ToolchainSupply {
+        ToolchainSupply {
+            pinned: PinnedToolchains::from_json(&format!(
+                r#"{{"commit":"0000000","toolchains":{{"python":{{"3.13.18":"{}"}}}}}}"#,
+                self.bundle.reference()
+            ))
+            .unwrap(),
+            verifier: self.verifier.clone(),
+            fetcher: self.fetcher.clone(),
+        }
+    }
+
+    /// How often the run fetched a bundle.
+    pub fn fetched(&self) -> usize {
+        self.fetcher.dirs.lock().unwrap().len()
     }
 }
 

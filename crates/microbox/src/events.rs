@@ -86,6 +86,24 @@ pub(crate) enum Event {
     ImageUnverified { image: String },
     /// The image was refused; no box was started (INV-02).
     ImageRejected { image: String, reason: String },
+    /// A toolchain bundle passed the signature and digest check (INV-04).
+    ToolchainVerified {
+        /// `<name>@<version>`.
+        toolchain: String,
+        /// The pinned `<repository>@sha256:<hex>`.
+        bundle: String,
+        identity: &'static str,
+        issuer: &'static str,
+    },
+    /// A toolchain was refused; no box was started (INV-04).
+    ToolchainRejected { toolchain: String, reason: String },
+    /// A toolchain bundle was copied into the box.
+    ToolchainCopied {
+        toolchain: String,
+        /// Size of the compressed archive.
+        bytes: u64,
+        duration_ms: u64,
+    },
     /// The patch from the box broke a patch rule; names every reason and path (INV-32).
     PatchRejected { violations: Vec<Violation> },
     /// A request the runtime refused, parsed from its log (INV-50).
@@ -163,6 +181,9 @@ impl Event {
             Event::ImageVerified { .. } => "image_verified",
             Event::ImageUnverified { .. } => "image_unverified",
             Event::ImageRejected { .. } => "image_rejected",
+            Event::ToolchainVerified { .. } => "toolchain_verified",
+            Event::ToolchainRejected { .. } => "toolchain_rejected",
+            Event::ToolchainCopied { .. } => "toolchain_copied",
             Event::Denial(_) => "denial",
             Event::EgressAllowed(_) => "egress_allowed",
             Event::SecretViolation(_) => "secret_violation",

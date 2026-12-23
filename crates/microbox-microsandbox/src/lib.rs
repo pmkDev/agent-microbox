@@ -12,9 +12,10 @@ mod sdk;
 mod secret_log;
 
 pub use guest::{
-    ENTRYPOINT, GuestCommand, RUNTIME_LOG_LEVEL, WORKSPACE, abandoned_boxes, agent_command,
-    box_home, box_lock, box_name, collect_patch_command, copy_in_command, login_state_command,
-    new_box_name, parse_login_state, runtime_log_path,
+    ENTRYPOINT, GuestCommand, RUNTIME_LOG_LEVEL, TOOLCHAINS, WORKSPACE, abandoned_boxes,
+    agent_command, agent_command_with_toolchains, box_home, box_lock, box_name,
+    collect_patch_command, copy_in_command, login_state_command, new_box_name, parse_login_state,
+    runtime_log_path, toolchain_dir,
 };
 pub use plan::{BoxPlan, HostServicePlan, LIFETIME_BACKSTOP, SecretPlan};
 /// Contract-test-only host access that bypasses the policy (INV-10): compiled only with the

@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use microbox::{AgentCommand, BoxId, RuntimeError};
+use microbox::{AgentCommand, BoxId, CopyIn, RuntimeError, Toolchain};
 
 /// Every agent command runs through this entrypoint of the microbox images: it trusts the
 /// runtime CA and drops to the unprivileged user `agent` (images/README.md).
@@ -13,6 +13,10 @@ pub const ENTRYPOINT: &str = "/usr/local/bin/microbox-entrypoint";
 
 /// The guest directory the workspace is copied into and the agent runs in.
 pub const WORKSPACE: &str = "/workspace";
+
+/// Every toolchain bundle gets the directory `<name>/<version>` below this one, for itself
+/// alone, so any bundles combine (ADR-0013). A bundle is built for this path.
+pub const TOOLCHAINS: &str = "/opt/microbox/toolchains";
 
 /// The level the runtime logs at. Denials appear only as debug lines (ADR-0003).
 pub const RUNTIME_LOG_LEVEL: &str = "debug";
@@ -38,6 +42,55 @@ pub fn agent_command(task: &AgentCommand) -> GuestCommand {
         ],
         cwd: WORKSPACE.to_owned(),
     }
+}
+
+/// The agent's task in a box with toolchains: as [`agent_command`], with their programs first
+/// on `PATH`.
+pub fn agent_command_with_toolchains(task: &AgentCommand) -> GuestCommand {
+    let mut command = agent_command(task);
+    command.args = vec![
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        WITH_TOOLCHAINS_SCRIPT.to_owned(),
+        "sh".to_owned(),
+        task.as_str().to_owned(),
+    ];
+    command
+}
+
+/// Runs its first argument as the task, after putting the toolchains on `PATH`.
+const WITH_TOOLCHAINS_SCRIPT: &str = ". /etc/profile.d/microbox-toolchains.sh
+exec /bin/sh -c \"$1\"
+";
+
+/// Toolchain copy-in, run as root with the bundle's gzip tar archive on stdin and the bundle's
+/// directory as the first argument (INV-04, ADR-0013). Whatever the archive says, the result
+/// belongs to root, only root can write it, and nothing in it is set-id; anything but files,
+/// directories and symlinks (a device, for example) fails the copy. The profile script puts
+/// every toolchain on `PATH`; it is a file so that login shells, which reset `PATH`, read it too.
+const COPY_IN_TOOLCHAIN_SCRIPT: &str = r#"set -eu
+umask 022
+mkdir -p "$1" /etc/profile.d
+tar -x -z -o -f - -C "$1"
+special=$(find "$1" ! -type f ! -type d ! -type l)
+[ -z "$special" ] || { echo 'the bundle holds a special file' >&2; exit 1; }
+chown -R -h root:root "$1"
+chmod -R u-s,g-s,go-w "$1"
+cat > /etc/profile.d/microbox-toolchains.sh <<'EOF'
+for dir in /opt/microbox/toolchains/*/*/bin; do
+  case ":$PATH:" in
+    *":$dir:"*) ;;
+    *) PATH="$dir:$PATH" ;;
+  esac
+done
+export PATH
+unset dir
+EOF
+"#;
+
+/// The directory of `toolchain` in the box.
+pub fn toolchain_dir(toolchain: &Toolchain) -> String {
+    format!("{TOOLCHAINS}/{}/{}", toolchain.name(), toolchain.version())
 }
 
 /// Copy-in, run as root with the workspace tar archive on stdin (ADR-0009). Keeps the archive
@@ -71,9 +124,18 @@ GIT_WORK_TREE=/workspace g add -A
 g diff --cached --binary --no-ext-diff --no-textconv --no-color \"$base\"
 ";
 
-/// The copy-in command; the archive goes to its stdin.
-pub fn copy_in_command() -> GuestCommand {
-    shell(COPY_IN_SCRIPT)
+/// The copy-in command for `what`; the archive goes to its stdin.
+pub fn copy_in_command(what: CopyIn<'_>) -> GuestCommand {
+    match what {
+        CopyIn::Workspace => shell(COPY_IN_SCRIPT),
+        CopyIn::Toolchain(toolchain) => {
+            let mut command = shell(COPY_IN_TOOLCHAIN_SCRIPT);
+            command
+                .args
+                .extend(["sh".to_owned(), toolchain_dir(toolchain)]);
+            command
+        }
+    }
 }
 
 /// The patch collection command; the patch comes from its stdout.

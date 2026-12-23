@@ -170,6 +170,42 @@ fn amp_forwarder_is_listed_in_the_help_and_selectable_with_profile() {
 }
 
 #[test]
+fn a_toolchain_version_that_is_not_pinned_ends_the_run_and_names_the_available_ones() {
+    let dir = temp_dir("toolchain");
+    let events = dir.to_str().unwrap();
+
+    let toolchain = ["--toolchain", "python@0.0.1", "--events-dir", events];
+    let out = microbox(&[&["run", "--task", "x", "--json"], &toolchain[..]].concat());
+
+    assert_eq!(out.status.code(), Some(11), "{out:?}");
+    let summary: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(summary["status"], "toolchain_rejected");
+    let error = summary["error"].as_str().unwrap();
+    assert!(error.contains("`python@0.0.1`"), "{error}");
+    assert!(error.contains("(available: "), "{error}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_toolchain_without_an_exact_version_or_named_twice_is_a_usage_error() {
+    for toolchains in [
+        &["--toolchain", "python"][..],
+        &["--toolchain", "python@>=3.13"],
+        &["--toolchain", "ghcr.io/a/b@sha256:00"],
+        &[
+            "--toolchain",
+            "python@3.13.18",
+            "--toolchain",
+            "python@3.12.1",
+        ],
+        &["--toolchain"],
+    ] {
+        let out = microbox(&[&["run", "--task", "x"], toolchains].concat());
+        assert_eq!(out.status.code(), Some(2), "{toolchains:?}: {out:?}");
+    }
+}
+
+#[test]
 fn a_base_that_is_not_a_commit_is_a_policy_rejection() {
     let dir = temp_dir("policy-rejected");
 

@@ -8,6 +8,9 @@
 #   pinned in images/image-digests.json, verified with the real CosignVerifier
 #   (INV-02 unchanged: pinned digest plus signature identity, no --dev-image).
 #
+#   Its toolchain tests use the bundles built from this checkout
+#   (images/toolchains/build.sh), because only a push to main can publish one.
+#
 # - binary-l2: the real microbox binary with the same images: a malicious agent
 #   tries to break out (INV-10, INV-14, INV-20, INV-22, INV-23, INV-30 to
 #   INV-33), and one run per exit code a KVM host can produce, with --json.
@@ -149,9 +152,17 @@ jobs:
           cosign version
           cargo test --locked -p microbox-microsandbox --features l2 --test run_l2 --no-run 2>&1 | tee "$RUNNER_TEMP/l2.log"
 
+      - name: Build the toolchain bundles of this checkout
+        env:
+          MICROBOX_L2_TOOLCHAINS: ${{ runner.temp }}/l2-toolchains
+        run: |
+          set -o pipefail
+          images/toolchains/build.sh python-3.13 microbox-toolchain:ci 2>&1 | tee -a "$RUNNER_TEMP/l2.log"
+
       # One box at a time: the runner has 4 vCPUs and each box takes 2.
       - name: run() with the real adapter and the signed images
         env:
+          MICROBOX_L2_TOOLCHAINS: ${{ runner.temp }}/l2-toolchains
           MICROBOX_L2_EVENTS_OUT: ${{ runner.temp }}/l2-events
         run: |
           set -o pipefail

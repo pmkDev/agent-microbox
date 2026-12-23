@@ -16,8 +16,9 @@ use crate::owner_lock::OwnerLock;
 use crate::patch::{UntrustedPatch, validate_patch};
 use crate::policy::{BaseCommit, EffectivePolicy, PolicyRequest};
 use crate::preflight::{self, KvmProbe, PINNED_RUNTIME_VERSION};
-use crate::runtime::{BoxId, BoxSpec, SandboxRuntime};
+use crate::runtime::{BoxId, BoxSpec, CopyIn, SandboxRuntime};
 use crate::secrets::{Redactor, SecretProviders};
+use crate::toolchain::{self, FetchError, ToolchainRejection, ToolchainSupply, VerifiedBundle};
 use crate::workspace::{self, Workspace};
 
 /// Everything one run needs from its caller.
@@ -46,6 +47,8 @@ pub struct RunRequest {
     pub hook_timeout: Duration,
     /// Which image to boot, the pinned digests and the signature check (INV-02).
     pub image: ImageRequest,
+    /// Where the toolchains the policy names come from (INV-04).
+    pub toolchains: ToolchainSupply,
 }
 
 /// The base commit the workspace is built from, and where its worktree lives during the run.
@@ -61,17 +64,18 @@ pub struct WorkspaceRequest {
 /// Executes one run against `runtime`.
 ///
 /// Order: open the event file (tagged throughout for a `--dev-image`), refuse a dev image in CI,
-/// load the effective policy, record `run_started`, preflight, load the secrets, resolve the
-/// pinned image digest and check its signature identity, destroy leftovers of earlier runs, wait
+/// load the effective policy, record `run_started`, look up the pinned toolchains, preflight,
+/// load the secrets, resolve the pinned image digest and check its signature identity, destroy
+/// leftovers of earlier runs, fetch and check the toolchain bundles, wait
 /// for a parallel slot, create the workspace, run the `pre-start` hooks, start the box, copy the
-/// workspace in, run the agent under the wall-clock and idle limits, collect the patch of a
+/// toolchains and the workspace in, run the agent under the wall-clock and idle limits, collect the patch of a
 /// successful agent, record egress events, destroy the box, notify the `on-violation` hooks,
 /// remove the workspace, validate the patch against the patch size limit, record
 /// `run_finished`. From the secrets on, every event, every hook input and the returned outcome
 /// pass the redactor (INV-22).
 ///
 /// A run that cannot record events, whose policy is rejected, whose secrets cannot be loaded,
-/// whose image is refused or whose `pre-start` hook does not continue starts no box. The box and
+/// whose image or toolchain is refused or whose `pre-start` hook does not continue starts no box. The box and
 /// the
 /// workspace are removed on every exit path after their creation, a panic included. A run that
 /// hits a limit collects no patch.
@@ -128,6 +132,11 @@ pub fn run(mut request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome 
     let mut patch_file = None;
     let mut redactor = Redactor::default();
     let status = 'status: {
+        let toolchains = policy.toolchains().iter().map(|e| &e.toolchain);
+        let selected = match request.toolchains.select(toolchains) {
+            Ok(selected) => selected,
+            Err(rejection) => break 'status record_toolchain_rejection(&mut log, rejection),
+        };
         if let Err(e) = preflight::check(&request.kvm, version) {
             break 'status RunStatus::PreflightFailed(e);
         }
@@ -144,13 +153,26 @@ pub fn run(mut request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome 
         if let Err(e) = lifecycle::cleanup_leftovers(&request.state_dir, runtime) {
             break 'status RunStatus::InternalError(e.to_string());
         }
+        if let Err(e) = toolchain::remove_abandoned(&request.state_dir) {
+            break 'status RunStatus::InternalError(format!(
+                "cannot remove what an earlier run fetched: {e}"
+            ));
+        }
+        let fetched = request
+            .toolchains
+            .fetch(selected, &request.state_dir, &run_id);
+        let toolchains = match record_toolchains(fetched, &mut log) {
+            Ok(toolchains) => toolchains,
+            Err(status) => break 'status status,
+        };
         let spec = BoxSpec {
             image,
             policy,
             secrets,
             limits,
         };
-        match with_workspace(&request, &run_id, spec, runtime, &hooks, &mut log) {
+        let contents = BoxContents { spec, toolchains };
+        match with_workspace(&request, &run_id, contents, runtime, &hooks, &mut log) {
             Err(status) => status,
             Ok(patch) => {
                 let target = request.events_dir.join(format!("{run_id}.patch"));
@@ -207,6 +229,57 @@ fn record_image_rejection(
     };
     match log.write(&event) {
         Ok(_) => RunStatus::ImageRejected(rejection),
+        Err(e) => RunStatus::InternalError(format!(
+            "cannot write event file {}: {e}",
+            log.path().display()
+        )),
+    }
+}
+
+/// What one box is started with and filled with, besides the workspace.
+struct BoxContents {
+    spec: BoxSpec,
+    /// Fetched and verified before the box starts.
+    toolchains: Vec<VerifiedBundle>,
+}
+
+/// Records `toolchain_verified` for each fetched bundle, or why the run ends (INV-04).
+fn record_toolchains(
+    fetched: Result<Vec<VerifiedBundle>, FetchError>,
+    log: &mut EventLog,
+) -> Result<Vec<VerifiedBundle>, RunStatus> {
+    let bundles = match fetched {
+        Ok(bundles) => bundles,
+        Err(FetchError::Rejected(rejection)) => {
+            return Err(record_toolchain_rejection(log, rejection));
+        }
+        Err(FetchError::Host(e)) => return Err(RunStatus::InternalError(e)),
+    };
+    for bundle in &bundles {
+        let event = Event::ToolchainVerified {
+            toolchain: bundle.toolchain.to_string(),
+            bundle: bundle.image.to_string(),
+            identity: SIGNATURE_IDENTITY.identity(),
+            issuer: SIGNATURE_IDENTITY.issuer(),
+        };
+        log.write(&event).map_err(|e| {
+            RunStatus::InternalError(format!(
+                "cannot write event file {}: {e}",
+                log.path().display()
+            ))
+        })?;
+    }
+    Ok(bundles)
+}
+
+/// Records `toolchain_rejected` and returns the run's status.
+fn record_toolchain_rejection(log: &mut EventLog, rejection: ToolchainRejection) -> RunStatus {
+    let event = Event::ToolchainRejected {
+        toolchain: rejection.toolchain().to_owned(),
+        reason: rejection.to_string(),
+    };
+    match log.write(&event) {
+        Ok(_) => RunStatus::ToolchainRejected(rejection),
         Err(e) => RunStatus::InternalError(format!(
             "cannot write event file {}: {e}",
             log.path().display()
@@ -351,13 +424,13 @@ fn run_hook(
 fn with_workspace(
     request: &RunRequest,
     run_id: &RunId,
-    spec: BoxSpec,
+    contents: BoxContents,
     runtime: &dyn SandboxRuntime,
     hooks: &RunHooks,
     log: &mut EventLog,
 ) -> Result<UntrustedPatch, RunStatus> {
     // Held until box and workspace are gone: declared first, dropped last.
-    let _slot = Slot::acquire(&request.state_dir, spec.limits.parallel_boxes)
+    let _slot = Slot::acquire(&request.state_dir, contents.spec.limits.parallel_boxes)
         .map_err(|e| RunStatus::InternalError(e.to_string()))?;
     let ws = &request.workspace;
     workspace::remove_abandoned_worktrees(&ws.worktrees_dir, &ws.base.repo).map_err(|e| {
@@ -383,7 +456,7 @@ fn with_workspace(
     };
     let result = refuse_login_state(&workspace, log)
         .and_then(|()| pre_start(hooks, log))
-        .and_then(|()| drive_box(request, run_id, spec, &workspace, runtime, hooks, log));
+        .and_then(|()| drive_box(request, run_id, contents, &workspace, runtime, hooks, log));
     let removed = workspace
         .remove()
         .map_err(|e| e.to_string())
@@ -477,20 +550,21 @@ fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.flush()
 }
 
-/// Starts and tracks the box, copies the workspace in (box start, image scan and copy-in under
-/// the setup limit), runs the agent under the wall-clock and idle limits, collects
+/// Starts and tracks the box, copies the toolchains and the workspace in (box start, image scan
+/// and copy-in under the setup limit), runs the agent under the wall-clock and idle limits, collects
 /// the patch of a successful agent, records the egress events from the runtime log and destroys
 /// the box again, whatever happened in between. The `on-violation` hooks are notified once the
 /// box is gone, so they never delay its teardown.
 fn drive_box(
     request: &RunRequest,
     run_id: &RunId,
-    spec: BoxSpec,
+    contents: BoxContents,
     workspace: &Workspace,
     runtime: &dyn SandboxRuntime,
     hooks: &RunHooks,
     log: &mut EventLog,
 ) -> Result<UntrustedPatch, RunStatus> {
+    let BoxContents { spec, toolchains } = contents;
     let limits = spec.limits;
     // The setup limit counts from the start request: a slow boot uses it up too (#24).
     let setup_deadline = Instant::now().checked_add(limits.setup).ok_or_else(|| {
@@ -511,7 +585,14 @@ fn drive_box(
         deadline: setup_deadline,
         limits: &limits,
     };
-    let result = match prepare_box(&setup, &mut running, workspace, log, &mut egress) {
+    let result = match prepare_box(
+        &setup,
+        &mut running,
+        toolchains,
+        workspace,
+        log,
+        &mut egress,
+    ) {
         Err(status) => Err(status),
         Ok(()) => {
             let ended = running.supervise(&request.task, &limits, || {
@@ -548,13 +629,55 @@ struct Setup<'a> {
     limits: &'a Limits,
 }
 
+/// Copies the verified toolchain bundles into the box, one after the other, and records how long
+/// each took. A step of [`prepare_box`].
+fn copy_toolchains(
+    setup: &Setup<'_>,
+    running: &mut RunningBox<'_>,
+    toolchains: Vec<VerifiedBundle>,
+    log: &mut EventLog,
+    egress: &mut Option<Result<Vec<Violation>, String>>,
+) -> Result<(), RunStatus> {
+    let (runtime, id) = (setup.runtime, setup.id);
+    for mut bundle in toolchains {
+        let what = CopyIn::Toolchain(&bundle.toolchain);
+        let started = Instant::now();
+        running
+            .within_setup(
+                setup.deadline,
+                || runtime.copy_in(id, what, &mut bundle.archive),
+                || *egress = Some(record_egress_events(runtime, id, log)),
+            )
+            .map_err(|ended| setup_failure(ended, setup.limits, log))?
+            .map_err(|e| {
+                RunStatus::InternalError(format!(
+                    "runtime failed to copy toolchain {} in: {e}",
+                    bundle.toolchain
+                ))
+            })?;
+        let event = Event::ToolchainCopied {
+            toolchain: bundle.toolchain.to_string(),
+            bytes: bundle.bytes,
+            duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        };
+        log.write(&event).map_err(|e| {
+            RunStatus::InternalError(format!(
+                "cannot write event file {}: {e}",
+                log.path().display()
+            ))
+        })?;
+    }
+    Ok(())
+}
+
 /// Gets the started box ready for the agent: refuses an image with agent login state before
-/// anything goes in (INV-24), then copies the workspace in. Both steps, and a box start that
-/// already used up the time, are held to the setup limit: on expiry the egress events are
+/// anything goes in (INV-24), then copies the toolchains and the workspace in. Every step, and a
+/// box start that already used up the time, is held to the setup limit: on expiry the egress events are
 /// recorded into `egress`, the box is torn down and the run ends with `limit_reached` (#24).
 fn prepare_box(
     setup: &Setup<'_>,
     running: &mut RunningBox<'_>,
+    toolchains: Vec<VerifiedBundle>,
     workspace: &Workspace,
     log: &mut EventLog,
     egress: &mut Option<Result<Vec<Violation>, String>>,
@@ -573,13 +696,14 @@ fn prepare_box(
             ))
         })?;
     record_login_state(LoginStateLocation::Image, paths, log)?;
+    copy_toolchains(setup, running, toolchains, log, egress)?;
     let mut archive = workspace
         .archive()
         .map_err(|e| RunStatus::InternalError(format!("cannot archive the workspace: {e}")))?;
     running
         .within_setup(
             setup.deadline,
-            || runtime.copy_in(id, &mut archive),
+            || runtime.copy_in(id, CopyIn::Workspace, &mut archive),
             || *egress = Some(record_egress_events(runtime, id, log)),
         )
         .map_err(|ended| setup_failure(ended, setup.limits, log))?

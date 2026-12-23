@@ -165,8 +165,8 @@ fn probe(dir: &Path) {
     let request = RunRequest {
         task: AgentCommand::new("echo hello"),
         policy: PolicyRequest {
-            profiles: Vec::new(),
             base: Some(base.clone()),
+            ..PolicyRequest::default()
         },
         events_dir: dir.join("events"),
         kvm: kvm_present(&kvm_dir),
@@ -194,6 +194,7 @@ fn probe(dir: &Path) {
             verifier: Arc::new(CosignVerifier::with_program(dir.join("cosign"))),
             ci: false,
         },
+        toolchains: support::no_toolchains(),
     };
 
     let outcome = run(request, &runtime);

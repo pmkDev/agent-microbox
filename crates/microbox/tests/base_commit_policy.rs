@@ -87,6 +87,7 @@ fn a_modified_project_policy_in_the_working_tree_has_no_effect() {
     let request = PolicyRequest {
         profiles: Vec::new(),
         base: Some(base(&repo, "HEAD")),
+        ..PolicyRequest::default()
     };
 
     let unstaged = EffectivePolicy::resolve(&request).unwrap();

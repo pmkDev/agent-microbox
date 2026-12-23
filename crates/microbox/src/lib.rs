@@ -20,6 +20,7 @@ mod run;
 mod runtime;
 mod secrets;
 mod time;
+mod toolchain;
 mod workspace;
 
 pub use events::{
@@ -28,9 +29,9 @@ pub use events::{
 };
 pub use hooks::{DEFAULT_HOOK_TIMEOUT, HookCommand, HookKind};
 pub use image::{
-    BootImage, CosignVerifier, ImageChoice, ImageRef, ImageRefError, ImageRejection, ImageRequest,
-    ImageVerifier, PinnedImages, PinnedImagesError, SIGNATURE_IDENTITY, SignatureIdentity,
-    VerifyError,
+    BootImage, CosignFetcher, CosignVerifier, ImageChoice, ImageRef, ImageRefError, ImageRejection,
+    ImageRequest, ImageVerifier, PinnedImages, PinnedImagesError, SIGNATURE_IDENTITY,
+    SignatureIdentity, VerifyError,
 };
 pub use lifecycle::{LifecycleError, StopReport, cleanup_leftovers, running_boxes, stop_all};
 pub use limits::{LimitKind, Limits};
@@ -47,17 +48,21 @@ pub use patch::{
 pub use policy::{
     AllowEntry, BaseCommit, DEFAULT_PROFILE, EffectivePolicy, HOST_SERVICE_NAME, HostService,
     Hostname, PROJECT_POLICY_FILE, PolicyError, PolicyRequest, Profile, ProjectPolicy, SecretEntry,
-    SecretSource, UpstreamCa, profile_names,
+    SecretSource, ToolchainEntry, UpstreamCa, profile_names,
 };
 pub use preflight::{KvmProbe, PINNED_RUNTIME_VERSION, PreflightError};
 pub use run::{RunRequest, WorkspaceRequest, run};
 pub use runtime::{
-    Activity, AgentCommand, BoxId, BoxSpec, ExecResult, RuntimeError, SandboxRuntime,
+    Activity, AgentCommand, BoxId, BoxSpec, CopyIn, ExecResult, RuntimeError, SandboxRuntime,
     SecretViolation,
 };
 pub use secrets::{
     HostEnv, Keepassxc, KeepassxcUnlock, Redactor, SecretBinding, SecretError, SecretProviders,
     SecretValue, guest_env,
+};
+pub use toolchain::{
+    BundleFetcher, PinnedToolchains, PinnedToolchainsError, Toolchain, ToolchainRejection,
+    ToolchainSupply,
 };
 pub use workspace::{
     CommitId, Workspace, WorkspaceArchive, WorkspaceError, apply_in_clean_checkout,

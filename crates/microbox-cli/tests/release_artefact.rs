@@ -50,23 +50,28 @@ fn keyword(instruction: &str) -> String {
         .to_ascii_uppercase()
 }
 
+/// Every Dockerfile below `images/`, relative to the repository's root.
 fn dockerfiles() -> Vec<String> {
-    let mut found: Vec<String> = fs::read_dir(workspace_root().join("images"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.join("Dockerfile").is_file())
-        .map(|p| {
-            format!(
-                "images/{}/Dockerfile",
-                p.file_name().unwrap().to_string_lossy()
-            )
-        })
-        .collect();
+    fn walk(dir: &str, found: &mut Vec<String>) {
+        for entry in fs::read_dir(workspace_root().join(dir)).unwrap() {
+            let entry = entry.unwrap();
+            let path = format!("{dir}/{}", entry.file_name().to_string_lossy());
+            if entry.path().is_dir() {
+                walk(&path, found);
+            } else if path.ends_with("/Dockerfile") {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk("images", &mut found);
     found.sort();
-    assert!(
-        found.iter().any(|f| f == CLI_DOCKERFILE),
-        "expected {CLI_DOCKERFILE} among {found:?}"
-    );
+    for expected in [CLI_DOCKERFILE, "images/toolchains/python-3.13/Dockerfile"] {
+        assert!(
+            found.iter().any(|f| f == expected),
+            "expected {expected} among {found:?}"
+        );
+    }
     found
 }
 

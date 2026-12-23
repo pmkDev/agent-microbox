@@ -4,13 +4,16 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use microbox::{AgentCommand, BaseCommit, ImageChoice, PolicyRequest, SecretSource, profile_names};
+use microbox::{
+    AgentCommand, BaseCommit, ImageChoice, PolicyRequest, SecretSource, Toolchain, profile_names,
+};
 
 pub const USAGE: &str = "\
 Usage:
   microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>]
                [--keepassxc-db <file>] [--secret-source <NAME>=<source>]...
-               [--state-dir <dir>] [--image <name> | --dev-image <reference>] [--json]
+               [--state-dir <dir>] [--image <name> | --dev-image <reference>]
+               [--toolchain <name>@<version>]... [--json]
   microbox stop --all [--state-dir <dir>] [--json]
   microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
   microbox --help
@@ -20,6 +23,7 @@ amp-forwarder.
 --base reads the project policy (.microbox.toml) from that commit of the current repository.
 --image picks a pinned, signature-verified image (default microbox-claude); --dev-image boots
 an unverified local image, warns, tags every event and is refused when CI is set.
+--toolchain copies a pinned, signature-verified toolchain into the box (e.g. python@3.13.18).
 --secret-source reads a policy secret from another source on this host (env:<VAR>,
 keepassxc:<entry>); --keepassxc-db names the database for keepassxc sources.
 Exit codes: docs/configuration.md.
@@ -125,6 +129,14 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
                 if secret_sources.insert(name.to_owned(), source).is_some() {
                     return Err(format!("`--secret-source` names `{name}` twice"));
                 }
+            }
+            "--toolchain" => {
+                let toolchain = Toolchain::parse(&value("--toolchain")?)?;
+                let named = |t: &Toolchain| t.name() == toolchain.name();
+                if policy.toolchains.iter().any(named) {
+                    return Err(format!("`--toolchain` names `{}` twice", toolchain.name()));
+                }
+                policy.toolchains.push(toolchain);
             }
             "--task" => task = Some(AgentCommand::new(value("--task")?)),
             "--profile" => {

@@ -13,10 +13,11 @@ use std::process::Command;
 use std::sync::Arc;
 
 use microbox::{
-    AgentCommand, BaseCommit, CosignVerifier, DEFAULT_HOOK_TIMEOUT, HostEnv, ImageChoice,
-    ImageRequest, ImageVerifier, KvmProbe, LimitKind, Limits, PinnedImages, PolicyRequest,
-    RunOutcome, RunRequest, RunStatus, SIGNATURE_IDENTITY, SecretProviders, SignatureIdentity,
-    WorkspaceRequest, run,
+    AgentCommand, BaseCommit, BundleFetcher, CosignFetcher, CosignVerifier, DEFAULT_HOOK_TIMEOUT,
+    HostEnv, ImageChoice, ImageRef, ImageRequest, ImageVerifier, KvmProbe, LimitKind, Limits,
+    PinnedImages, PinnedToolchains, PolicyRequest, RunOutcome, RunRequest, RunStatus,
+    SIGNATURE_IDENTITY, SecretProviders, SignatureIdentity, Toolchain, ToolchainRejection,
+    ToolchainSupply, VerifyError, WorkspaceRequest, run,
 };
 use microbox_microsandbox::MicrosandboxRuntime;
 
@@ -126,6 +127,11 @@ fn request_in(dir: &Path, repo: &Path, task: &str, profiles: &[&str]) -> RunRequ
             pinned: pinned(),
             verifier: Arc::new(CosignVerifier::new()),
             ci: std::env::var_os("CI").is_some(),
+        },
+        toolchains: ToolchainSupply {
+            pinned: PinnedToolchains::builtin().unwrap(),
+            verifier: Arc::new(CosignVerifier::new()),
+            fetcher: Arc::new(CosignFetcher::new()),
         },
     }
 }
@@ -521,5 +527,218 @@ fn the_published_image_is_refused_for_any_other_signature_identity() {
     ] {
         let result = verifier.verify(&image, &other);
         assert!(result.is_err(), "{other:?} was accepted for {image}");
+    }
+}
+
+/// Directory of the toolchain bundles built from `images/toolchains/` for this test run, as OCI
+/// image layouts: `<name>@<version>/` each. `images/toolchains/build.sh` writes it.
+const BUNDLES: &str = "MICROBOX_L2_TOOLCHAINS";
+
+/// Hands out a bundle built from this checkout instead of a published one.
+#[derive(Debug)]
+struct LocalBundles(PathBuf);
+
+impl BundleFetcher for LocalBundles {
+    fn fetch(&self, _bundle: &ImageRef, dir: &Path) -> Result<(), VerifyError> {
+        let copied = Command::new("cp").arg("-R").arg(&self.0).arg(dir).status();
+        match copied {
+            Ok(status) if status.success() => Ok(()),
+            other => Err(VerifyError::new(format!("cp: {other:?}"))),
+        }
+    }
+}
+
+/// Stands in for the signature of a bundle built from this checkout: only `images.yml` on main
+/// can sign one. That `run()` insists on the real identity is shown by
+/// [`a_bundle_that_only_lacks_our_signature_is_refused_by_the_real_signature_check`].
+#[derive(Debug)]
+struct BuiltHere;
+
+impl ImageVerifier for BuiltHere {
+    fn verify(&self, _: &ImageRef, _: &SignatureIdentity) -> Result<(), VerifyError> {
+        Ok(())
+    }
+}
+
+/// The Python bundle built from this checkout, and a supply that pins exactly it.
+fn local_python() -> (Toolchain, ToolchainSupply) {
+    let root = PathBuf::from(std::env::var_os(BUNDLES).unwrap_or_else(|| {
+        panic!("{BUNDLES} is not set: build the bundles with images/toolchains/build.sh first")
+    }));
+    let layout = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("python@")
+        })
+        .unwrap_or_else(|| panic!("no python bundle in {}", root.display()));
+    let toolchain = Toolchain::parse(layout.file_name().unwrap().to_str().unwrap()).unwrap();
+    let index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(layout.join("index.json")).unwrap()).unwrap();
+    let digest = index["manifests"][0]["digest"].as_str().unwrap();
+    let pinned = PinnedToolchains::from_json(&format!(
+        r#"{{"toolchains": {{"python": {{"{}":
+            "ghcr.io/pmkdev/microbox-toolchain-python@{digest}"}}}}}}"#,
+        toolchain.version()
+    ))
+    .unwrap();
+    let supply = ToolchainSupply {
+        pinned,
+        verifier: Arc::new(BuiltHere),
+        fetcher: Arc::new(LocalBundles(layout)),
+    };
+    (toolchain, supply)
+}
+
+/// The lines the agent added to `file`, from the run's patch.
+fn added_lines(outcome: &RunOutcome, file: &str) -> Vec<String> {
+    assert_eq!(outcome.status, RunStatus::Succeeded, "{:?}", outcome.status);
+    let patch = std::fs::read_to_string(outcome.patch_file.as_ref().unwrap()).unwrap();
+    patch
+        .split("diff --git ")
+        .find(|part| part.starts_with(&format!("a/{file} ")))
+        .unwrap_or_else(|| panic!("{file} is not in the patch: {patch}"))
+        .lines()
+        .filter(|l| l.starts_with('+') && !l.starts_with("+++"))
+        .map(|l| l[1..].to_owned())
+        .collect()
+}
+
+#[test]
+fn a_box_has_the_python_bundle_only_when_the_run_asks_for_it_and_no_mount_more() {
+    // INV-04, INV-30. The same task in a box without and with the bundle, both offline.
+    let task = "awk '{print $1, $2, $3}' /proc/mounts > mounts.txt
+        command -v python3 > which.txt || echo none > which.txt";
+    let without_dir = Dir::new("no-toolchain");
+    let without = run_l2(request(&without_dir, task, &[]));
+    assert_eq!(added_lines(&without, "which.txt"), ["none"]);
+
+    let (python, supply) = local_python();
+    let dir = Dir::new("toolchain");
+    let mut with = request(&dir, task, &[]);
+    with.toolchains = supply;
+    with.policy.toolchains = vec![python.clone()];
+    let with = run_l2(with);
+    let home = format!("/opt/microbox/toolchains/python/{}", python.version());
+    assert_eq!(
+        added_lines(&with, "which.txt"),
+        [format!("{home}/bin/python3")]
+    );
+    assert_eq!(
+        added_lines(&with, "mounts.txt"),
+        added_lines(&without, "mounts.txt"),
+        "the toolchain added a mount"
+    );
+    let events = events(&with);
+    let copied = events
+        .iter()
+        .find(|e| e["type"] == "toolchain_copied")
+        .unwrap();
+    println!(
+        "copy time of {python}: {} ms for {} bytes",
+        copied["duration_ms"], copied["bytes"]
+    );
+}
+
+#[test]
+fn the_agent_uses_python_offline_and_cannot_change_it() {
+    let (python, supply) = local_python();
+    let home = format!("/opt/microbox/toolchains/python/{}", python.version());
+    let dir = Dir::new("toolchain-use");
+    // Each failure has its own exit code. The package is one the task makes itself: nothing is
+    // downloaded.
+    let task = format!(
+        r#"[ "$(id -un)" = agent ] || exit 11
+        [ "$(python3 -c 'import platform; print(platform.python_version())')" = {version} ] || exit 12
+        python3 -c 'import bz2, ctypes, lzma, readline, sqlite3, ssl, uuid, zlib' || exit 13
+        [ "$(bash -lc 'command -v python3')" = {home}/bin/python3 ] || exit 14
+        mkdir -p /tmp/pkg/greet && echo 'WORD = "hi"' > /tmp/pkg/greet/__init__.py
+        python3 -m venv /tmp/venv || exit 15
+        /tmp/venv/bin/pip --version || exit 16
+        echo 'import greet, unittest
+class T(unittest.TestCase):
+    def test_word(self): self.assertEqual(greet.WORD, "hi")' > /tmp/pkg/test_greet.py
+        (cd /tmp/pkg && /tmp/venv/bin/python -m unittest -q) || exit 17
+        [ -z "$(find /opt/microbox /etc/profile.d ! -user root)" ] || exit 21
+        [ -z "$(find /opt/microbox /etc/profile.d -writable ! -type l)" ] || exit 22
+        touch {home}/x && exit 23
+        echo x >> {home}/bin/python3 && exit 24
+        rm -f {home}/bin/python3 && exit 25
+        mv {home} /tmp/moved && exit 26
+        chmod -R u+w {home}/bin && exit 27
+        echo x >> /etc/profile.d/microbox-toolchains.sh && exit 28
+        [ -z "$(find {home} -perm /6000)" ] || exit 29
+        exit 0"#,
+        version = python.version()
+    );
+    let mut request = request(&dir, &task, &[]);
+    request.toolchains = supply;
+    request.policy.toolchains = vec![python];
+    let outcome = run_l2(request);
+    assert_eq!(outcome.status, RunStatus::Succeeded, "{:?}", outcome.status);
+}
+
+#[test]
+fn a_bundle_that_only_lacks_our_signature_is_refused_by_the_real_signature_check() {
+    // INV-04. The same bundle, digest and fetch as in the tests above, which run it; only the
+    // signature check is the real one, and nobody signed this build. Without that check the run
+    // would succeed.
+    let (python, supply) = local_python();
+    let dir = Dir::new("toolchain-unsigned");
+    let mut request = request(&dir, "true", &[]);
+    request.toolchains = ToolchainSupply {
+        verifier: Arc::new(CosignVerifier::new()),
+        ..supply
+    };
+    request.policy.toolchains = vec![python];
+
+    let outcome = run_l2(request);
+
+    assert!(
+        matches!(
+            outcome.status,
+            RunStatus::ToolchainRejected(ToolchainRejection::SignatureInvalid { .. })
+        ),
+        "{:?}",
+        outcome.status
+    );
+    assert_eq!(outcome.exit_code().code(), 11);
+    let events = events(&outcome);
+    assert!(events.iter().any(|e| e["type"] == "toolchain_rejected"));
+    let boxes = std::fs::read_dir(dir.0.join("state").join("boxes"))
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(boxes, 0, "a box was recorded for a refused bundle");
+}
+
+#[test]
+fn cosign_fetches_a_published_image_by_its_digest() {
+    // The fetch every bundle takes, against the registry, with the published microbox-base
+    // until a bundle is published: the blob under the pinned digest is the manifest, and every
+    // layer it names is there under its own digest.
+    let image = pinned().get(IMAGE).unwrap().clone();
+    let dir = Dir::new("fetch");
+    let layout = dir.0.join("layout");
+    CosignFetcher::new().fetch(&image, &layout).unwrap();
+    let blob = |digest: &str| {
+        let path = layout.join("blobs").join(digest.replace(':', "/"));
+        let sum = Command::new("sha256sum").arg(&path).output().unwrap();
+        let sum = String::from_utf8(sum.stdout).unwrap();
+        assert_eq!(
+            format!("sha256:{}", sum.split_whitespace().next().unwrap()),
+            digest
+        );
+        path
+    };
+    let manifest = std::fs::read(blob(image.digest())).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+    let layers = manifest["layers"].as_array().unwrap();
+    assert!(!layers.is_empty());
+    for layer in layers {
+        assert!(layer["mediaType"].as_str().unwrap().ends_with("gzip"));
+        blob(layer["digest"].as_str().unwrap());
     }
 }

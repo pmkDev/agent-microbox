@@ -524,6 +524,7 @@ mod tests {
         fn copy_in(
             &self,
             _id: &BoxId,
+            _what: crate::runtime::CopyIn<'_>,
             _archive: &mut dyn std::io::Read,
         ) -> Result<(), RuntimeError> {
             Ok(())

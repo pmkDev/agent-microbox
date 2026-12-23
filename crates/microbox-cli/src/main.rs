@@ -9,9 +9,10 @@ use std::process::ExitCode as ProcessExitCode;
 use std::sync::Arc;
 
 use microbox::{
-    BaseCommit, CosignVerifier, DEFAULT_HOOK_TIMEOUT, EventsReport, ExitCode, HostEnv, ImageChoice,
-    ImageRequest, Keepassxc, KvmProbe, Limits, PinnedImages, RunRequest, SecretProviders,
-    WorkspaceRequest, run, stop_all,
+    BaseCommit, CosignFetcher, CosignVerifier, DEFAULT_HOOK_TIMEOUT, EventsReport, ExitCode,
+    HostEnv, ImageChoice, ImageRequest, Keepassxc, KvmProbe, Limits, PinnedImages,
+    PinnedToolchains, RunRequest, SecretProviders, ToolchainSupply, WorkspaceRequest, run,
+    stop_all,
 };
 use microbox_microsandbox::MicrosandboxRuntime;
 
@@ -93,6 +94,14 @@ fn run_command(args: RunArgs) -> ExitCode {
         Ok(pinned) => pinned,
         Err(e) => return fail(args.json, ExitCode::InternalError, &e.to_string()),
     };
+    let toolchains = match PinnedToolchains::builtin() {
+        Ok(pinned) => ToolchainSupply {
+            pinned,
+            verifier: Arc::new(CosignVerifier::new()),
+            fetcher: Arc::new(CosignFetcher::new()),
+        },
+        Err(e) => return fail(args.json, ExitCode::InternalError, &e.to_string()),
+    };
     if let ImageChoice::Dev(reference) = &args.image {
         eprintln!(
             "microbox: WARNING: --dev-image {reference}: this image is NOT verified (no pinned \
@@ -128,6 +137,7 @@ fn run_command(args: RunArgs) -> ExitCode {
             worktrees_dir: std::env::temp_dir().join("microbox-worktrees"),
         },
         image,
+        toolchains,
     };
     let outcome = run(request, &runtime);
     if args.json {

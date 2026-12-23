@@ -16,6 +16,34 @@ The CLI image `ghcr.io/pmkdev/microbox-cli` (`images/cli/`) is not an agent imag
 - The CLI runs **every** command in the box through `/usr/local/bin/microbox-entrypoint`, also for exec-style calls that bypass the image entrypoint.
 - `microbox-claude` points `NODE_EXTRA_CA_CERTS` at the system bundle, because Claude Code ships its own CA store.
 
+## Toolchain bundles
+
+A toolchain bundle is one language's tools in one exact version, copied into a box next to the workspace ([ADR-0013](../docs/adr/0013-toolchain-bundles.md), [configuration](../docs/configuration.md#toolchains)). Each is a directory under `toolchains/`:
+
+| Bundle | Image | Content |
+|---|---|---|
+| `toolchains/python-3.13` | `ghcr.io/pmkdev/microbox-toolchain-python` | Python 3.13.18 with pip and venv, from the official `python` image that agent-microbox-platform builds on, and the Debian libraries it needs. No Tk, no C compiler. |
+
+What every bundle keeps to:
+
+- `Dockerfile` with `ARG NAME=<name>` and `ARG VERSION=<exact version>`. The build fails if the tools report another version.
+- The image is `FROM scratch` with **one** layer. Its root becomes `/opt/microbox/toolchains/<name>/<version>`; programs are in `bin/`.
+- It needs nothing of the box's image but glibc, and works read-only and offline.
+- Libraries from Debian packages come with the package's record in `var/lib/dpkg/status.d/<package>` and `etc/os-release`, so the scanner and the SBOM see them.
+- `smoke.sh` shows as the user `agent`, without a network, that the tools work.
+
+`toolchains/build.sh` builds a bundle, `toolchains/check.sh` checks its shape and runs `smoke.sh` in `microbox-base`, `toolchains/scan.sh` scans it with Grype. A HIGH or CRITICAL vulnerability with a fix fails the job; an exception goes into `.grype.yaml` in the repository root with its reason.
+
+### Adding a bundle or a version
+
+A digest exists only after a publish on `main`, so this takes two tickets, each with its own pull request:
+
+1. **Ticket "add":** add the directory and its name to the matrix of `toolchains` and of `publish-toolchains` in `images.yml` (an L1 test compares them). Review: the source is an official image pinned by digest or a download checked against a pinned hash; nothing is fetched at run time; the list of libraries is what the tools need; the scan is clean.
+2. **After the merge** `images.yml` publishes and signs the bundle and writes its digest to the job summary. A new package on GHCR starts out private: the maintainer makes it public once, or no host can fetch it.
+3. **Ticket "pin", blocked by the first:** add the line from the job summary to [`toolchain-digests.json`](toolchain-digests.json). Review: the digest is the one of the job summary, and `cosign verify` accepts it with the identity [below](#release), and an L2 test runs the published bundle in a box.
+
+A new version of a toolchain with a pinned one keeps the old directory until no consumer names the old version. Removing a version from `toolchain-digests.json` ends its use with the next release.
+
 ## Checks
 
 | Script | Proves |
@@ -30,9 +58,9 @@ The `runtime-ca` job in `.github/workflows/images.yml` checks INV-15 against rea
 
 `.github/workflows/images.yml`:
 
-- Pull requests: build and check only. No push, no signing, no OIDC token. A pull request into `main` that touches neither `images/`, the workflow nor [`.github/scripts/image-changes.sh`](../.github/scripts/image-changes.sh) builds nothing; every other pull request, and any doubt about the changed files, builds.
-- The job `images` reports on every pull request, so it can be a required check: it passes when the images were built and passed their checks, or when none is affected. A failed, cancelled or unexpectedly skipped build fails it.
-- `main` (changes under `images/`) and manual dispatch on `main`: build, check, push, SBOM (SPDX) and provenance attestations, keyless cosign signature. The job summary lists the digest references to pin in the CLI.
+- Pull requests: build and check only. No push, no signing, no OIDC token. A pull request into `main` that touches neither `images/`, a root `.gitattributes` (it can change the scripts' line endings) or `.grype.yaml`, the workflow nor [`.github/scripts/image-changes.sh`](../.github/scripts/image-changes.sh) builds nothing; every other pull request, and any doubt about the changed files, builds.
+- The job `images` reports on every pull request, so it can be a required check: it passes when the images and toolchain bundles were built and passed their checks, or when none is affected. A failed, cancelled or unexpectedly skipped build fails it.
+- `main` (changes under `images/`, to `.gitattributes`, `.grype.yaml` or the workflow) and manual dispatch on `main`: build, check, push, SBOM (SPDX) and provenance attestations, keyless cosign signature. The job summary lists the digest references to pin in the CLI.
 
 Signature identity the CLI verifies (INV-02):
 
@@ -82,6 +110,8 @@ docker build -t microbox-base:dev images/base
 docker build --build-arg BASE_IMAGE=microbox-base:dev -t microbox-claude:dev images/claude
 images/check-no-login-state.sh microbox-claude:dev
 images/check-ca-trust.sh microbox-claude:dev
+images/toolchains/build.sh python-3.13 microbox-toolchain:dev      # prints python@3.13.18
+images/toolchains/check.sh python-3.13 microbox-toolchain:dev python@3.13.18 microbox-base:dev
 ```
 
-Locally built images are unsigned; the CLI boots them only with `--dev-image`.
+Locally built images are unsigned; the CLI boots them only with `--dev-image`. There is no such option for a toolchain bundle; the L2 tests use a locally built one through the library (`MICROBOX_L2_TOOLCHAINS`, see `.github/workflows/l2.yml`).

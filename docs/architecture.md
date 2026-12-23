@@ -15,6 +15,7 @@ Run any coding agent on real tasks with full permissions while guaranteeing, fro
 │   ├─ policy loader     profiles + .microbox.toml from the base commit  │
 │   ├─ secret providers  env | keepassxc   → values held in memory only  │
 │   ├─ image verifier    pinned digest + cosign identity                 │
+│   ├─ toolchains        pinned, signed bundles, fetched and checked     │
 │   ├─ workspace         clean worktree of the base commit, copied in    │
 │   ├─ login-state scan  workspace copy (host) and image (in the box)    │
 │   ├─ hooks             pre-start, on-violation (external commands)     │
@@ -29,6 +30,7 @@ Run any coding agent on real tasks with full permissions while guaranteeing, fro
 │  ┌─────┴──────────────── box (microVM, untrusted) ──────────────────┐  │
 │  │ agent image (e.g. microbox-claude), agent with full permissions  │  │
 │  │ /workspace   copy of the workspace on the VM disk (no host mount)│  │
+│  │ /opt/microbox/toolchains   copies of the bundles, root's         │  │
 │  │ env: placeholders only                                           │  │
 │  └──────────────────────────────────────────────────────────────────┘  │
 └────────────────────────────────────────────────────────────────────────┘
@@ -43,7 +45,7 @@ Besides allowed hostnames, a profile may open one host service: one TCP port on 
 
 | Crate | Role |
 |---|---|
-| `crates/microbox` | Library. Main seam: `run(RunRequest, &dyn SandboxRuntime) -> RunOutcome`. Everything on the host: `policy`, `secrets`, `image`, `workspace`, `patch`, `hooks`, `events`, `lifecycle`, `limits`, `login_state`, `owner_lock`, `preflight`, and the `SandboxRuntime` interface (`runtime.rs`). No runtime types. |
+| `crates/microbox` | Library. Main seam: `run(RunRequest, &dyn SandboxRuntime) -> RunOutcome`. Everything on the host: `policy`, `secrets`, `image`, `toolchain`, `workspace`, `patch`, `hooks`, `events`, `lifecycle`, `limits`, `login_state`, `owner_lock`, `preflight`, and the `SandboxRuntime` interface (`runtime.rs`). No runtime types. |
 | `crates/microbox-microsandbox` | The microsandbox adapter, `MicrosandboxRuntime: SandboxRuntime`. Only `src/sdk.rs` uses SDK types; `plan.rs` (`BoxPlan`), `guest.rs` (fixed commands, box names and paths) and `secret_log.rs` are plain data and L1-tested. |
 | `crates/microbox-cli` | The `microbox` binary: argument parsing (standard library only), `--json` output, exit codes. A thin shell over `run()`, `stop_all()` and `EventsReport`, wired to the adapter. |
 
@@ -56,7 +58,7 @@ Synchronous, `Sync` (the host watches limits while `exec` runs on another thread
 | `version()` | Version of the installed runtime, compared with the pinned one in preflight. |
 | `start(&BoxSpec)` | Boots the box, returns a `BoxId`. |
 | `login_state(&BoxId)` | Agent login state in the image, found as root right after start. |
-| `copy_in(&BoxId, &mut dyn Read)` | Streams the workspace tar archive into the box. |
+| `copy_in(&BoxId, CopyIn, &mut dyn Read)` | Streams a tar archive into the box: a toolchain bundle or the workspace. The only way host files reach a box. |
 | `exec(&BoxId, &AgentCommand, &Activity)` | Runs the task, reports signs of life through `Activity`, returns when the agent exits or the box is destroyed. |
 | `collect_patch(&BoxId, limit_bytes)` | Untrusted patch bytes, at most `limit_bytes + 1` read. |
 | `runtime_log(&BoxId)` | Host-side runtime log lines (read before destroy). |
@@ -70,18 +72,18 @@ Synchronous, `Sync` (the host watches limits while `exec` runs on another thread
 
 1. **Event file**: `<events_dir>/<run_id>.jsonl` is created first, never overwritten. A run that cannot record events starts no box (`internal_error`, 1). The run id is `YYYYMMDDTHHMMSSZ-<16 hex>`.
 2. **Dev-image gate**: `--dev-image` with the `CI` variable set is refused before anything else (`image_rejected`, 9). Any other `--dev-image` run tags every event with `dev_image: true`.
-3. **Resolve policy**: the selected profiles (`offline`, `llm-anthropic` and `amp-forwarder`, compiled into the binary from `profiles/`) are merged with the project policy. With `--base <rev>` the project policy is read from that commit object with git plumbing (`rev-parse`, `ls-tree`, `cat-file`), never from a working tree or the index; without `--base` no project policy applies. Validation is default-deny, hostname rules only, a `reason` on every entry, no token-shaped strings (`policy_rejected`, 4; no `run_started` is written then). The run records `run_started` with the effective policy.
+3. **Resolve policy**: the selected profiles (`offline`, `llm-anthropic` and `amp-forwarder`, compiled into the binary from `profiles/`) are merged with the project policy. With `--base <rev>` the project policy is read from that commit object with git plumbing (`rev-parse`, `ls-tree`, `cat-file`), never from a working tree or the index; without `--base` no project policy applies. Validation is default-deny, hostname rules only, a `reason` on every entry, no token-shaped strings (`policy_rejected`, 4; no `run_started` is written then). The run records `run_started` with the effective policy, then looks up each toolchain it names in the pinned bundles: a version that is not there ends the run and lists the available ones (`toolchain_rejected`, 11).
 4. **Preflight**: `/dev/kvm` must exist and open read-write, and `SandboxRuntime::version()` must equal the pinned version `0.8.4` exactly (`preflight_failed`, 3). No flag, variable or option skips it (INV-01, INV-03, [ADR-0007](adr/0007-no-kvm-no-box.md)).
 5. **Load secrets**: each secret reference of the effective policy goes through its provider (`env` or `keepassxc`, or the host's `--secret-source` override), after preflight so no password is asked on an unfit host. Each value gets a fresh per-run placeholder. A failure ends the run as `policy_rejected` (4). From here, every event, hook input, error message and the returned outcome pass the redactor, which knows every loaded value (INV-22).
 6. **Verify image**: the image name (default `microbox-claude`) is looked up in the digests pinned in `images/image-digests.json` (compiled in), and `cosign verify` checks the signature identity (`SIGNATURE_IDENTITY`: `images.yml` on `main`, GitHub OIDC issuer) for exactly that digest. The verdict is an `image_verified`, `image_unverified` (`--dev-image`) or `image_rejected` event (`image_rejected`, 9).
-7. **Clean up leftovers**: boxes recorded in the state directory whose run no longer holds them, and boxes the runtime reports through `SandboxRuntime::leftovers()`, are destroyed before this run starts its own box. A leftover that cannot be destroyed ends the run (`internal_error`, 1). Details in "Host state and cleanup".
+7. **Clean up leftovers, then fetch the toolchains**: boxes recorded in the state directory whose run no longer holds them, and boxes the runtime reports through `SandboxRuntime::leftovers()`, are destroyed before this run starts its own box. A leftover that cannot be destroyed ends the run (`internal_error`, 1). What a killed run fetched is removed too. Details in "Host state and cleanup". Then each toolchain bundle of this run is checked like the image ([ADR-0013](adr/0013-toolchain-bundles.md)): `cosign verify` with the same identity, `cosign save` into `<state_dir>/toolchains/<run_id>`, and the host's own comparison of manifest and layer with the pinned digest. The directory is removed at once; the run keeps the checked archive as an open file. The verdict is a `toolchain_verified` or `toolchain_rejected` event (11).
 8. **Wait for a slot**: at most `parallel_boxes` (default 2) boxes run on a host; further runs wait for a free `slots/<n>.lock`. Worktrees of dead runs are removed.
 9. **Workspace**: the base revision is resolved to a commit id and a detached worktree is added at `<tmp>/microbox-worktrees/<run_id>` (git CLI, hooks and fsmonitor disabled, `GIT_DIR`-style variables ignored; the revision is `--base`, default `HEAD` of the current repository). Only tracked files of the commit exist there: never untracked or uncommitted files of the developer's checkout (INV-30). The worktree is guarded by `<run_id>.lock` for as long as it exists.
 10. **Login-state scan of the workspace**: the worktree is scanned on the host for agent login state (INV-24). A finding ends the run before any box exists (`login_state_found`, 10).
 11. **Hook `pre-start`**: each hook gets the `run_started` record on stdin. Exit 2 blocks; any other failure or a timeout blocks too (fail closed, INV-13). Hooks come only from profiles and the base-commit project policy. `hook_blocked`, 8; no box was started.
 12. **Start box**: the setup limit starts (default 10 min; it covers steps 12 to 14, never the agent's wall clock). `start(&BoxSpec)` with the verified image, egress policy (TLS interception on for allowed hostnames), secret bindings and limits; no host mounts. The run records the box in the state directory (`boxes/<run_id>.box`, locked) and guards it so that every later exit path destroys it. A start that returns after the setup limit ran out is destroyed at once (`limit_reached`, 5).
-13. **Login-state scan of the image**: `login_state()` scans the booted box as root. A finding ends the run before the workspace goes in and before the agent runs; the box is destroyed (`login_state_found`, 10).
-14. **Copy-in**: the workspace is streamed in as a tar archive (ADR-0009). Steps 13 and 14 run under the setup limit: when it runs out, the run reads the runtime log, destroys the box (which makes the step return) and records `limit_reached` with `limit: "setup"` (5, no patch).
+13. **Login-state scan of the image**: `login_state()` scans the booted box as root. A finding ends the run before anything is copied in and before the agent runs; the box is destroyed (`login_state_found`, 10).
+14. **Copy-in**: each verified toolchain bundle is streamed into its own directory below `/opt/microbox/toolchains` (`toolchain_copied` event with size and duration). Then the workspace is streamed in as a tar archive (ADR-0009). Steps 13 and 14 run under the setup limit: when it runs out, the run reads the runtime log, destroys the box (which makes the step return) and records `limit_reached` with `limit: "setup"` (5, no patch).
 15. **Run the agent**: `exec` runs the task with the placeholder environment. The host supervises it: when the wall-clock or idle limit runs out, the run reads the runtime log, destroys the box and records `limit_reached` (5, no patch); `microbox stop --all` ends the run as `internal_error` (1). A non-zero agent exit ends it as `agent_failed` (7).
 16. **Collect patch**: only after the agent exited 0, never after a limit. The adapter produces `git diff --binary` inside the box against the copy-in baseline and returns at most `patch_bytes + 1` bytes of untrusted data.
 17. **Record egress events**: the runtime log (and the secret violations) are turned into `denial`, `egress_allowed` and `secret_violation` events (INV-50). A log that cannot be read ends the run as `internal_error` (1).
@@ -102,6 +104,7 @@ A killed CLI must leave nothing behind past the next run (INV-23, INV-42). Per-r
 | Box record | `<state_dir>/boxes/<run_id>.box`, locked by its run | Next run (step 7), `stop --all` |
 | Parallel slot | `<state_dir>/slots/<n>.lock` | Released with the lock |
 | Worktree | `<tmp>/microbox-worktrees/<run_id>` and `<run_id>.lock` | The run, or the next run (step 8) |
+| Fetched bundles | `<state_dir>/toolchains/<run_id>` and `<run_id>.lock` | The run right after the check, or the next run (step 7) |
 | Box runtime home | `<microsandbox home>/mb/<id>` and `<id>.lock` | `destroy`, or the next run through `leftovers()` (step 7) |
 
 `<state_dir>` is `$XDG_STATE_HOME/microbox`, else `~/.local/state/microbox`, or `--state-dir`. Every run on a host and `stop --all` must use the same one. `stop --all` renames each record to `<run_id>.stopping`, destroys the box and removes the record; the owning run sees the missing record and ends as `internal_error`. A box that cannot be destroyed stays tracked.
@@ -115,8 +118,9 @@ One JSONL file per run, produced on the host only; nothing the guest writes beco
 ```
 runtime.log ──► RuntimeLogParser ──► denial, egress_allowed ──┐
 adapter: secret violations ───────► secret_violation ─────────┤
-run(): run_started, image_*, login_state_found, hook_result,  ├─► EventLog ──► redactor ──► <run_id>.jsonl
-       limit_reached, patch_rejected, run_finished ───────────┘
+run(): run_started, image_*, toolchain_*, hook_result,        ├─► EventLog ──► redactor ──► <run_id>.jsonl
+       login_state_found, limit_reached, patch_rejected,      │
+       run_finished ──────────────────────────────────────────┘
 ```
 
 - `RuntimeLogParser` (`events/runtime_log.rs`) accepts a runtime-log line only when its whole structure matches a known format of microsandbox 0.8.4, so a guest cannot forge an event by planting text in a name or address. The adapter finds the secret violations in the same log (`WARN … secrets::handler: secret violation`, only for the box's own secrets and placeholders).
@@ -131,11 +135,12 @@ run(): run_started, image_*, login_state_found, hook_result,  ├─► EventLog
 - **Start**: `BoxPlan` (plain data) translates the `BoxSpec`: egress default deny plus one exact domain allow rule per allowed hostname (DNS for other names is denied, INV-14), for a host service one TCP allow rule for the runtime's host group on its port only, with interception on that port and its CA trusted for the upstream `host.microsandbox.internal` only (ADR-0012; the CA file is checked for a PEM certificate and no private key before the box is created), TLS interception whenever a hostname is allowed, a host service is open or a secret is bound (INV-15), each secret with placeholder, value, bound hosts and header fields, vCPUs, memory, root disk, egress bandwidth, and a runtime-side lifetime of setup + wall clock + 60 s as a backstop (the runtime counts from boot, the host's wall clock from the agent's start). The box is `ephemeral` and its runtime logs at `debug`. Box ids are sandbox names `microbox-<16 hex>`; any other id is refused, so a state-directory record cannot point the adapter elsewhere.
 - **Per-box runtime home**: each box has its own `<microsandbox home>/mb/<id>` (catalog database, sandbox directory, logs, TLS CA; the image cache and runtime binaries are shared), because the runtime persists secret values in its catalog. `destroy` force-stops and removes the sandbox through the SDK, then removes the whole home (INV-23). A box whose home no longer exists counts as destroyed. `runtime_log` reads `<box home>/sandboxes/<name>/logs/runtime.log`.
 - **Guest side**, all commands fixed scripts that interpolate no run input:
-  - `copy_in` streams the tar archive into a root-only `/var/lib/microbox/base.tar` (the baseline) and unpacks it into `/workspace`, owned by `agent`.
-  - `exec` runs `/usr/local/bin/microbox-entrypoint /bin/sh -c <task>` in `/workspace` with the placeholder environment. Output only counts as activity for the idle limit and is not kept.
+  - `copy_in` of a toolchain unpacks the gzip tar archive into `/opt/microbox/toolchains/<name>/<version>`, gives it to root, removes set-id bits and write access for others, fails on special files, and writes `/etc/profile.d/microbox-toolchains.sh`, which puts every `bin` there on `PATH`.
+  - `copy_in` of the workspace streams the tar archive into a root-only `/var/lib/microbox/base.tar` (the baseline) and unpacks it into `/workspace`, owned by `agent`.
+  - `exec` runs `/usr/local/bin/microbox-entrypoint /bin/sh -c <task>` in `/workspace` with the placeholder environment; in a box with toolchains a fixed wrapper reads the profile script first. Output only counts as activity for the idle limit and is not kept.
   - `collect_patch` runs as root: it rebuilds the baseline in a git directory outside the workspace (`GIT_CONFIG_NOSYSTEM`, hooks off), stages the workspace and prints `git diff --cached --binary --no-ext-diff --no-textconv` against it. The agent's own `.git` plays no part.
   - `login_state` runs one `find` over the root filesystem (`/proc`, `/sys`, `/dev` and `/.msb` excluded) for the rules of `login_state.rs`.
-- **Contract test** (`tests/contract.rs`, L2): drives the adapter against the real runtime with a plain alpine image pinned by digest. It asserts each denial event, the allowed intercepted HTTPS request, blocked non-DNS UDP, the secret violation, placeholder-only guest environment (also `/proc/1/environ` and every process, read as root), substitution only for the bound host and header (against a test-owned HTTPS echo endpoint on the host, reached through the test-only `MicrosandboxRuntime::with_host_upstream`), the image login-state scan against planted files, the properties of `/.msb`, an unchanged host worktree and no secret residue after destroy. A second box, built on the production path from a profile with a host service, proves that the box reaches that port only (another loopback port stays denied), that a leaf from another CA fails, and that a placeholder sent there is blocked, not substituted (ADR-0012). The two boxes run one after the other.
+- **Contract test** (`tests/contract.rs`, L2): drives the adapter against the real runtime with a plain alpine image pinned by digest. It asserts each denial event, the allowed intercepted HTTPS request, blocked non-DNS UDP, the secret violation, placeholder-only guest environment (also `/proc/1/environ` and every process, read as root), substitution only for the bound host and header (against a test-owned HTTPS echo endpoint on the host, reached through the test-only `MicrosandboxRuntime::with_host_upstream`), the image login-state scan against planted files, the properties of `/.msb`, a toolchain copy that adds no mount and belongs to root whatever its archive says, an unchanged host worktree and no secret residue after destroy. A second box, built on the production path from a profile with a host service, proves that the box reaches that port only (another loopback port stays denied), that a leaf from another CA fails, and that a placeholder sent there is blocked, not substituted (ADR-0012). The two boxes run one after the other.
 
 ## Trust model
 
@@ -145,7 +150,7 @@ See [ADR-0001](adr/0001-the-box-is-the-boundary.md) and [SECURITY_INVARIANTS.md]
 |---|---|
 | Agent, model output, everything in the box | none |
 | Content the agent reads (code, issues, web, registries) | none |
-| Agent images | only when signed and pinned |
+| Agent images, toolchain bundles | only when signed and pinned |
 | Profiles and project policy | only as reviewed on `main` / the base commit |
 | CLI and runtime on the host | trusted computing base |
 | Model provider | an egress destination; its credential is a placeholder |
@@ -154,6 +159,8 @@ See [ADR-0001](adr/0001-the-box-is-the-boundary.md) and [SECURITY_INVARIANTS.md]
 ## Images
 
 `microbox-base` → `microbox-claude` (PoC); `microbox-codex` and project images come after the PoC. Built, signed (keyless cosign, SBOM and provenance) and published by `.github/workflows/images.yml` to `ghcr.io/pmkdev/`. The CLI boots only digests listed in `images/image-digests.json` (compiled in) whose signature identity checks out (step 6). See [ADR-0008](adr/0008-signed-layered-images.md).
+
+Toolchain bundles (`images/toolchains/`, today Python) are built, scanned, signed and published by the same workflow and pinned in `images/toolchain-digests.json`. See [ADR-0013](adr/0013-toolchain-bundles.md) and [images/README.md](../images/README.md#toolchain-bundles).
 
 Box start contract: images start as root; `/usr/local/bin/microbox-entrypoint` adds the runtime CA (`/.msb/tls/ca.pem`, present only with TLS interception) to the system trust store and drops to the unprivileged user `agent` before running the command. The adapter runs every command it starts for the agent through this entrypoint. Details, checks and the signature identity: [images/README.md](../images/README.md).
 
@@ -174,7 +181,7 @@ The image contains only the CLI. Where it runs, the consumer provides KVM, the m
 | Layer | Needs | Runs |
 |---|---|---|
 | L1 unit | nothing | every push and pull request (`.github/workflows/ci.yml`: format, clippy, `cargo test --locked`). Includes the architecture test and the L1 tests of the CLI binary (`tests/cli.rs`) |
-| L2 integration | KVM, microsandbox 0.8.4, cosign | `main` and every PR (`.github/workflows/l2.yml`), GitHub-hosted `ubuntu-latest`; fails without KVM. Three jobs: `contract` (`cargo test -p microbox-microsandbox --features l2 --test contract`), `run-l2` (`--test run_l2`: `run()` with the adapter and the pinned, signed images, verified with the real `CosignVerifier`, including a killed CLI whose box home and worktree the next run removes) and `binary-l2` (`cargo test -p microbox-cli --features l2`: the real binary, a malicious agent that tries to break out, and one run per exit code a KVM host can produce) |
+| L2 integration | KVM, microsandbox 0.8.4, cosign | `main` and every PR (`.github/workflows/l2.yml`), GitHub-hosted `ubuntu-latest`; fails without KVM. Three jobs: `contract` (`cargo test -p microbox-microsandbox --features l2 --test contract`), `run-l2` (`--test run_l2`: `run()` with the adapter and the pinned, signed images, verified with the real `CosignVerifier`, including a killed CLI whose box home and worktree the next run removes, and an agent that uses the Python bundle built from the checkout) and `binary-l2` (`cargo test -p microbox-cli --features l2`: the real binary, a malicious agent that tries to break out, and one run per exit code a KVM host can produce) |
 | L3 end-to-end | KVM + model credential | `main` and manual dispatch, behind a protected environment (`.github/workflows/l3.yml`, environment `e2e`). Claude Code in `microbox-claude` solves the tasks stored as data in `tests/l3/tasks/` on fixture repositories in `tests/l3/fixtures/`; the patch is applied in a clean checkout and the task's checks run there, in a separate job on a fresh runner that never had the token (agent code must never share a runner with it). `cargo test -p microbox-cli --features l3 --test l3`, then `--test l3_checks`; the L1 test `l3_tasks` proves every task against a known-good patch |
 
 Not a test: the deny-by-default loop on a real task of another repository runs through `.github/workflows/loop.yml` (manual dispatch on `main`, environment `e2e`); see [loop.md](loop.md).

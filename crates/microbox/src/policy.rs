@@ -28,6 +28,7 @@ pub use secret::{SecretEntry, SecretSource};
 
 use crate::hooks::{HookCommand, HookKind, Hooks};
 use crate::limits::Limits;
+use crate::toolchain::Toolchain;
 use limits::LimitSetting;
 
 /// File name of the project policy in a consuming repository.
@@ -92,6 +93,36 @@ pub struct AllowEntry {
     pub origin: String,
 }
 
+/// One toolchain of the run (INV-04).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolchainEntry {
+    pub toolchain: Toolchain,
+    /// Always present in a project policy; the caller of a run gives none.
+    pub reason: Option<String>,
+    /// Who picked it: `caller` or `project`.
+    pub origin: String,
+}
+
+impl Serialize for ToolchainEntry {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct View<'a> {
+            name: &'a str,
+            version: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            reason: &'a Option<String>,
+            origin: &'a str,
+        }
+        View {
+            name: self.toolchain.name(),
+            version: self.toolchain.version(),
+            reason: &self.reason,
+            origin: &self.origin,
+        }
+        .serialize(serializer)
+    }
+}
+
 /// A reviewed policy building block from `profiles/*.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
@@ -147,11 +178,13 @@ impl Profile {
 
 /// The project policy of a consuming repository (`.microbox.toml`).
 ///
-/// It can select profiles, narrow them (`egress.exclude`) and add allow entries with a reason. It
-/// has no way to remove a restriction a profile sets (INV-12).
+/// It can select profiles, narrow them (`egress.exclude`), add allow entries with a reason and
+/// pick toolchains with a reason. It has no way to remove a restriction a profile sets, or to
+/// say where a toolchain comes from (INV-12, INV-04).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectPolicy {
     profiles: Vec<String>,
+    toolchains: Vec<ToolchainEntry>,
     egress_allow: Vec<AllowEntry>,
     egress_exclude: Vec<Hostname>,
     secrets: Vec<SecretEntry>,
@@ -208,8 +241,10 @@ impl ProjectPolicy {
             ));
         }
         let limits = limits::settings(origin, "project", file.limits)?;
+        let toolchains = schema::toolchains(origin, file.toolchains)?;
         Ok(Self {
             profiles: file.profiles,
+            toolchains,
             egress_allow,
             egress_exclude,
             secrets,
@@ -242,6 +277,8 @@ pub struct PolicyRequest {
     pub profiles: Vec<String>,
     /// The base commit to read the project policy from. `None`: no project policy.
     pub base: Option<BaseCommit>,
+    /// Toolchains the caller of the run asks for, next to those of the project policy.
+    pub toolchains: Vec<Toolchain>,
 }
 
 /// The rules one run is held to: profiles merged with the project policy.
@@ -259,6 +296,7 @@ pub struct EffectivePolicy {
     hooks: Hooks,
     /// Limits set by the profiles and the project policy, the last setting of each limit.
     limits: Vec<LimitSetting>,
+    toolchains: Vec<ToolchainEntry>,
     project_policy: Option<ProjectPolicyRef>,
 }
 
@@ -268,13 +306,45 @@ struct ProjectPolicyRef {
 }
 
 impl EffectivePolicy {
-    /// Reads the project policy from the base commit, if any, and merges it with the profiles.
+    /// Reads the project policy from the base commit, if any, and merges it with the profiles
+    /// and the caller's toolchains.
     pub fn resolve(request: &PolicyRequest) -> Result<Self, PolicyError> {
         let project = match &request.base {
             Some(base) => ProjectPolicy::from_base_commit(base)?,
             None => None,
         };
-        Self::build(&request.profiles, project.as_ref())
+        let mut policy = Self::build(&request.profiles, project.as_ref())?;
+        for toolchain in &request.toolchains {
+            policy.add_toolchain(toolchain)?;
+        }
+        Ok(policy)
+    }
+
+    /// Adds a toolchain the caller asks for. A box holds one version of a toolchain, so another
+    /// version than the one already picked is an error: neither wins silently.
+    fn add_toolchain(&mut self, toolchain: &Toolchain) -> Result<(), PolicyError> {
+        let picked = self
+            .toolchains
+            .iter()
+            .find(|e| e.toolchain.name() == toolchain.name());
+        match picked {
+            Some(entry) if entry.toolchain == *toolchain => Ok(()),
+            Some(entry) => Err(invalid(
+                "toolchains",
+                format!(
+                    "the caller asks for `{toolchain}`, but `{}` is already picked by: {}",
+                    entry.toolchain, entry.origin
+                ),
+            )),
+            None => {
+                self.toolchains.push(ToolchainEntry {
+                    toolchain: toolchain.clone(),
+                    reason: None,
+                    origin: "caller".to_owned(),
+                });
+                Ok(())
+            }
+        }
     }
 
     /// Merges the selected profiles (command line first, then the project policy's) with the
@@ -425,6 +495,7 @@ impl EffectivePolicy {
             secrets,
             hooks,
             limits: limit_settings,
+            toolchains: project.map(|p| p.toolchains.clone()).unwrap_or_default(),
             project_policy: project.map(|p| ProjectPolicyRef {
                 commit: p.commit.clone(),
             }),
@@ -470,6 +541,11 @@ impl EffectivePolicy {
         limits::apply(&self.limits, base)
     }
 
+    /// The toolchains of the run, at most one version of each.
+    pub fn toolchains(&self) -> &[ToolchainEntry] {
+        &self.toolchains
+    }
+
     /// The commit the project policy was read from, if a project policy applies.
     pub fn project_policy_commit(&self) -> Option<&str> {
         self.project_policy.as_ref()?.commit.as_deref()
@@ -491,6 +567,8 @@ impl Serialize for EffectivePolicy {
             hooks: &'a Hooks,
             #[serde(skip_serializing_if = "<[LimitSetting]>::is_empty")]
             limits: &'a [LimitSetting],
+            #[serde(skip_serializing_if = "<[ToolchainEntry]>::is_empty")]
+            toolchains: &'a [ToolchainEntry],
         }
         View {
             profiles: &self.profiles,
@@ -501,6 +579,7 @@ impl Serialize for EffectivePolicy {
             secrets: &self.secrets,
             hooks: &self.hooks,
             limits: &self.limits,
+            toolchains: &self.toolchains,
         }
         .serialize(serializer)
     }

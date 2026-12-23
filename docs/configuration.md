@@ -101,6 +101,10 @@ exclude = []                   # hostnames to remove from the selected profiles
 wall_clock = { value = "60m", reason = "full integration suite" }   # raise: reason required
 idle = "2m"                                                         # narrow: no reason needed
 
+[toolchains.python]
+version = "3.13.18"
+reason = "runs the test suite"
+
 [secrets.EXAMPLE_TOKEN]
 source = "env:CI_EXAMPLE_TOKEN"
 hosts = ["index.crates.io"]
@@ -118,11 +122,12 @@ pre_start = [
 | `profiles` | array of profile names | Profiles to merge, after those given with `--profile`. An unknown name is rejected (exit 4). |
 | `egress.allow` | array of `{ host, reason }` | Additional hostnames. `reason` is required and non-empty. |
 | `egress.exclude` | array of hostnames | Narrows the selected profiles: removes these hostnames. Each must be allowed by a selected profile and must not also be in `egress.allow`. |
-
-A project policy has no `host_service` key ([Host service](#host-service)).
 | `hooks.pre_start`, `hooks.on_violation` | array of `{ command }` | Hooks, see [Hooks](#hooks). |
 | `limits.<name>` | value, or `{ value, reason }` | Sets one limit, see [Default limits](#default-limits). |
+| `toolchains.<name>` | `{ version, reason }` | Copies one toolchain into the box, see [Toolchains](#toolchains). Both keys are required. |
 | `secrets.<NAME>` | table | An additional secret binding, see [Secrets](#secrets). |
+
+A project policy has no `host_service` key ([Host service](#host-service)).
 
 ### Merging
 
@@ -133,6 +138,7 @@ A project policy has no `host_service` key ([Host service](#host-service)).
 5. Limits start from the defaults; each profile's `[limits]`, then the project policy's, replaces the value in force. Raising a value above the one in force (the default, or what a profile set) needs a non-empty `reason`, so a project policy cannot undo a profile's narrowing without one (INV-12). `run_started` lists the resulting settings under `policy.limits` (`limit`, `value` with durations in ms, `reason` if given, `origin`); the key is absent when no policy sets a limit.
 6. TLS interception is enabled whenever the result allows at least one hostname or opens a host service (INV-15, ADR-0010, ADR-0012). There is no key to turn it off.
 7. Secrets of all selected profiles are combined (first definition of a name wins). Hosts that `egress.exclude` removed are removed from the profiles' secret bindings too; a binding left without hosts is dropped. The project policy's secrets are added; a project secret may not redefine a profile's secret and may only bind hosts the merged policy allows.
+8. Toolchains: the project policy's, then those from `--toolchain`. The same toolchain in the same version counts once; in two versions it is rejected, so neither side wins silently.
 
 A project policy can only select profiles, narrow them and add entries with a `reason` (INV-12). It has no key that removes a profile's restrictions or changes TLS interception or DNS behaviour.
 
@@ -198,7 +204,7 @@ on_violation = [
 
 | Event | Runs | Receives on stdin | Effect |
 |---|---|---|---|
-| `pre_start` | after preflight, secrets and image checks, cleanup of leftovers, the parallel slot, workspace creation and the login-state scan of the workspace; before the box starts | the `run_started` record | may block the start |
+| `pre_start` | after preflight, secrets and image check, cleanup of leftovers, toolchain checks, the parallel slot, workspace creation and the login-state scan of the workspace; before the box starts | the `run_started` record | may block the start |
 | `on_violation` | once per `denial` and `secret_violation` record, after the box is destroyed so a hook never delays its teardown | that record | notify only |
 
 The TOML keys are `pre_start` and `on_violation`; `hook_result` events and messages call them `pre-start` and `on-violation`.
@@ -259,6 +265,9 @@ Types, in the order a run normally writes them:
 | `run_started` | `policy` (the effective policy, see below), `cli_version`, `pinned_runtime_version` |
 | `image_verified` | `image` (the pinned `<repository>@sha256:<hex>` the box boots), `identity`, `issuer` (the signature identity that was checked) |
 | `image_unverified` | `image` (the `--dev-image` reference, booted without verification) |
+| `toolchain_verified` | `toolchain` (`<name>@<version>`), `bundle` (the pinned `<repository>@sha256:<hex>`), `identity`, `issuer`: one per toolchain, before the box starts |
+| `toolchain_rejected` | `toolchain`, `reason`: a version that is not pinned, or a bundle that was refused. No box was started |
+| `toolchain_copied` | `toolchain`, `bytes` (size of the compressed archive), `duration_ms`: one per toolchain, once it is in the box |
 | `image_rejected` | `image` (as requested: pinned name or dev reference), `reason` |
 | `login_state_found` | `location` (`workspace` or `image`), `paths` (relative paths in the workspace, absolute guest paths in the image; at most 20, then `… and N more`): agent login state found before the agent ran (INV-24, see [Login state](#login-state)) |
 | `hook_result` | `hook` (`pre-start` or `on-violation`), `command` (argv), `origin` (`profile:<name>` or `project`), `trigger` (type of the event on stdin), `result` (`continue`, `block`, `failed` or `timeout`), `exit_code` (only when the hook exited normally), `reason` (stderr for `block`, a description otherwise; absent for `continue`), `duration_ms` |
@@ -278,9 +287,9 @@ Types, in the order a run normally writes them:
 {"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:01.004Z","type":"secret_violation","secret":"CLAUDE_CODE_OAUTH_TOKEN","destination":"example.org","observed_at":"2026-12-01T22:06:14.002113Z"}
 ```
 
-`policy` holds `profiles` (merged profile names), `project_policy` (`{"commit": "<sha>"}` or `null`), `egress_allow` (list of `{host, reason, origin}`; `origin` is `profile:<name>` or `project`), only when a profile opens one `host_service` (`{port, upstream_ca, reason, origin}`, [Host service](#host-service)), `tls_interception` (bool), `secrets` (list of `{name, source, hosts, headers, reason, origin}`; references only, see [Secrets](#secrets); `[]` when none), and, only when set, `hooks` (`{"pre_start": [...], "on_violation": [...]}`, each a list of `{command, origin}`) and `limits` (see [Merging](#merging)).
+`policy` holds `profiles` (merged profile names), `project_policy` (`{"commit": "<sha>"}` or `null`), `egress_allow` (list of `{host, reason, origin}`; `origin` is `profile:<name>` or `project`), only when a profile opens one `host_service` (`{port, upstream_ca, reason, origin}`, [Host service](#host-service)), `tls_interception` (bool), `secrets` (list of `{name, source, hosts, headers, reason, origin}`; references only, see [Secrets](#secrets); `[]` when none), and, only when set, `toolchains` (list of `{name, version, reason, origin}`; `origin` is `project`, or `caller` without a `reason`), `hooks` (`{"pre_start": [...], "on_violation": [...]}`, each a list of `{command, origin}`) and `limits` (see [Merging](#merging)).
 
-The event file is created before the policy is loaded; a run whose event file cannot be created or written starts no box and exits `internal_error`. A rejected policy is recorded as `run_finished` with status `policy_rejected` (there is no `run_started`, because there is no effective policy). A `--dev-image` in CI is refused before the policy is loaded, so that run has `image_rejected` and `run_finished` only. Preflight failures, rejected secrets and rejected images happen after `run_started` and are recorded as `run_finished` with their status.
+The event file is created before the policy is loaded; a run whose event file cannot be created or written starts no box and exits `internal_error`. A rejected policy is recorded as `run_finished` with status `policy_rejected` (there is no `run_started`, because there is no effective policy). A `--dev-image` in CI is refused before the policy is loaded, so that run has `image_rejected` and `run_finished` only. Preflight failures, rejected secrets, images and toolchains happen after `run_started` and are recorded as `run_finished` with their status.
 
 ```json
 {"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:00.123Z","type":"run_started","policy":{"profiles":["offline"],"project_policy":null,"egress_allow":[],"tls_interception":false,"secrets":[]},"cli_version":"0.1.0","pinned_runtime_version":"0.8.4"}
@@ -304,6 +313,7 @@ Part of the public interface: numbers never change, new codes are only added. `-
 | 8 | `hook_blocked` | A `pre_start` hook blocked the start (exit 2), failed (any other exit, signal, spawn failure) or timed out (INV-13). No box was started. |
 | 9 | `image_rejected` | The image was refused (INV-02): the name has no pinned digest in this build, its cosign signature identity is not this repository's `images.yml` on `main` (unsigned, wrongly signed, `cosign` missing or failing), or `--dev-image` was given while `CI` is set. An `image_rejected` event names the image and the reason. No box was started. |
 | 10 | `login_state_found` | Agent login state was found (INV-24): in the workspace copy (no box was started) or in the image (the box was destroyed before the workspace was copied in and before the agent ran). A `login_state_found` event names location and paths. |
+| 11 | `toolchain_rejected` | A toolchain was refused (INV-04): its version has no pinned bundle in this build (the error lists the available ones), or its bundle has a wrong signature identity or digest, or cannot be fetched. A `toolchain_rejected` event names the toolchain and the reason. No box was started. |
 
 ### Login state
 
@@ -312,20 +322,21 @@ No interactive login or long-lived credential file of an agent or the tools it d
 - Files, at any depth: `.claude/.credentials.json`, `.codex/auth.json`, `.config/gh/hosts.yml`, `.git-credentials`, `.netrc`, `.docker/config.json`, `.config/gcloud/credentials.db`, `.config/gcloud/application_default_credentials.json`, `.aws/credentials`, and every file below `.anthropic/` or `.config/anthropic/`. Links with these names count too and are never followed.
 - Configs with account data: `.claude.json` holding `"oauthAccount"`, `"primaryApiKey"`, `"apiKey"` or `"customApiKeyResponses"`; `.npmrc` holding `_authToken`, `_auth` or `_password`.
 
-The **workspace copy** (the clean worktree of the base commit; its top-level `.git` is skipped, it is not copied in) is scanned on the host right after it is created, before the `pre_start` hooks and before any box starts. The **image** is scanned by the runtime inside the box as root right after it booted, before the workspace is copied in and the agent runs (microsandbox adapter: one `find` over the root filesystem, `/proc`, `/sys`, `/dev` and `/.msb` excluded). Either finding ends the run with `login_state_found` (exit 10); a scan that fails ends it with `internal_error`.
+The **workspace copy** (the clean worktree of the base commit; its top-level `.git` is skipped, it is not copied in) is scanned on the host right after it is created, before the `pre_start` hooks and before any box starts. The **image** is scanned by the runtime inside the box as root right after it booted, before anything is copied in and the agent runs (microsandbox adapter: one `find` over the root filesystem, `/proc`, `/sys`, `/dev` and `/.msb` excluded). Either finding ends the run with `login_state_found` (exit 10); a scan that fails ends it with `internal_error`.
 
 ## Command line
 
 ```
 microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>]
              [--keepassxc-db <file>] [--secret-source <NAME>=<source>]... [--state-dir <dir>]
-             [--image <name> | --dev-image <reference>] [--json]
+             [--image <name> | --dev-image <reference>]
+             [--toolchain <name>@<version>]... [--json]
 microbox stop --all [--state-dir <dir>] [--json]
 microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
 microbox --help
 ```
 
-`--help`, `-h`, `help` and no arguments print the usage on stdout and exit 0. A command line that does not parse prints the error and the usage on stderr and exits 2. There is no option to skip preflight or to run without KVM (INV-01). The CLI needs `git` and, depending on the run, `cosign` (every pinned image) and `keepassxc-cli` (`keepassxc:` secrets) in `PATH`. Run workspaces are created in `$TMPDIR/microbox-worktrees/<run_id>` (`/tmp` when `TMPDIR` is unset).
+`--help`, `-h`, `help` and no arguments print the usage on stdout and exit 0. A command line that does not parse prints the error and the usage on stderr and exits 2. There is no option to skip preflight or to run without KVM (INV-01). The CLI needs `git` and, depending on the run, `cosign` (every pinned image and toolchain) and `keepassxc-cli` (`keepassxc:` secrets) in `PATH`. Run workspaces are created in `$TMPDIR/microbox-worktrees/<run_id>` (`/tmp` when `TMPDIR` is unset).
 
 ### `microbox run`
 
@@ -340,6 +351,7 @@ microbox --help
 | `--state-dir <dir>` | Host-wide state (running boxes, parallel slots). Default `$XDG_STATE_HOME/microbox` (if set and non-empty), else `~/.local/state/microbox`. Every run on a host and `stop --all` must use the same one. |
 | `--image <name>` | The pinned image to boot (default `microbox-claude`); see [Images](#images). The name must not be empty or start with `-`. |
 | `--dev-image <reference>` | Boot a local, unverified image instead (any reference, a tag is fine; same value rules). Mutually exclusive with `--image`. Prints a loud warning on stderr, tags every event of the run with `"dev_image": true`, and is refused with `image_rejected` (exit 9) whenever the `CI` environment variable is set, whatever its value (empty included). |
+| `--toolchain <name>@<version>` | Copy this toolchain into the box; repeatable, once per name. See [Toolchains](#toolchains). |
 | `--json` | Print a one-line JSON summary on stdout instead of the human output (a few lines on stderr: the result, the event file, the patch file). |
 
 The `--json` summary:
@@ -348,9 +360,9 @@ The `--json` summary:
 {"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","status":"preflight_failed","exit_code":3,"events_file":".microbox-runs/20261201T221500Z-3f9a0c1d2e4b5a69.jsonl","patch_file":null,"error":"KVM is not available: ..."}
 ```
 
-`status` is one of `succeeded`, `policy_rejected`, `preflight_failed`, `hook_blocked`, `agent_failed`, `limit_reached`, `patch_rejected`, `image_rejected`, `login_state_found`, `internal_error`. `error` is `null` on success. `events_file` is `null` only when no event file could be created. `patch_file` is the validated patch, or `null` for an empty diff (a successful, empty result) and for every unsuccessful run. The patch is validated against the effective `patch_bytes` limit (default 1 MiB, narrowable or raisable with a `reason` in `[limits]`). The CLI only writes the patch file; it never applies it.
+`status` is one of `succeeded`, `policy_rejected`, `preflight_failed`, `hook_blocked`, `agent_failed`, `limit_reached`, `patch_rejected`, `image_rejected`, `login_state_found`, `toolchain_rejected`, `internal_error`. `error` is `null` on success. `events_file` is `null` only when no event file could be created. `patch_file` is the validated patch, or `null` for an empty diff (a successful, empty result) and for every unsuccessful run. The patch is validated against the effective `patch_bytes` limit (default 1 MiB, narrowable or raisable with a `reason` in `[limits]`). The CLI only writes the patch file; it never applies it.
 
-Before a run starts its box it destroys leftovers of earlier runs (INV-23, INV-42): boxes whose run ended without destroying them (crash, kill, failed destroy), and boxes the runtime still holds host-side state for although no live process owns them (a CLI killed after the box started but before it was recorded; with microsandbox: a box runtime home `<microsandbox home>/mb/<id>` whose lock file `mb/<id>.lock` nobody holds). A leftover that cannot be destroyed, or a runtime that cannot list its leftovers, fails the run with `internal_error` before any box starts. The run's workspace worktree is removed on every exit path in the process (success, agent failure, limit, error, panic); a run holds the lock file `<worktrees dir>/<run_id>.lock` while its worktree exists, and the next run removes worktrees named like a run id whose lock nobody holds (a killed CLI) and unregisters them from the repository.
+Before a run starts its box it destroys leftovers of earlier runs (INV-23, INV-42): boxes whose run ended without destroying them (crash, kill, failed destroy), and boxes the runtime still holds host-side state for although no live process owns them (a CLI killed after the box started but before it was recorded; with microsandbox: a box runtime home `<microsandbox home>/mb/<id>` whose lock file `mb/<id>.lock` nobody holds). A leftover that cannot be destroyed, or a runtime that cannot list its leftovers, fails the run with `internal_error` before any box starts. The run's workspace worktree is removed on every exit path in the process (success, agent failure, limit, error, panic); a run holds the lock file `<worktrees dir>/<run_id>.lock` while its worktree exists, and the next run removes worktrees named like a run id whose lock nobody holds (a killed CLI) and unregisters them from the repository. Toolchain bundles a killed run was fetching (`<state-dir>/toolchains/<run_id>`) are removed the same way.
 
 ### `microbox stop --all`
 
@@ -396,6 +408,23 @@ A box boots only an image whose digest is pinned in this build and whose cosign 
 Every value must be pinned by lowercase `sha256` digest without a tag, and its last path segment must equal the key; unknown keys are errors. The file is filled from that job summary (in a reviewed PR) after `images.yml` published the images on `main`. It currently pins `microbox-base` and `microbox-claude`; `--image` takes either name (default `microbox-claude`). A name that is not in the file ends with `image_rejected`.
 
 **Order:** a `--dev-image` in CI is refused right after the event file is created (nothing else runs). Otherwise the image is checked after preflight and loading the secrets, before leftovers are cleaned up, the `pre_start` hooks run and a box starts: the name is looked up in the pinned digests, then `cosign verify --certificate-identity <identity> --certificate-oidc-issuer <issuer> -- <repository>@<digest>` runs (no shell, fixed arguments, `cosign` from `PATH`, 120 s timeout, an empty environment plus the child allowlist `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, so proxy variables do not reach it). The image passes only when cosign exits 0 and every signature it reports is for exactly the pinned digest and, where it names them, for the expected subject and issuer. A missing `cosign`, a timeout or unreadable output fails closed. The box then boots exactly the verified `<repository>@<digest>`, never a tag. The verdict is recorded as `image_verified`, `image_unverified` (dev image) or `image_rejected`; like every event and the outcome, these pass the redactor (INV-22).
+
+## Toolchains
+
+A run can ask for language toolchains by name and **exact** version (INV-04, [ADR-0013](adr/0013-toolchain-bundles.md)): the caller with `--toolchain python@3.13.18`, a repository with `[toolchains.python]` in its [project policy](#project-policy-consuming-repo-microboxtoml). Without either, the box gets none. A profile has no such key.
+
+- **What is available** is pinned in `images/toolchain-digests.json`, compiled into the binary. Any other version ends the run before a box starts (`toolchain_rejected`, exit 11) and lists the available ones. Neither side can name an image, a registry or a digest.
+- **Check:** as for [images](#images), with the same signature identity. The bundle is then fetched with `cosign save` (10 min timeout), and the host compares its manifest and its layer with the pinned digest.
+- **In the box:** each toolchain has its own directory `/opt/microbox/toolchains/<name>/<version>`. It belongs to root and the agent cannot change it. Its `bin` is first on `PATH`, also in login shells. Toolchains combine freely.
+- **Limits:** the copy counts towards the `setup` limit and the box disk; the download does not. Times: [limits](limits.md#platform-limits).
+
+**Pinned digests** have this format; every repository must be named `microbox-toolchain-<name>`:
+
+```json
+{"commit": "<sha>", "toolchains": {"python": {"3.13.18": "ghcr.io/pmkdev/microbox-toolchain-python@sha256:<64 hex>"}}}
+```
+
+The file pins nothing until `images.yml` has published the first bundle on `main`. How a bundle is added and reviewed: [images/README.md](../images/README.md#toolchain-bundles).
 
 ## Patch rules
 

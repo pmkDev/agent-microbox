@@ -14,6 +14,7 @@ use crate::limits::Limits;
 use crate::patch::UntrustedPatch;
 use crate::policy::EffectivePolicy;
 use crate::secrets::{SecretBinding, guest_env};
+use crate::toolchain::Toolchain;
 
 /// Everything the runtime needs to start one box.
 ///
@@ -77,6 +78,19 @@ impl AgentCommand {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// What an archive copied into the box holds; it decides where the archive goes and who owns the
+/// result. Copy-in is the only way host files reach a box (INV-30).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyIn<'a> {
+    /// The workspace, a tar archive of regular files, directories and symlinks: unpacked into
+    /// the guest's workspace directory, for the agent to change (ADR-0009).
+    Workspace,
+    /// A verified toolchain bundle, a gzip tar archive: unpacked into a directory of its own,
+    /// owned by root and not writable by the agent, whose `bin` is on the agent's `PATH`
+    /// (INV-04, ADR-0013).
+    Toolchain(&'a Toolchain),
 }
 
 /// Result of running the agent command inside the box.
@@ -144,11 +158,15 @@ pub trait SandboxRuntime: Sync {
     /// interrupted, but a box returned after the limit ran out is destroyed at once.
     fn start(&self, spec: &BoxSpec) -> Result<BoxId, RuntimeError>;
 
-    /// Copies the workspace into the box: unpacks the tar `archive` (regular files, directories,
-    /// symlinks) into the guest's workspace directory on the VM disk (ADR-0009, INV-30). This is
-    /// the only way host files reach a box; there is no host mount. Runs under the setup limit:
-    /// must return once the box is destroyed from another thread.
-    fn copy_in(&self, id: &BoxId, archive: &mut dyn Read) -> Result<(), RuntimeError>;
+    /// Copies `archive` into the box, onto the VM disk, as `what` says. This is the only way host
+    /// files reach a box; there is no host mount (INV-30). Runs under the setup limit: must
+    /// return once the box is destroyed from another thread.
+    fn copy_in(
+        &self,
+        id: &BoxId,
+        what: CopyIn<'_>,
+        archive: &mut dyn Read,
+    ) -> Result<(), RuntimeError>;
 
     /// Runs the agent command inside the box and waits for it to finish. Reports every sign of
     /// life it observes to `activity` (the microsandbox adapter: agent stdout and stderr only).
@@ -182,7 +200,7 @@ pub trait SandboxRuntime: Sync {
     }
 
     /// Paths of agent login state (INV-24, [`crate::login_state`]) in the box's image, found
-    /// as root right after start: before the workspace is copied in and before the agent runs.
+    /// as root right after start: before anything is copied in and before the agent runs.
     /// The run refuses to go on when there is any. Paths are absolute guest paths. Runs under the
     /// setup limit: must return once the box is destroyed from another thread.
     fn login_state(&self, id: &BoxId) -> Result<Vec<String>, RuntimeError>;

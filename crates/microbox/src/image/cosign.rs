@@ -1,8 +1,8 @@
-//! The production [`ImageVerifier`]: runs the `cosign` CLI, without a shell and with fixed
-//! arguments, and fails closed on anything but a clear success.
+//! The production [`ImageVerifier`] and [`BundleFetcher`]: both run the `cosign` CLI, without a
+//! shell and with fixed arguments, and fail closed on anything but a clear success.
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -11,9 +11,12 @@ use serde_json::Value;
 
 use super::{ImageRef, ImageVerifier, SignatureIdentity, VerifyError};
 use crate::child_env;
+use crate::toolchain::BundleFetcher;
 
 /// How long one `cosign verify` may take (it talks to the registry and the transparency log).
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long one `cosign save` may take: it downloads a whole toolchain bundle.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(600);
 /// At most this much of cosign's stdout (JSON) and stderr (reason) is read.
 const MAX_STDOUT: u64 = 1024 * 1024;
 const MAX_STDERR: u64 = 64 * 1024;
@@ -61,43 +64,94 @@ impl CosignVerifier {
 
 impl ImageVerifier for CosignVerifier {
     fn verify(&self, image: &ImageRef, identity: &SignatureIdentity) -> Result<(), VerifyError> {
-        let reference = image.to_string();
-        // Empty environment plus the allowlist (PATH, HOME, TMPDIR, locale): no secret the CLI
-        // read from its own environment reaches cosign (INV-22).
-        let mut child = child_env::command(&self.program)
-            .args([
-                "verify",
-                "--certificate-identity",
-                identity.identity(),
-                "--certificate-oidc-issuer",
-                identity.issuer(),
-                // `ImageRef` cannot start with `-`; the separator makes sure of it anyway.
-                "--",
-                &reference,
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                VerifyError::new(format!(
-                    "cannot run `{}` ({e}); cosign is required to verify images",
-                    self.program.display()
-                ))
-            })?;
-        let stdout = read_in_background(child.stdout.take(), MAX_STDOUT);
-        let stderr = read_in_background(child.stderr.take(), MAX_STDERR);
-        let success = wait(&mut child, self.timeout)?;
-        let stdout = join(stdout);
-        let stderr = join(stderr);
-        if !success {
-            return Err(VerifyError::new(format!(
-                "cosign refused the signature: {}",
-                reason(&stderr)
-            )));
-        }
+        let args = [
+            "verify",
+            "--certificate-identity",
+            identity.identity(),
+            "--certificate-oidc-issuer",
+            identity.issuer(),
+        ];
+        let stdout = cosign(&self.program, &args, image, self.timeout)?
+            .map_err(|e| VerifyError::new(format!("cosign refused the signature: {e}")))?;
         check_output(&stdout, image, identity)
     }
+}
+
+/// Fetches toolchain bundles with `cosign save --dir <dir> -- <name>@<digest>`, which writes the
+/// OCI image layout. cosign already is the CLI's way to the registry, so fetching adds no HTTP
+/// client to the trusted computing base; the run checks the digests itself (ADR-0013).
+#[derive(Debug, Clone)]
+pub struct CosignFetcher {
+    program: PathBuf,
+}
+
+impl Default for CosignFetcher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CosignFetcher {
+    /// `cosign` from `PATH`.
+    pub fn new() -> Self {
+        Self::with_program("cosign")
+    }
+
+    /// A specific `cosign` executable.
+    pub fn with_program(program: impl Into<PathBuf>) -> Self {
+        Self {
+            program: program.into(),
+        }
+    }
+}
+
+impl BundleFetcher for CosignFetcher {
+    fn fetch(&self, bundle: &ImageRef, dir: &Path) -> Result<(), VerifyError> {
+        let dir = dir
+            .to_str()
+            .ok_or_else(|| VerifyError::new(format!("the path {} is not UTF-8", dir.display())))?;
+        // cosign's own limit is 3 minutes; the host's below is the one that counts.
+        let args = ["save", "--timeout", "10m", "--dir", dir];
+        cosign(&self.program, &args, bundle, FETCH_TIMEOUT)?
+            .map(|_| ())
+            .map_err(|e| VerifyError::new(format!("cosign could not fetch it: {e}")))
+    }
+}
+
+/// Runs `<program> <args> -- <image>`. Outer error: cosign could not be run to its end. Inner
+/// error: it failed, with its own reason. Otherwise its stdout.
+fn cosign(
+    program: &Path,
+    args: &[&str],
+    image: &ImageRef,
+    timeout: Duration,
+) -> Result<Result<Vec<u8>, String>, VerifyError> {
+    // Empty environment plus the allowlist (PATH, HOME, TMPDIR, locale): no secret the CLI
+    // read from its own environment reaches cosign (INV-22).
+    let mut child = child_env::command(program)
+        .args(args)
+        // `ImageRef` cannot start with `-`; the separator makes sure of it anyway.
+        .args(["--", &image.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            VerifyError::new(format!(
+                "cannot run `{}` ({e}); cosign is required to verify images",
+                program.display()
+            ))
+        })?;
+    let stdout = read_in_background(child.stdout.take(), MAX_STDOUT);
+    let stderr = read_in_background(child.stderr.take(), MAX_STDERR);
+    let success = wait(&mut child, timeout)?;
+    let stdout = join(stdout);
+    let stderr = join(stderr);
+    Ok(if success {
+        Ok(stdout)
+    } else {
+        Err(reason(&stderr))
+    })
 }
 
 /// Waits for `child` until `timeout`; kills it then. Returns whether it exited successfully.
