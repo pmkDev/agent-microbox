@@ -92,6 +92,7 @@ fn a_policy_lowered_patch_limit_rejects_a_patch_the_default_accepts() {
             repo,
             rev: "HEAD".to_owned(),
         }),
+        ..PolicyRequest::default()
     };
 
     let outcome = run(req, &runtime);

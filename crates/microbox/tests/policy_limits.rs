@@ -150,6 +150,7 @@ fn run_with_project_policy(
             repo,
             rev: "HEAD".to_owned(),
         }),
+        ..PolicyRequest::default()
     };
     let outcome = run(req, &runtime);
     (outcome, runtime, dir)

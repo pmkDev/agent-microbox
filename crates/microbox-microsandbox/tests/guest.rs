@@ -5,11 +5,12 @@
 
 use std::path::Path;
 
-use microbox::{AgentCommand, BoxId, OwnerLock};
+use microbox::{AgentCommand, BoxId, CopyIn, OwnerLock, Toolchain};
 use microbox_microsandbox::{
-    ENTRYPOINT, GuestCommand, WORKSPACE, abandoned_boxes, agent_command, box_home, box_lock,
-    box_name, collect_patch_command, copy_in_command, login_state_command, new_box_name,
-    parse_login_state, runtime_log_path,
+    ENTRYPOINT, GuestCommand, WORKSPACE, abandoned_boxes, agent_command,
+    agent_command_with_toolchains, box_home, box_lock, box_name, collect_patch_command,
+    copy_in_command, login_state_command, new_box_name, parse_login_state, runtime_log_path,
+    toolchain_dir,
 };
 
 #[test]
@@ -32,7 +33,7 @@ fn the_agent_command_runs_through_the_image_entrypoint_as_a_single_shell_argumen
 
 #[test]
 fn copy_in_keeps_a_root_only_copy_of_the_base_and_unpacks_it_into_the_workspace() {
-    let cmd = copy_in_command();
+    let cmd = copy_in_command(CopyIn::Workspace);
     assert_eq!(cmd.program, "/bin/sh");
     assert_eq!(cmd.args[0], "-c");
     let script = &cmd.args[1];
@@ -53,6 +54,49 @@ fn copy_in_keeps_a_root_only_copy_of_the_base_and_unpacks_it_into_the_workspace(
         script.contains("chown -R agent:agent /workspace"),
         "{script}"
     );
+}
+
+#[test]
+fn a_toolchain_is_unpacked_into_a_root_owned_directory_of_its_own() {
+    let python = Toolchain::parse("python@3.13.18").unwrap();
+    assert_eq!(
+        toolchain_dir(&python),
+        "/opt/microbox/toolchains/python/3.13.18"
+    );
+    let cmd = copy_in_command(CopyIn::Toolchain(&python));
+    assert_eq!(cmd.program, "/bin/sh");
+    let [flag, script, _, dir] = cmd.args.as_slice() else {
+        panic!("{:?}", cmd.args);
+    };
+    assert_eq!(flag, "-c");
+    // The directory is an argument; nothing of the toolchain is part of the script.
+    assert_eq!(dir, "/opt/microbox/toolchains/python/3.13.18");
+    assert!(!script.contains("python"), "{script}");
+    assert!(script.starts_with("set -eu\n"), "{script}");
+    for step in [
+        "tar -x -z -o -f - -C \"$1\"",
+        "chown -R -h root:root \"$1\"",
+        "chmod -R u-s,g-s,go-w \"$1\"",
+    ] {
+        assert!(script.contains(step), "{step} missing: {script}");
+    }
+    assert!(!script.contains("/workspace"), "{script}");
+}
+
+#[test]
+fn a_task_in_a_box_with_toolchains_still_is_one_argument_behind_the_entrypoint() {
+    let task = AgentCommand::new("echo 'hi' && $(id)");
+    let cmd = agent_command_with_toolchains(&task);
+    assert_eq!(cmd.program, ENTRYPOINT);
+    assert_eq!(cmd.cwd, WORKSPACE);
+    assert_eq!(cmd.args[..2], ["/bin/sh", "-c"]);
+    assert!(
+        cmd.args[2].starts_with(". /etc/profile.d/microbox-toolchains.sh\n"),
+        "{:?}",
+        cmd.args
+    );
+    assert!(!cmd.args[2].contains("echo"), "{:?}", cmd.args);
+    assert_eq!(cmd.args[3..], ["sh", "echo 'hi' && $(id)"]);
 }
 
 #[test]

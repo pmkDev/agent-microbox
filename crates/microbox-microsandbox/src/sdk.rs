@@ -14,12 +14,13 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use microbox::{
-    Activity, AgentCommand, BoxId, BoxSpec, ExecResult, OwnerLock, RuntimeError, SandboxRuntime,
-    SecretViolation, UntrustedPatch,
+    Activity, AgentCommand, BoxId, BoxSpec, CopyIn, ExecResult, OwnerLock, RuntimeError,
+    SandboxRuntime, SecretViolation, UntrustedPatch,
 };
 use microsandbox::sandbox::DestroyOptions;
 use microsandbox::{
@@ -29,9 +30,9 @@ use microsandbox::{
 use tokio::sync::watch;
 
 use crate::guest::{
-    self, GuestCommand, RUNTIME_LOG_LEVEL, abandoned_boxes, agent_command, box_home, box_lock,
-    box_name, collect_patch_command, copy_in_command, login_state_command, new_box_name,
-    parse_login_state, runtime_log_path,
+    self, GuestCommand, RUNTIME_LOG_LEVEL, abandoned_boxes, agent_command,
+    agent_command_with_toolchains, box_home, box_lock, box_name, collect_patch_command,
+    copy_in_command, login_state_command, new_box_name, parse_login_state, runtime_log_path,
 };
 use crate::plan::{BoxPlan, HostServicePlan};
 use crate::secret_log::{SecretRef, parse_secret_violations};
@@ -79,6 +80,8 @@ struct LiveBox {
     sandbox: Sandbox,
     guest_env: Vec<(String, String)>,
     secrets: Vec<SecretRef>,
+    /// Whether a toolchain was copied in: the agent's `PATH` then names it.
+    has_toolchains: AtomicBool,
     /// Set to `true` by `destroy`, so that a running `exec` returns.
     destroyed: watch::Sender<bool>,
     /// Held while the box lives in this process: its runtime home is not a leftover.
@@ -377,6 +380,7 @@ impl SandboxRuntime for MicrosandboxRuntime {
                     placeholder: s.placeholder.clone(),
                 })
                 .collect(),
+            has_toolchains: AtomicBool::new(false),
             destroyed,
             _home_lock: home_lock,
         };
@@ -387,10 +391,15 @@ impl SandboxRuntime for MicrosandboxRuntime {
         Ok(BoxId::new(name))
     }
 
-    fn copy_in(&self, id: &BoxId, archive: &mut dyn Read) -> Result<(), RuntimeError> {
+    fn copy_in(
+        &self,
+        id: &BoxId,
+        what: CopyIn<'_>,
+        archive: &mut dyn Read,
+    ) -> Result<(), RuntimeError> {
         let live = self.live(id)?;
         self.tokio.block_on(until_destroyed(&live, async {
-            let mut handle = spawn(&live, &copy_in_command(), true).await?;
+            let mut handle = spawn(&live, &copy_in_command(what), true).await?;
             let stdin = handle
                 .take_stdin()
                 .ok_or_else(|| RuntimeError::new("copy-in has no stdin"))?;
@@ -398,21 +407,25 @@ impl SandboxRuntime for MicrosandboxRuntime {
             loop {
                 let n = archive
                     .read(&mut buf)
-                    .map_err(|e| RuntimeError::new(format!("cannot read the workspace: {e}")))?;
+                    .map_err(|e| RuntimeError::new(format!("cannot read the archive: {e}")))?;
                 if n == 0 {
                     break;
                 }
                 stdin
                     .write(&buf[..n])
                     .await
-                    .map_err(err("cannot stream the workspace into the box"))?;
+                    .map_err(err("cannot stream the archive into the box"))?;
             }
             stdin
                 .close()
                 .await
                 .map_err(err("cannot finish the copy-in"))?;
             let (code, _, stderr) = collect(&mut handle, 0).await?;
-            check("copy-in", code, &stderr)
+            check("copy-in", code, &stderr)?;
+            if matches!(what, CopyIn::Toolchain(_)) {
+                live.has_toolchains.store(true, Ordering::Release);
+            }
+            Ok(())
         }))
     }
 
@@ -428,7 +441,12 @@ impl SandboxRuntime for MicrosandboxRuntime {
             if *destroyed.borrow_and_update() {
                 return Err(RuntimeError::new("the box was destroyed"));
             }
-            let mut handle = spawn(&live, &agent_command(command), false).await?;
+            let command = if live.has_toolchains.load(Ordering::Acquire) {
+                agent_command_with_toolchains(command)
+            } else {
+                agent_command(command)
+            };
+            let mut handle = spawn(&live, &command, false).await?;
             loop {
                 tokio::select! {
                     event = handle.recv() => match event {

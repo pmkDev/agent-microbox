@@ -9,8 +9,9 @@ use super::host_service::{self, HostService, UpstreamCa};
 pub(super) use super::limits::RawLimits;
 use super::secret::{SecretEntry, SecretSource, is_env_name, is_header_name};
 use super::token_shape::find_token;
-use super::{AllowEntry, Hostname, PolicyError, invalid};
+use super::{AllowEntry, Hostname, PolicyError, ToolchainEntry, invalid};
 use crate::hooks::{HookCommand, Hooks};
+use crate::toolchain::Toolchain;
 
 /// The keys a `[secrets.<NAME>]` entry may have.
 const SECRET_KEYS: [&str; 4] = ["source", "hosts", "headers", "reason"];
@@ -43,6 +44,8 @@ pub(super) struct ProjectFile {
     pub(super) profiles: Vec<String>,
     #[serde(default)]
     pub(super) egress: ProjectEgress,
+    #[serde(default)]
+    pub(super) toolchains: BTreeMap<String, RawToolchain>,
     /// Only to reject it with a clear message: a project policy cannot open a host service.
     pub(super) host_service: Option<toml::Value>,
     #[serde(default)]
@@ -60,6 +63,14 @@ pub(super) struct ProjectEgress {
     pub(super) allow: Vec<RawAllowEntry>,
     #[serde(default)]
     pub(super) exclude: Vec<String>,
+}
+
+/// `[toolchains.<name>]`: a version to pick and why; nothing that says where it comes from.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawToolchain {
+    version: Option<String>,
+    reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -212,6 +223,30 @@ pub(super) fn allow_entries(
                 host,
                 reason,
                 origin: entry_origin.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// Validates the toolchains a project policy picks, each with a non-empty reason (INV-12).
+/// Whether a version exists is decided by the pinned bundles, not here.
+pub(super) fn toolchains(
+    origin: &str,
+    raw: BTreeMap<String, RawToolchain>,
+) -> Result<Vec<ToolchainEntry>, PolicyError> {
+    raw.into_iter()
+        .map(|(name, entry)| {
+            let missing = |what: &str| invalid(origin, format!("toolchain `{name}` needs {what}"));
+            let version = entry.version.ok_or_else(|| missing("`version`"))?;
+            let toolchain = Toolchain::new(&name, &version).map_err(|m| invalid(origin, m))?;
+            let reason = entry.reason.unwrap_or_default().trim().to_owned();
+            if reason.is_empty() {
+                return Err(missing("a non-empty `reason`"));
+            }
+            Ok(ToolchainEntry {
+                toolchain,
+                reason: Some(reason),
+                origin: "project".to_owned(),
             })
         })
         .collect()

@@ -145,6 +145,7 @@ fn a_pull_request_that_touches_an_image_file_builds() {
         "images/base/Dockerfile",
         "images/claude/new-file",
         "images/a name with spaces and ümlaut",
+        "images/toolchains/python-3.13/Dockerfile",
         // Decides the line endings of the scripts in the images.
         ".gitattributes",
         ".github/workflows/images.yml",
@@ -269,39 +270,52 @@ fn the_check_passes_only_for_built_images_or_a_justified_skip() {
             "CHANGES: ${{ needs.images-changes.result }}",
             "IMAGES: ${{ needs.images-changes.outputs.images }}",
             "BUILD: ${{ needs.build.result }}",
+            "TOOLCHAINS: ${{ needs.toolchains.result }}",
             "PUBLISH: ${{ needs.publish.result }}",
+            "PUBLISH_TOOLCHAINS: ${{ needs.publish-toolchains.result }}",
         ]
     );
 
     const RESULTS: [&str; 4] = ["success", "failure", "cancelled", "skipped"];
-    for changes in RESULTS {
-        for images in ["true", "false", ""] {
-            for build in RESULTS {
-                for publish in RESULTS {
-                    let passes = match (build, publish) {
-                        // Built and checked: by `build`, or on main by `publish`.
-                        ("success", "skipped") | ("skipped", "success") => true,
-                        // Neither ran: only because no image is affected.
-                        ("skipped", "skipped") => changes == "success" && images == "false",
-                        // A failed or cancelled build, or two builds, which never happens.
-                        _ => false,
-                    };
-                    // GitHub's default shell for `run`.
-                    let done = Command::new("bash")
-                        .args(["-e", "-c", &script])
-                        .env_clear()
-                        .env("CHANGES", changes)
-                        .env("IMAGES", images)
-                        .env("BUILD", build)
-                        .env("PUBLISH", publish)
-                        .output()
-                        .unwrap();
-                    assert_eq!(
-                        done.status.success(),
-                        passes,
-                        "changes {changes}, images {images:?}, build {build}, publish {publish}"
-                    );
-                }
+    // The results of `build`, `toolchains`, `publish` and `publish-toolchains`.
+    let results = RESULTS.iter().flat_map(|a| {
+        RESULTS.iter().flat_map(move |b| {
+            RESULTS
+                .iter()
+                .flat_map(move |c| RESULTS.iter().map(move |d| [*a, *b, *c, *d]))
+        })
+    });
+    for jobs in results {
+        for changes in RESULTS {
+            for images in ["true", "false", ""] {
+                let passes = match jobs {
+                    // All built and checked: on a pull request, or on main by publishing.
+                    ["success", "success", "skipped", "skipped"]
+                    | ["skipped", "skipped", "success", "success"] => true,
+                    // None ran: only because no image is affected.
+                    ["skipped", "skipped", "skipped", "skipped"] => {
+                        changes == "success" && images == "false"
+                    }
+                    // A failed or cancelled build, only one of two, or a build on main.
+                    _ => false,
+                };
+                // GitHub's default shell for `run`.
+                let done = Command::new("bash")
+                    .args(["-e", "-c", &script])
+                    .env_clear()
+                    .env("CHANGES", changes)
+                    .env("IMAGES", images)
+                    .env("BUILD", jobs[0])
+                    .env("TOOLCHAINS", jobs[1])
+                    .env("PUBLISH", jobs[2])
+                    .env("PUBLISH_TOOLCHAINS", jobs[3])
+                    .output()
+                    .unwrap();
+                assert_eq!(
+                    done.status.success(),
+                    passes,
+                    "changes {changes}, images {images:?}, jobs {jobs:?}"
+                );
             }
         }
     }
@@ -319,7 +333,7 @@ fn the_check_always_reports_on_a_pull_request() {
     assert_eq!(field(&gate, "if").unwrap(), "always()");
     assert_eq!(
         field(&gate, "needs").unwrap(),
-        "[images-changes, build, publish]"
+        "[images-changes, build, toolchains, publish, publish-toolchains]"
     );
     // The ruleset knows the check by the job's id.
     assert_eq!(field(&gate, "name"), None);
@@ -343,25 +357,31 @@ fn any_doubt_about_the_changed_files_builds() {
     let lines: Vec<&str> = changes.iter().map(String::as_str).collect();
     assert_eq!(block(&lines, "    permissions:"), ["      contents: read"]);
 
-    let build = job("build");
-    assert_eq!(field(&build, "needs").unwrap(), "images-changes");
-    // Only a plain `false` skips, and `!cancelled()` keeps GitHub from adding `success()`,
-    // which would skip the build when the look at the changes failed.
-    assert_eq!(
-        field(&build, "if").unwrap(),
-        "\"!cancelled() && needs.images-changes.outputs.images != 'false' && \
-         (github.event_name == 'pull_request' || github.ref != 'refs/heads/main')\""
-    );
+    for id in ["build", "toolchains"] {
+        let build = job(id);
+        assert_eq!(field(&build, "needs").unwrap(), "images-changes", "{id}");
+        // Only a plain `false` skips, and `!cancelled()` keeps GitHub from adding `success()`,
+        // which would skip the build when the look at the changes failed.
+        assert_eq!(
+            field(&build, "if").unwrap(),
+            "\"!cancelled() && needs.images-changes.outputs.images != 'false' && \
+             (github.event_name == 'pull_request' || github.ref != 'refs/heads/main')\"",
+            "{id}"
+        );
+    }
 }
 
 #[test]
 fn publishing_on_main_does_not_wait_for_the_look_at_the_changes() {
-    let publish = job("publish");
-    assert_eq!(field(&publish, "needs"), None);
-    assert_eq!(
-        field(&publish, "if").unwrap(),
-        "github.event_name != 'pull_request' && github.ref == 'refs/heads/main'"
-    );
+    for id in ["publish", "publish-toolchains"] {
+        let publish = job(id);
+        assert_eq!(field(&publish, "needs"), None, "{id}");
+        assert_eq!(
+            field(&publish, "if").unwrap(),
+            "github.event_name != 'pull_request' && github.ref == 'refs/heads/main'",
+            "{id}"
+        );
+    }
     let workflow = read(WORKFLOW);
     let lines: Vec<&str> = workflow.lines().collect();
     assert_eq!(
@@ -373,6 +393,51 @@ fn publishing_on_main_does_not_wait_for_the_look_at_the_changes() {
             "      - \".github/workflows/images.yml\"",
         ]
     );
+}
+
+#[test]
+fn every_toolchain_bundle_is_built_on_pull_requests_and_published_on_main() {
+    let mut bundles: Vec<String> = fs::read_dir(workspace_root().join("images/toolchains"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_dir())
+        .map(|p| format!("- {}", p.file_name().unwrap().to_string_lossy()))
+        .collect();
+    bundles.sort();
+    assert!(!bundles.is_empty());
+    for id in ["toolchains", "publish-toolchains"] {
+        let job = job(id);
+        let lines: Vec<&str> = job.iter().map(String::as_str).collect();
+        let mut matrix: Vec<&str> = block(&lines, "        bundle:")
+            .iter()
+            .map(|l| l.trim())
+            .collect();
+        matrix.sort();
+        assert_eq!(matrix, bundles, "{id}");
+        // A bundle is checked and scanned before anything is done with it.
+        for script in ["check.sh", "scan.sh"] {
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.contains(&format!("images/toolchains/{script} "))),
+                "{id} does not run {script}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_job_that_runs_on_pull_requests_can_only_read_and_cannot_hide_a_failure() {
+    for id in ["images-changes", "build", "toolchains"] {
+        let job = job(id);
+        let lines: Vec<&str> = job.iter().map(String::as_str).collect();
+        assert_eq!(
+            block(&lines, "    permissions:"),
+            ["      contents: read"],
+            "{id}"
+        );
+    }
+    assert!(!read(WORKFLOW).contains("continue-on-error"));
 }
 
 #[test]

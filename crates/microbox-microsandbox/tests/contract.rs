@@ -22,9 +22,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use microbox::{
-    Activity, AgentCommand, BootImage, BoxId, BoxSpec, DenialKind, EffectivePolicy, EgressEvent,
-    ExecResult, Hostname, Limits, PINNED_RUNTIME_VERSION, Profile, ProjectPolicy, RuntimeLogParser,
-    SandboxRuntime, SecretBinding, SecretValue, Workspace,
+    Activity, AgentCommand, BootImage, BoxId, BoxSpec, CopyIn, DenialKind, EffectivePolicy,
+    EgressEvent, ExecResult, Hostname, Limits, PINNED_RUNTIME_VERSION, Profile, ProjectPolicy,
+    RuntimeLogParser, SandboxRuntime, SecretBinding, SecretValue, Toolchain, Workspace,
 };
 use microbox_microsandbox::{
     HOST_ALIAS, HostUpstream, MicrosandboxRuntime, ProbeOutput, box_home, box_lock,
@@ -531,6 +531,60 @@ impl std::io::Read for EndlessTar {
     }
 }
 
+/// INV-04, INV-30 (ADR-0013): a toolchain arrives as a copy. `mounts` is the box's `/proc/mounts`
+/// before: it must be the same afterwards. The archive is as bad as a tar archive can be
+/// (foreign owner, world-writable, set-uid); in the box everything belongs to root, only root
+/// can change it, and the program runs by its name in the agent's shell and in a login shell.
+fn toolchain_contract(boxed: &LiveBox<'_>, mounts: &str) {
+    let dir = temp_dir("bundle");
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    std::fs::write(dir.join("bin/hello"), "#!/bin/sh\necho hello\n").unwrap();
+    let archive = Command::new("tar")
+        .args(["--create", "--gzip", "--file=-", "--mode=a+rwx,u+s"])
+        .args(["--owner=1000", "--group=1000", "--directory"])
+        .arg(&dir)
+        .arg(".")
+        .output()
+        .unwrap();
+    assert!(archive.status.success(), "{archive:?}");
+    let toolchain = Toolchain::parse("hello@1.2.3").unwrap();
+
+    boxed
+        .runtime
+        .copy_in(
+            &boxed.id,
+            CopyIn::Toolchain(&toolchain),
+            &mut archive.stdout.as_slice(),
+        )
+        .unwrap();
+
+    assert_eq!(
+        boxed.probe("cat /proc/mounts").stdout,
+        mounts,
+        "a toolchain added or changed a mount"
+    );
+    let state = boxed.probe(
+        "cd /opt/microbox && find . -exec stat -c '%u:%g %a %n' {} \\; | sort -k 3 &&
+         . /etc/profile.d/microbox-toolchains.sh && hello && sh -lc hello &&
+         stat -c '%u:%g %a' /etc/profile.d/microbox-toolchains.sh",
+    );
+    assert_eq!(
+        state.stdout,
+        "0:0 755 .
+0:0 755 ./toolchains
+0:0 755 ./toolchains/hello
+0:0 755 ./toolchains/hello/1.2.3
+0:0 755 ./toolchains/hello/1.2.3/bin
+0:0 755 ./toolchains/hello/1.2.3/bin/hello
+hello
+hello
+0:0 644
+",
+        "{}",
+        state.stderr
+    );
+}
+
 /// A ustar archive with one regular file `README.md`, then the end-of-archive blocks.
 fn one_file_tar() -> Vec<u8> {
     let content = b"host service box\n";
@@ -741,7 +795,7 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
     let workspace = Workspace::create(&repo, "HEAD", &worktree_path).unwrap();
     let host_before = snapshot(&worktree_path);
     runtime
-        .copy_in(&id, &mut workspace.archive().unwrap())
+        .copy_in(&id, CopyIn::Workspace, &mut workspace.archive().unwrap())
         .unwrap();
     let read = boxed.probe("cat /workspace/README.md");
     assert_eq!((read.exit_code, read.stdout.as_str()), (0, "base readme\n"));
@@ -802,6 +856,7 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
         runtime_channels, 1,
         "expected exactly the runtime's own /.msb channel"
     );
+    toolchain_contract(&boxed, &mounts.stdout);
     let escape_canary = runtime_channel_contract(&boxed);
     assert_eq!(
         snapshot(&worktree_path),
@@ -1054,7 +1109,7 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
         let (tx, rx) = std::sync::mpsc::channel();
         let (runtime, id) = (&runtime, &id);
         let copying = scope.spawn(move || {
-            let result = runtime.copy_in(id, &mut EndlessTar::new());
+            let result = runtime.copy_in(id, CopyIn::Workspace, &mut EndlessTar::new());
             let _ = tx.send(());
             result
         });
@@ -1153,7 +1208,11 @@ fn the_host_service_is_one_host_port_verified_against_its_own_ca_without_substit
     };
     // Probes run in /workspace, which copy-in creates: copy in a one-file workspace first.
     runtime
-        .copy_in(&id, &mut std::io::Cursor::new(one_file_tar()))
+        .copy_in(
+            &id,
+            CopyIn::Workspace,
+            &mut std::io::Cursor::new(one_file_tar()),
+        )
         .unwrap();
     let url = format!("https://{HOST_ALIAS}:{}/", echo.port);
 

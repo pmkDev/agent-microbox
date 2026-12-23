@@ -13,6 +13,7 @@ use crate::patch::PatchRejection;
 use crate::policy::PolicyError;
 use crate::preflight::PreflightError;
 use crate::secrets::Redactor;
+use crate::toolchain::ToolchainRejection;
 
 /// The process exit codes of `microbox`. Part of the public interface: stable and documented in
 /// `docs/configuration.md`. Never renumber; only add.
@@ -42,11 +43,14 @@ pub enum ExitCode {
     /// Agent login state was found in the workspace copy (no box was started) or in the image
     /// (the box was destroyed before the workspace went in or the agent ran) (INV-24).
     LoginStateFound,
+    /// A toolchain is not pinned in this build, or its bundle's signature identity or digest is
+    /// not the pinned one (INV-04). No box was started.
+    ToolchainRejected,
 }
 
 impl ExitCode {
     /// Every exit code, in numeric order.
-    pub const ALL: [ExitCode; 11] = [
+    pub const ALL: [ExitCode; 12] = [
         ExitCode::Success,
         ExitCode::InternalError,
         ExitCode::Usage,
@@ -58,6 +62,7 @@ impl ExitCode {
         ExitCode::HookBlocked,
         ExitCode::ImageRejected,
         ExitCode::LoginStateFound,
+        ExitCode::ToolchainRejected,
     ];
 
     /// Stable machine-readable name, as documented.
@@ -74,6 +79,7 @@ impl ExitCode {
             ExitCode::HookBlocked => "hook_blocked",
             ExitCode::ImageRejected => "image_rejected",
             ExitCode::LoginStateFound => "login_state_found",
+            ExitCode::ToolchainRejected => "toolchain_rejected",
         }
     }
 
@@ -91,6 +97,7 @@ impl ExitCode {
             ExitCode::HookBlocked => 8,
             ExitCode::ImageRejected => 9,
             ExitCode::LoginStateFound => 10,
+            ExitCode::ToolchainRejected => 11,
         }
     }
 
@@ -135,6 +142,8 @@ pub enum RunStatus {
     PatchRejected(PatchRejection),
     /// The image was refused (INV-02); no box was started.
     ImageRejected(ImageRejection),
+    /// A toolchain was refused (INV-04); no box was started.
+    ToolchainRejected(ToolchainRejection),
     /// Agent login state was found where it must never be (INV-24); the agent did not run.
     LoginStateFound {
         location: LoginStateLocation,
@@ -157,6 +166,7 @@ impl RunStatus {
             RunStatus::LimitReached(_) => "limit_reached",
             RunStatus::PatchRejected(_) => "patch_rejected",
             RunStatus::ImageRejected(_) => "image_rejected",
+            RunStatus::ToolchainRejected(_) => "toolchain_rejected",
             RunStatus::LoginStateFound { .. } => "login_state_found",
             RunStatus::InternalError(_) => "internal_error",
         }
@@ -173,6 +183,7 @@ impl RunStatus {
             RunStatus::LimitReached(_) => ExitCode::LimitReached,
             RunStatus::PatchRejected(_) => ExitCode::PatchRejected,
             RunStatus::ImageRejected(_) => ExitCode::ImageRejected,
+            RunStatus::ToolchainRejected(_) => ExitCode::ToolchainRejected,
             RunStatus::LoginStateFound { .. } => ExitCode::LoginStateFound,
             RunStatus::InternalError(_) => ExitCode::InternalError,
         }
@@ -190,6 +201,7 @@ impl RunStatus {
                 paths: paths.iter().map(|p| redactor.redact(p)).collect(),
             },
             RunStatus::ImageRejected(r) => RunStatus::ImageRejected(r.redacted(redactor)),
+            RunStatus::ToolchainRejected(r) => RunStatus::ToolchainRejected(r.redacted(redactor)),
             RunStatus::HookBlocked { hook, reason } => RunStatus::HookBlocked {
                 hook: hook.redacted(redactor),
                 reason: redactor.redact(&reason),
@@ -216,6 +228,7 @@ impl RunStatus {
             }
             RunStatus::PatchRejected(r) => Some(r.to_string()),
             RunStatus::ImageRejected(r) => Some(r.to_string()),
+            RunStatus::ToolchainRejected(r) => Some(r.to_string()),
             RunStatus::LoginStateFound { location, paths } => Some(format!(
                 "agent login state in the {} (INV-24): {}",
                 location.as_str(),

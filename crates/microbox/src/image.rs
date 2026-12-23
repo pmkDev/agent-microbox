@@ -15,7 +15,7 @@ use crate::secrets::Redactor;
 
 mod cosign;
 
-pub use cosign::CosignVerifier;
+pub use cosign::{CosignFetcher, CosignVerifier};
 
 /// A container image reference pinned by digest: `<name>@sha256:<64 hex>`, without a tag.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -44,15 +44,10 @@ impl ImageRef {
         let (name, digest) = reference
             .rsplit_once('@')
             .ok_or_else(|| fail("no `@sha256:` digest"))?;
-        let hex = digest
-            .strip_prefix("sha256:")
-            .ok_or_else(|| fail("the digest is not `sha256:`"))?;
-        if hex.len() != 64
-            || !hex
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err(fail("the digest is not 64 lowercase hex characters"));
+        if sha256_hex(digest).is_none() {
+            return Err(fail(
+                "the digest is not `sha256:` and 64 lowercase hex characters",
+            ));
         }
         if !name
             .bytes()
@@ -98,6 +93,14 @@ impl fmt::Display for ImageRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}@{}", self.name, self.digest)
     }
+}
+
+/// The hex part of `sha256:<64 lowercase hex>`; `None` for anything else.
+pub(crate) fn sha256_hex(digest: &str) -> Option<&str> {
+    let is_hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    digest
+        .strip_prefix("sha256:")
+        .filter(|hex| hex.len() == 64 && hex.bytes().all(is_hex))
 }
 
 /// The digests this build may boot, by image name (`microbox-claude`, …).
