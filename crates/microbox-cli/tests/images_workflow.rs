@@ -145,6 +145,8 @@ fn a_pull_request_that_touches_an_image_file_builds() {
         "images/base/Dockerfile",
         "images/claude/new-file",
         "images/a name with spaces and ümlaut",
+        // Decides the line endings of the scripts in the images.
+        ".gitattributes",
         ".github/workflows/images.yml",
         ".github/scripts/image-changes.sh",
     ] {
