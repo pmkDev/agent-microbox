@@ -6,6 +6,10 @@ mod agent;
 mod audit;
 mod kernel;
 mod procfs;
+#[cfg(test)]
+#[path = "../tests/support/programs.rs"]
+#[allow(dead_code)]
+mod programs;
 mod recording;
 mod service;
 mod supervisor;

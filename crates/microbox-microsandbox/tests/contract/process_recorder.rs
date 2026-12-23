@@ -6,6 +6,8 @@
 //! entrypoint and that binary replace the published ones, so the test covers this commit. What
 //! runs as the agent goes through [`SandboxRuntime::exec`], as in a run.
 
+#[path = "../../../../images/base/recorder/tests/support/programs.rs"]
+mod programs;
 #[path = "../../../../images/base/recorder/tests/support/receiver.rs"]
 mod receiver;
 
@@ -214,47 +216,6 @@ fn line(start: &Value) -> String {
     argv.join(" ")
 }
 
-/// A static program whose whole content is `code`: for the 32-bit or the 64-bit x86 system calls.
-fn elf(bits: u8, code: &[u8]) -> Vec<u8> {
-    let (class, machine, base, headers) = match bits {
-        32 => (1, 3u16, 0x0804_8000_u64, 52 + 32),
-        _ => (2, 62, 0x40_0000, 64 + 56),
-    };
-    // A field as wide as an address.
-    let wide = |elf: &mut Vec<u8>, value: u64| {
-        elf.extend(&value.to_le_bytes()[..usize::from(bits) / 8]);
-    };
-    let size = headers + code.len() as u64;
-    let mut elf = vec![
-        0x7f, b'E', b'L', b'F', class, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    ];
-    elf.extend(2u16.to_le_bytes());
-    elf.extend(machine.to_le_bytes());
-    elf.extend(1u32.to_le_bytes());
-    wide(&mut elf, base + headers);
-    wide(&mut elf, if bits == 32 { 52 } else { 64 });
-    wide(&mut elf, 0);
-    elf.extend(0u32.to_le_bytes());
-    let sizes = if bits == 32 { [52u16, 32] } else { [64, 56] };
-    for half in [sizes[0], sizes[1], 1, 0, 0, 0] {
-        elf.extend(half.to_le_bytes());
-    }
-    // One segment: the whole file, readable and executable.
-    elf.extend(1u32.to_le_bytes());
-    if bits == 64 {
-        elf.extend(5u32.to_le_bytes());
-    }
-    for value in [0, base, base, size, size] {
-        wide(&mut elf, value);
-    }
-    if bits == 32 {
-        elf.extend(5u32.to_le_bytes());
-    }
-    wide(&mut elf, 0x1000);
-    elf.extend(code);
-    elf
-}
-
 #[test]
 fn a_script_with_nested_commands_yields_exactly_its_starts() {
     let script = br#"/bin/true
@@ -361,10 +322,26 @@ fn the_pinned_kernel_runs_no_program_that_uses_the_32_bit_system_calls() {
     // The recorder's rules cover them, but nothing here can prove that. When a new runtime's
     // kernel runs this program (exit 9), it has to be proven.
     let exit_9 = [0xb8, 1, 0, 0, 0, 0xbb, 9, 0, 0, 0, 0xcd, 0x80];
-    let boxed = RecordedBox::start(true, &[("exit32", &elf(32, &exit_9))]);
+    let boxed = RecordedBox::start(true, &[("exit32", &programs::elf(32, &exit_9))]);
     let task = "chmod +x exit32; ./exit32; echo $? > code";
     assert_eq!(boxed.agent(task).unwrap().exit_code, 0);
     assert_eq!(boxed.root("cat code").trim(), "126");
+}
+
+#[test]
+fn a_program_lives_until_its_last_thread_ends() {
+    // Its main thread ends at once, which makes the process look like a zombie; another thread
+    // works for 3 more seconds. The recorder looks every second.
+    let boxed = RecordedBox::start(true, &[("leaderless", &programs::leaderless())]);
+    let task = "chmod +x leaderless; ./leaderless; echo $? > code";
+    assert_eq!(boxed.agent(task).unwrap().exit_code, 0);
+    assert_eq!(boxed.root("cat code").trim(), "7");
+    let starts = boxed.records("start");
+    let start = starts.iter().find(|s| line(s) == "./leaderless").unwrap();
+    let mut exits = boxed.records("exit");
+    exits.retain(|e| e["start"] == start["seq"]);
+    assert_eq!(exits.len(), 1, "{exits:?}");
+    assert_eq!(exits[0]["outcome"]["code"], 7, "{exits:?}");
 }
 
 #[test]
@@ -417,7 +394,7 @@ fn nothing_of_the_agent_outlives_the_end_of_the_recording() {
     ];
     let forks = "forks() { while read k v; do [ $k = processes ] && echo $v; done < /proc/stat; }";
     for round in 0..5 {
-        let boxed = RecordedBox::start(true, &[("chain", &elf(64, &chain))]);
+        let boxed = RecordedBox::start(true, &[("chain", &programs::elf(64, &chain))]);
         let task = format!(
             "{forks}; chmod +x chain; a=$(forks); \
              for i in 1 2 3 4; do ./chain > /dev/null 2>&1 & done; sleep 0.5; echo $(($(forks) - a)) > forked"
