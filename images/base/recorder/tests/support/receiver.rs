@@ -22,6 +22,8 @@ pub struct State {
     pub registrations: Vec<Value>,
     /// The accepted records by `seq`.
     pub records: BTreeMap<u64, Value>,
+    /// The size of the largest request body.
+    pub largest: usize,
     /// Requests refused with 401 or 409, as `<path> <status>`.
     pub refused: Vec<String>,
     /// Answers every request with this status instead.
@@ -152,6 +154,7 @@ fn answer(head: &str, body: &[u8], state: &Mutex<State>) -> Option<(u16, Value)>
     if let Some(status) = state.always {
         return Some((status, Value::Null));
     }
+    state.largest = state.largest.max(body.len());
     let body: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let key = state.key.clone().unwrap_or_else(|| KEY.to_owned());
     match path.as_str() {

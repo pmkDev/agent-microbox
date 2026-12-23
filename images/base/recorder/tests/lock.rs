@@ -1,0 +1,39 @@
+//! L1: the image is built with the same dependencies that CI tests.
+
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+/// `name version checksum` of every package from a registry.
+fn packages(lock: &str) -> BTreeSet<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(lock);
+    let text = std::fs::read_to_string(path).unwrap();
+    let value = |block: &str, key: &str| {
+        let line = block.lines().find_map(|l| l.strip_prefix(key));
+        line.map(|l| l.trim_start_matches(" = ").to_owned())
+    };
+    text.split("[[package]]")
+        .filter_map(|block| {
+            let checksum = value(block, "checksum")?;
+            Some(format!(
+                "{:?} {:?} {checksum}",
+                value(block, "name"),
+                value(block, "version")
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn the_images_lock_file_agrees_with_the_workspaces() {
+    let image = packages("Cargo.lock");
+    let workspace = packages("../../../Cargo.lock");
+    assert!(image.len() > 10, "{image:?}");
+    let other: Vec<_> = image.difference(&workspace).collect();
+    assert!(
+        other.is_empty(),
+        "not in the workspace's Cargo.lock: {other:#?}\nTo repair: copy images/base/recorder \
+         elsewhere, put the workspace's Cargo.lock into it and run `cargo metadata` there"
+    );
+}

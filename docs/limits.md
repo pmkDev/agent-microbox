@@ -29,20 +29,24 @@ What agent-microbox does **not** protect against, what it only proves indirectly
 Only for boxes with a host service ([ADR-0014](adr/0014-process-recorder.md)).
 
 - **The records are as trustworthy as the box's kernel.** An agent that takes over that kernel can stop, change or invent records and read the recorder's key. The box's boundary does not depend on them.
+- **The agent can falsify a command line, not the program.** The kernel copies the arguments from the new program's memory when `execve` returns. A process that controls another one can change them just before and put them back afterwards, with `ptrace` or through `/proc/<pid>/mem`: the record then shows other arguments than the program worked with. Which program ran (`exe`), its parent, its time and its exit code stay true. The pinned kernel has nothing that forbids this among the agent's own processes without larger costs ([ADR-0014](adr/0014-process-recorder.md#rejected)). INV-61 has this gap.
 - **Programs, not actions.** What a program does without starting another one is not recorded: files it writes, a shell's built-in commands (`kill`, `cd`), code an interpreter runs.
 - **Some ends have no exit code.** A process killed by a signal makes no exit call. A crash that dumps core carries its signal; any other kill (`SIGKILL`, `SIGTERM`), and a program that uses the raw `exit` system call instead of `exit_group`, is reported as ended with an unknown outcome, up to about 2 s later.
-- **Records can get lost, and then the recording says so.** When the recorder cannot follow for long, the kernel first makes the box's processes wait and then drops events. The count is a lower limit. L2 provokes it by stopping the recorder while 20,000 programs start.
+- **Records can get lost, and then the recording says so.** When the recorder cannot follow for long, the kernel first makes the box's processes wait and then drops reports. The count is a lower limit. L2 provokes it by stopping the recorder while 20,000 programs start.
 - **A recorder killed from outside does not stop the agent at once.** Only root or the kernel can do that. The box's exec returns when the agent's processes have ended or a limit destroys the box; until then programs start unrecorded. The run fails, no patch leaves the box, and the recording has no `end`.
 - **An agent can end its own run.** For example, a command line in which the runtime recognises a secret placeholder in another encoding gets the recorder's request blocked. The recorder cannot deliver, so the run fails.
-- **The host service sees command lines.** They can hold anything the agent typed, but no secret value, because the box has none (INV-20).
+- **The host service sees command lines.** They can hold anything from the workspace, also personal data or a secret that is committed there. The values of bound secrets are not among them, because the box has none (INV-20).
+- **Background processes are killed, not asked.** When the agent's command ends, a process it left running gets `SIGKILL`. A file it was just writing can be incomplete in the patch.
+- **No pid namespaces for the agent.** Tools that need one, such as some sandboxes, fail in these boxes.
+- **A parent can be unknown.** When a process between two programs is gone before the kernel's report on it was read, or that report is lost, `parent` is `null`.
 - **It costs time.** Measured on a GitHub-hosted runner (KVM, 2 vCPUs, microsandbox 0.8.4, two boxes with and two without a recorder, three rounds each, mean):
 
   | Work | Without | With | Slowdown |
   |---|---|---|---|
-  | 5,000 × `/bin/true`, one after the other | 3.58 s | 3.98 s | 11 % |
-  | 400 small C files with `gcc -O2`, two at a time, about 2,000 program starts | 6.22 s | 6.73 s | 8 % |
+  | 5,000 × `/bin/true`, one after the other | 2.68 s | 2.93 s | 9 % |
+  | 400 small C files with `gcc -O2`, two at a time, about 2,000 program starts | 4.30 s | 4.89 s | 14 % |
 
-  That is about 0.08 ms per program started with nothing else to do; larger compile steps lose less. No record was lost in any of these runs (23,461 starts per box).
+  An earlier measurement on a slower runner gave 11 % and 8 %. No record was lost in any of these runs (23,461 starts per box). Both are worst cases with many short programs; the slowdown grows with the number of starts, not with their work.
 
 ## Credential limits
 

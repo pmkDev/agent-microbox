@@ -314,6 +314,49 @@ fn incomplete_events_and_unreadable_records_count_as_lost() {
 }
 
 #[test]
+fn a_lost_piece_of_a_long_argument_is_lost_not_a_shorter_argument() {
+    let log = include_str!("fixtures/nested-script.audit");
+    // The fixture's last event: `/bin/true` with one argument of 20,000 characters.
+    let pieces: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("): ") && l.contains(" a1["))
+        .collect();
+    assert_eq!(pieces.len(), 6);
+    for piece in pieces {
+        let cut: String = log
+            .lines()
+            .filter(|l| *l != piece)
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let records = feed(&mut Recording::new(20321), &cut);
+        assert_eq!(lost(&records), 1, "{}", &piece[..60]);
+        assert_eq!(starts(&records).len(), 8);
+    }
+}
+
+#[test]
+fn an_argument_split_without_need_for_encoding_is_read_too() {
+    // The kernel splits where its buffer ends and quotes what needs no encoding.
+    let log = "1300 audit(1.0:1): arch=c000003e syscall=59 success=yes exit=0 ppid=100 pid=200 \
+               uid=0 exe=\"/bin/a\"\n1309 audit(1.0:1): argc=3 a0=\"a\" a1_len=5 a1[0]=\"he\"\n\
+               1309 audit(1.0:1):  a1[1]=\"llo\" a2=\"\"\n1320 audit(1.0:1): ";
+    let records = feed(&mut Recording::new(RECORDER), log);
+    assert_eq!(starts(&records)[0].3, argv(&["a", "hello", ""]));
+}
+
+#[test]
+fn a_process_from_clone3_is_known_by_its_parent() {
+    let mut recording = Recording::new(RECORDER);
+    let log = [
+        exec(1, RECORDER, 200, "sh"),
+        fork(2, 200, 201).replace("syscall=56", "syscall=435"),
+        exec(3, 201, 202, "a"),
+    ]
+    .concat();
+    assert_eq!(starts(&feed(&mut recording, &log))[1].1, Some(1));
+}
+
+#[test]
 fn an_oversized_command_line_is_cut_and_marked() {
     let mut recording = Recording::new(RECORDER);
     let args: String = (0..300)
@@ -330,6 +373,14 @@ fn an_oversized_command_line_is_cut_and_marked() {
     assert!(start.argv_truncated);
     let bytes: usize = start.argv.iter().map(String::len).sum();
     assert!(bytes <= 128 * 1024, "{bytes}");
+
+    // Empty arguments take room in a record as well.
+    let empty: String = (0..200_000).map(|i| format!("a{i}=\"\" ")).collect();
+    let log = log
+        .replace("argc=300", "argc=200000")
+        .replace(&args, &empty);
+    let records = feed(&mut Recording::new(RECORDER), &log);
+    assert!(serde_json::to_vec(&records[0]).unwrap().len() < 1024 * 1024);
 }
 
 #[test]

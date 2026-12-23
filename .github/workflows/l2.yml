@@ -2,8 +2,7 @@
 # runner with KVM (ADR-0007). Fails, never skips, when /dev/kvm is missing (INV-01).
 #
 # - contract: the SandboxRuntime adapter contract test (INV-10, INV-14, INV-15,
-#   INV-20, INV-23, INV-30, INV-50) with a plain public image pinned by digest, and the
-#   process recorder of the agent images against a stand-in host service (INV-60, INV-61).
+#   INV-20, INV-23, INV-30, INV-50) with a plain public image pinned by digest.
 #
 # - run: microbox::run() with the real adapter and the published, signed images
 #   pinned in images/image-digests.json, verified with the real CosignVerifier
@@ -88,15 +87,6 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked -p microbox-microsandbox --features l2 --test contract -- --nocapture 2>&1 | tee -a "$RUNNER_TEMP/l2.log"
-
-      # The recorder as the image build makes it, put into the published base image.
-      - name: Process recorder in a real box
-        run: |
-          set -o pipefail
-          docker build --build-context source=. --target recorder \
-            --output "type=local,dest=$RUNNER_TEMP/recorder" images/base
-          MICROBOX_L2_RECORDER="$RUNNER_TEMP/recorder/microbox-recorder" \
-            cargo test --locked -p microbox-microsandbox --features l2 --test process_recorder -- --nocapture --test-threads=1 2>&1 | tee -a "$RUNNER_TEMP/l2.log"
 
       - name: Report failure on the PR
         if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository

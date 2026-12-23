@@ -60,7 +60,7 @@ reason = "model forwarder on the pod's loopback"
 - At most one per run: two selected profiles with a host service are rejected.
 - The runtime terminates TLS on the port (TLS interception is on, INV-15) and connects to `127.0.0.1:<port>` on the host. Clients in the box use `https://host.microsandbox.internal:<port>/`; the service's certificate must name `host.microsandbox.internal` and chain to `upstream_ca`.
 - No substitution: no secret may be bound to it. `host.microsandbox.internal` and every name in `microsandbox.internal` are rejected as `egress.allow`, `egress.exclude` and secret `hosts` entries; a placeholder sent to the host service is blocked as a secret violation.
-- The service has to implement the [process recorder's protocol](process-recorder.md): in a box with a host service every program start is reported to it, and without a registration the agent does not start (INV-60). There is no switch. The image needs `microbox-recorder` (part of `microbox-base`). When the agent's command ends, its background processes are ended too, before the patch is collected.
+- The service has to implement the [process recorder's protocol](process-recorder.md): in a box with a host service every program start is reported to it, and without a registration the agent does not start (INV-60). There is no switch. The image needs `microbox-recorder` (part of `microbox-base`). When the agent's command ends, its background processes are killed, before the patch is collected. The agent cannot create pid namespaces there.
 
 ### The `amp-forwarder` profile
 
@@ -311,7 +311,7 @@ Part of the public interface: numbers never change, new codes are only added. `-
 | 4 | `policy_rejected` | A profile or the project policy was rejected at load time, the project policy could not be read from the base commit (`--base` is not a commit), or a secret it references could not be loaded (including a `--secret-source` for a secret the policy does not have). No box was started. |
 | 5 | `limit_reached` | A setup, wall-clock or idle limit was hit. The box was destroyed; there is no patch. |
 | 6 | `patch_rejected` | The patch from the box broke a patch rule (INV-32). A `patch_rejected` event names reason and paths; no patch file is written. |
-| 7 | `agent_failed` | The agent inside the box exited non-zero; the exit code is in `error`. No patch is collected. In a box with a [host service](#host-service), 125 means that the process recorder could not record the run. |
+| 7 | `agent_failed` | The agent inside the box exited non-zero; the exit code is in `error`. No patch is collected. In a box with a [host service](#host-service), 125 is also what the process recorder exits with when it could not record the run; the agent's own exit code can be 125 too. |
 | 8 | `hook_blocked` | A `pre_start` hook blocked the start (exit 2), failed (any other exit, signal, spawn failure) or timed out (INV-13). No box was started. |
 | 9 | `image_rejected` | The image was refused (INV-02): the name has no pinned digest in this build, its cosign signature identity is not this repository's `images.yml` on `main` (unsigned, wrongly signed, `cosign` missing or failing), or `--dev-image` was given while `CI` is set. An `image_rejected` event names the image and the reason. No box was started. |
 | 10 | `login_state_found` | Agent login state was found (INV-24): in the workspace copy (no box was started) or in the image (the box was destroyed before the workspace was copied in and before the agent ran). A `login_state_found` event names location and paths. |

@@ -290,7 +290,8 @@ fn status(mask: u32, enabled: u32, pid: u32, backlog_limit: u32) -> Vec<u8> {
 }
 
 /// Reports every successful program start and process fork and every exit call, through either
-/// system call table. New threads are no processes, so they are left out.
+/// system call table. New threads are no processes, so they are left out where the flags tell:
+/// `clone3` keeps its flags in memory, and a thread it reports as a process does no harm.
 fn rules() -> Vec<Vec<u8>> {
     let mut rules = Vec::new();
     for table in &TABLES {

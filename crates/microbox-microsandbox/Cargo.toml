@@ -44,8 +44,3 @@ required-features = ["l2"]
 name = "run_l2"
 path = "tests/run_l2.rs"
 required-features = ["l2"]
-
-[[test]]
-name = "process_recorder"
-path = "tests/process_recorder.rs"
-required-features = ["l2"]

@@ -1,21 +1,19 @@
-//! L2: the process recorder in a real box (ADR-0014, INV-60, INV-61), against the stand-in
-//! receiver of the recorder's own tests. Needs KVM and microsandbox 0.8.4 and **fails** without
-//! them (ADR-0007). `MICROBOX_L2_RECORDER` names the recorder binary, built by
-//! `docker build --build-context source=. --target recorder --output <dir> images/base`.
+//! The process recorder in a real box (ADR-0014, INV-60, INV-61), against the stand-in receiver
+//! of the recorder's own tests. Besides KVM and microsandbox it needs docker, which builds the
+//! recorder the way the image is built.
 //!
 //! The box boots the published `microbox-base`; before anything runs in it, this repository's
 //! entrypoint and that binary replace the published ones, so the test covers this commit. What
 //! runs as the agent goes through [`SandboxRuntime::exec`], as in a run.
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
-
-#[path = "../../microbox-recorder/tests/support/receiver.rs"]
+#[path = "../../../../images/base/recorder/tests/support/receiver.rs"]
 mod receiver;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{MutexGuard, OnceLock};
 
 use microbox::{
     Activity, AgentCommand, BootImage, BoxId, BoxSpec, CopyIn, EffectivePolicy, ExecResult, Limits,
@@ -25,6 +23,8 @@ use microbox_microsandbox::MicrosandboxRuntime;
 use receiver::Receiver;
 use serde_json::Value;
 
+use super::{one_box_at_a_time, require_kvm};
+
 /// The recorder's process name as the kernel shows it (15 characters).
 const RECORDER_COMM: &str = "microbox-record";
 
@@ -32,12 +32,33 @@ const RECORDER_COMM: &str = "microbox-record";
 const FIND_RECORDER: &str = "for p in /proc/[0-9]*; do \
      [ \"$(cat $p/comm 2>/dev/null)\" = microbox-record ] && echo ${p#/proc/}; done; true";
 
+fn images() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../images")
+}
+
+/// The recorder binary of this commit, from the image's own build stage.
+fn recorder_binary() -> &'static Path {
+    static BINARY: OnceLock<PathBuf> = OnceLock::new();
+    BINARY.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("microbox-recorder-{}", std::process::id()));
+        let built = Command::new("docker")
+            .args(["build", "--quiet", "--target", "recorder", "--output"])
+            .arg(format!("type=local,dest={}", dir.display()))
+            .arg(images().join("base"))
+            .status()
+            .expect("this test needs docker to build the process recorder");
+        assert!(built.success(), "the process recorder does not build");
+        dir.join("microbox-recorder")
+    })
+}
+
 /// A box with this commit's entrypoint and recorder, and the receiver it reports to.
 struct RecordedBox {
     runtime: MicrosandboxRuntime,
     id: BoxId,
     receiver: Receiver,
     dir: PathBuf,
+    _one_box: MutexGuard<'static, ()>,
 }
 
 impl Drop for RecordedBox {
@@ -51,14 +72,9 @@ impl RecordedBox {
     /// Boots a box; `files` go into the workspace. With `host_service`, its policy opens the
     /// receiver's port, as a profile does.
     fn start(host_service: bool, files: &[(&str, &[u8])]) -> Self {
-        assert!(
-            std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open("/dev/kvm")
-                .is_ok(),
-            "/dev/kvm is missing or not usable: L2 needs KVM and fails without it (INV-01)"
-        );
+        require_kvm();
+        let binary = recorder_binary();
+        let one_box = one_box_at_a_time();
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
             "microbox-recorder-l2-{}-{}",
@@ -82,13 +98,10 @@ impl RecordedBox {
             EffectivePolicy::build(&[], None).unwrap()
         };
 
-        let images = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../images");
-        let binary = std::env::var_os("MICROBOX_L2_RECORDER")
-            .expect("MICROBOX_L2_RECORDER names no recorder binary, see the file header");
         let put = dir.join("work/.l2");
         std::fs::copy(binary, put.join("microbox-recorder")).unwrap();
         std::fs::copy(
-            images.join("base/microbox-entrypoint"),
+            images().join("base/microbox-entrypoint"),
             put.join("microbox-entrypoint"),
         )
         .unwrap();
@@ -103,7 +116,7 @@ impl RecordedBox {
             .unwrap();
         assert!(tar.status.success());
 
-        let digests = std::fs::read_to_string(images.join("image-digests.json")).unwrap();
+        let digests = std::fs::read_to_string(images().join("image-digests.json")).unwrap();
         let base = PinnedImages::from_json(&digests)
             .unwrap()
             .get("microbox-base")
@@ -126,6 +139,7 @@ impl RecordedBox {
             id,
             receiver,
             dir,
+            _one_box: one_box,
         };
         recorded
             .runtime
@@ -200,29 +214,43 @@ fn line(start: &Value) -> String {
     argv.join(" ")
 }
 
-/// A 32-bit program: `execve("/bin/true")` through the i386 system call table, exit 9 if that
-/// fails.
-fn elf32() -> Vec<u8> {
-    const BASE: u32 = 0x0804_8000;
-    const HEADERS: u32 = 52 + 32;
-    let mut code = vec![0xb8, 11, 0, 0, 0, 0xbb];
-    code.extend((BASE + HEADERS + 30).to_le_bytes());
-    code.extend([0x31, 0xc9, 0x31, 0xd2, 0xcd, 0x80]);
-    code.extend([0xb8, 252, 0, 0, 0, 0xbb, 9, 0, 0, 0, 0xcd, 0x80]);
-    code.resize(30, 0x90);
-    code.extend(b"/bin/true\0");
-    let size = HEADERS + u32::try_from(code.len()).unwrap();
-    let mut elf = b"\x7fELF\x01\x01\x01\0\0\0\0\0\0\0\0\0".to_vec();
-    elf.extend([2u8, 0, 3, 0]);
-    for word in [1, BASE + HEADERS, 52, 0, 0] {
-        elf.extend(u32::to_le_bytes(word));
-    }
-    for half in [52u16, 32, 1, 40, 0, 0] {
+/// A static program whose whole content is `code`: for the 32-bit or the 64-bit x86 system calls.
+fn elf(bits: u8, code: &[u8]) -> Vec<u8> {
+    let (class, machine, base, headers) = match bits {
+        32 => (1, 3u16, 0x0804_8000_u64, 52 + 32),
+        _ => (2, 62, 0x40_0000, 64 + 56),
+    };
+    // A field as wide as an address.
+    let wide = |elf: &mut Vec<u8>, value: u64| {
+        elf.extend(&value.to_le_bytes()[..usize::from(bits) / 8]);
+    };
+    let size = headers + code.len() as u64;
+    let mut elf = vec![
+        0x7f, b'E', b'L', b'F', class, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    elf.extend(2u16.to_le_bytes());
+    elf.extend(machine.to_le_bytes());
+    elf.extend(1u32.to_le_bytes());
+    wide(&mut elf, base + headers);
+    wide(&mut elf, if bits == 32 { 52 } else { 64 });
+    wide(&mut elf, 0);
+    elf.extend(0u32.to_le_bytes());
+    let sizes = if bits == 32 { [52u16, 32] } else { [64, 56] };
+    for half in [sizes[0], sizes[1], 1, 0, 0, 0] {
         elf.extend(half.to_le_bytes());
     }
-    for word in [1, 0, BASE, BASE, size, size, 5, 0x1000] {
-        elf.extend(u32::to_le_bytes(word));
+    // One segment: the whole file, readable and executable.
+    elf.extend(1u32.to_le_bytes());
+    if bits == 64 {
+        elf.extend(5u32.to_le_bytes());
     }
+    for value in [0, base, base, size, size] {
+        wide(&mut elf, value);
+    }
+    if bits == 32 {
+        elf.extend(5u32.to_le_bytes());
+    }
+    wide(&mut elf, 0x1000);
     elf.extend(code);
     elf
 }
@@ -329,31 +357,87 @@ exit 5
 }
 
 #[test]
-fn a_program_started_through_the_32_bit_system_calls_is_recorded_too() {
-    let boxed = RecordedBox::start(true, &[("exec32", &elf32())]);
-    let result = boxed
-        .agent("chmod +x exec32; ./exec32; echo $? > code")
-        .unwrap();
-    assert_eq!(result.exit_code, 0);
-    let code = boxed.root("cat code");
-    let starts: Vec<String> = boxed.records("start").iter().map(line).collect();
-    let programs: Vec<Value> = boxed
-        .records("start")
-        .iter()
-        .map(|s| s["exe"].clone())
-        .collect();
-    println!("exit {code}, {starts:?}, {programs:?}");
-    if code.trim() == "0" {
-        let at = starts.iter().position(|s| s == "./exec32").unwrap();
-        assert_eq!(programs[at + 1], "/usr/bin/true");
-    } else {
-        // A kernel without the 32-bit table runs no such program at all.
-        assert!(matches!(code.trim(), "126" | "127" | "2"), "{code}");
+fn the_pinned_kernel_runs_no_program_that_uses_the_32_bit_system_calls() {
+    // The recorder's rules cover them, but nothing here can prove that. When a new runtime's
+    // kernel runs this program (exit 9), it has to be proven.
+    let exit_9 = [0xb8, 1, 0, 0, 0, 0xbb, 9, 0, 0, 0, 0xcd, 0x80];
+    let boxed = RecordedBox::start(true, &[("exit32", &elf(32, &exit_9))]);
+    let task = "chmod +x exit32; ./exit32; echo $? > code";
+    assert_eq!(boxed.agent(task).unwrap().exit_code, 0);
+    assert_eq!(boxed.root("cat code").trim(), "126");
+}
+
+#[test]
+fn the_agent_cannot_forge_a_parent_or_an_exit_with_a_pid_namespace() {
+    // In a namespace of its own the agent chooses which pid a fork reports: it forks until that
+    // is the pid of another process, here one that is still running.
+    let attack = br#"sh -c 'sleep 6; /usr/bin/id -u; exit 7' &
+victim=$!
+sleep 0.5
+unshare -Urpf sh -c 'i=0; while [ $i -lt 3000 ]; do ( : ); i=$((i+1)); done; echo reached'
+unshare -U true && echo "user namespaces work"
+wait $victim
+echo "victim $victim ended with $?"
+"#;
+    let boxed = RecordedBox::start(true, &[("attack.sh", attack)]);
+    assert_eq!(
+        boxed
+            .agent("sh attack.sh > results 2>&1")
+            .unwrap()
+            .exit_code,
+        0
+    );
+    let results = boxed.root("cat results");
+    assert!(results.contains("ended with 7"));
+
+    let starts = boxed.records("start");
+    let find = |text: &str| starts.iter().find(|s| line(s).starts_with(text)).unwrap();
+    let victim = find("sh -c sleep 6");
+    assert_eq!(find("/usr/bin/id -u")["parent"], victim["seq"]);
+    let exits = boxed.records("exit");
+    let exit = exits.iter().find(|e| e["start"] == victim["seq"]).unwrap();
+    assert_eq!(exit["outcome"]["code"], 7, "{exit}");
+    assert_eq!(boxed.end()["lost"], 0);
+
+    // The kernel would allow such a namespace; the recorder keeps it from doing so.
+    assert!(!results.contains("reached"));
+    assert!(results.contains("No space left on device"));
+    assert!(results.contains("user namespaces work"));
+}
+
+#[test]
+fn nothing_of_the_agent_outlives_the_end_of_the_recording() {
+    // Each process of a chain forks and ends at once, so whoever looks for it by pid comes too
+    // late. A race: several chains, several boxes. They hold no output open, or the exec would
+    // wait for a survivor.
+    let chain = [
+        0xb8, 57, 0, 0, 0, // again: fork
+        0x0f, 0x05, 0x85, 0xc0, 0x7e, 0xf5, // in the child, or on failure: again
+        0xb8, 231, 0, 0, 0, 0x31, 0xff, 0x0f, 0x05, // in the parent: exit_group(0)
+    ];
+    let forks = "forks() { while read k v; do [ $k = processes ] && echo $v; done < /proc/stat; }";
+    for round in 0..5 {
+        let boxed = RecordedBox::start(true, &[("chain", &elf(64, &chain))]);
+        let task = format!(
+            "{forks}; chmod +x chain; a=$(forks); \
+             for i in 1 2 3 4; do ./chain > /dev/null 2>&1 & done; sleep 0.5; echo $(($(forks) - a)) > forked"
+        );
+        assert_eq!(boxed.agent(&task).unwrap().exit_code, 0);
+        let count = |script: &str| boxed.root(script).trim().parse::<u64>().unwrap();
+        let after = count(&format!(
+            "{forks}; a=$(forks); sleep 1; echo $(($(forks) - a))"
+        ));
+        let during = count("cat forked");
+        println!("round {round}: {during} forks before the end, {after} after it");
+        assert!(during > 1000, "the chains did not run");
+        assert!(after < 50, "a chain survived the end of the recording");
+        assert_eq!(boxed.end()["left_running"], 0);
     }
 }
 
 /// Every message an audit administrator could send, each answered with the kernel's verdict.
-/// Exits with 0 if the kernel accepted one.
+/// Exits with 0 if the kernel accepted one. With the argument `rules` only those that change
+/// rules or settings.
 const AUDIT_ADMIN: &[u8] = br#"
 socket(my $s, 16, 3, 9) or (print("socket: $!\n"), exit 1);
 setsockopt($s, 1, 20, pack('qq', 2, 0));
@@ -367,10 +451,11 @@ sub try { my ($what, $type, $body) = @_;
   print "$what: $code\n"; $accepted = 1 if $code eq '0'; }
 my $rule = pack('L*', 4, 0, 1, (0xffffffff) x 64, 1, (0) x 63, 1000, (0) x 63, 0x40000000, (0) x 63, 0);
 try('disable', 1001, pack('L11', 1, 0, (0) x 9));
-try('take over', 1001, pack('L11', 4, 0, 0, $$, (0) x 7));
 try('no backlog', 1001, pack('L11', 16, 0, 0, 0, 0, 1, (0) x 5));
 try('never rule', 1011, $rule);
 try('delete a rule', 1012, $rule);
+exit !$accepted if @ARGV;
+try('take over', 1001, pack('L11', 4, 0, 0, $$, (0) x 7));
 try('forge a barrier', 1121, "microbox-barrier-1\0");
 exit !$accepted;
 "#;
@@ -463,6 +548,34 @@ t forge-key curl -sS --fail -H 'Authorization: Bearer dummy-secret-0000-guessed'
     }
     assert_eq!(boxed.end()["lost"], 0);
     boxed.assert_gapless();
+}
+
+#[test]
+fn not_even_root_can_change_the_rules_of_a_recording() {
+    // The agent is refused for lack of a capability already; root is only by the lock.
+    let boxed = RecordedBox::start(true, &[("audit.pl", AUDIT_ADMIN)]);
+    let results = std::thread::scope(|scope| {
+        let agent = scope.spawn(|| {
+            boxed.agent("touch started; until [ -e go ]; do sleep 0.1; done; /bin/echo after")
+        });
+        let results = boxed.root(
+            "until [ -e started ]; do sleep 0.1; done; perl audit.pl rules; echo \"rc $?\"; \
+             touch go",
+        );
+        assert_eq!(agent.join().unwrap().unwrap().exit_code, 0);
+        results
+    });
+    for refused in [
+        "disable: -1",
+        "no backlog: -1",
+        "never rule: -1",
+        "delete a rule: -1",
+    ] {
+        assert!(results.lines().any(|l| l == refused), "{refused}");
+    }
+    assert!(results.contains("rc 1"));
+    let lines: Vec<String> = boxed.records("start").iter().map(line).collect();
+    assert!(lines.iter().any(|l| l == "/bin/echo after"), "{lines:?}");
 }
 
 #[test]

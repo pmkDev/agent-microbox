@@ -14,7 +14,7 @@ The CLI image `ghcr.io/pmkdev/microbox-cli` (`images/cli/`) is not an agent imag
 - The runtime CA exists only at run time, at `/.msb/tls/ca.pem` (TLS interception, [ADR-0010](../docs/adr/0010-allowed-names-only-tls-interception.md)).
 - Images start as root. `microbox-entrypoint` adds the CA to the system trust store (`microbox-trust-ca`), then drops to `agent` with no capabilities and `no_new_privs`, and execs the command. If trusting the CA fails, the start fails.
 - The CLI runs **every** command in the box through `/usr/local/bin/microbox-entrypoint`, also for exec-style calls that bypass the image entrypoint.
-- `microbox-entrypoint --record-processes <port> <command>` runs the command under `microbox-recorder`, which reports every program start to the box's host service ([ADR-0014](../docs/adr/0014-process-recorder.md)). The CLI does this in every box with a host service. If recording cannot start, the command does not either (exit 125). The recorder is a static binary, executable by root only, built from `crates/microbox-recorder` in a stage of `images/base/Dockerfile`.
+- `microbox-entrypoint --record-processes <port> <command>` runs the command under `microbox-recorder`, which reports every program start to the box's host service ([ADR-0014](../docs/adr/0014-process-recorder.md)). The CLI does this in every box with a host service. If recording cannot start, the command does not either (exit 125). The recorder is a static binary, executable by root only, built from `images/base/recorder` in a stage of `images/base/Dockerfile`. That directory is a member of the repository's Cargo workspace and has its own `Cargo.lock`, because the image build sees nothing outside `images/base`; a test keeps the two lock files equal.
 - `microbox-claude` points `NODE_EXTRA_CA_CERTS` at the system bundle, because Claude Code ships its own CA store.
 
 ## Toolchain bundles
@@ -51,7 +51,7 @@ A new version of a toolchain with a pinned one keeps the old directory until no 
 |---|---|
 | `check-no-login-state.sh <image>` | INV-24: no agent login or credential files (e.g. `~/.claude/.credentials.json`, `~/.codex/auth.json`) in the image; scans the exported filesystem from the host |
 | `check-cli-image.sh <image> <sha256>` | The CLI image holds only `usr/local/bin/microbox`, executable, with the sha256 of the binary the release build produced |
-| `check-ca-trust.sh <image>` | INV-15 (image side): with a test CA at `/.msb/tls/ca.pem`, curl, git (and node) trust it as `agent`; without it they reject the certificate; an unprivileged start with an untrusted CA is refused |
+| `check-ca-trust.sh <image>` | INV-15 (image side): with a test CA at `/.msb/tls/ca.pem`, curl, git (and node) trust it as `agent`; without it they reject the certificate; an unprivileged start with an untrusted CA is refused. INV-60 (image side): the image holds the process recorder, for root only, and a command that cannot be recorded does not start |
 
 The `runtime-ca` job in `.github/workflows/images.yml` checks INV-15 against real microsandbox (KVM): allowed HTTPS succeeds, not-allowed HTTPS fails.
 
@@ -59,9 +59,9 @@ The `runtime-ca` job in `.github/workflows/images.yml` checks INV-15 against rea
 
 `.github/workflows/images.yml`:
 
-- Pull requests: build and check only. No push, no signing, no OIDC token. A pull request into `main` that touches neither `images/`, a root `.gitattributes` (it can change the scripts' line endings) or `.grype.yaml`, the recorder's sources (`crates/microbox-recorder`, `Cargo.toml`, `Cargo.lock`), the workflow nor [`.github/scripts/image-changes.sh`](../.github/scripts/image-changes.sh) builds nothing; every other pull request, and any doubt about the changed files, builds.
+- Pull requests: build and check only. No push, no signing, no OIDC token. A pull request into `main` that touches neither `images/`, a root `.gitattributes` (it can change the scripts' line endings) or `.grype.yaml`, the workflow nor [`.github/scripts/image-changes.sh`](../.github/scripts/image-changes.sh) builds nothing; every other pull request, and any doubt about the changed files, builds.
 - The job `images` reports on every pull request, so it can be a required check: it passes when the images and toolchain bundles were built and passed their checks, or when none is affected. A failed, cancelled or unexpectedly skipped build fails it.
-- `main` (changes to those files) and manual dispatch on `main`: build, check, push, SBOM (SPDX) and provenance attestations, keyless cosign signature. The job summary lists the digest references to pin in the CLI.
+- `main` (changes under `images/`, to `.gitattributes`, `.grype.yaml` or the workflow) and manual dispatch on `main`: build, check, push, SBOM (SPDX) and provenance attestations, keyless cosign signature. The job summary lists the digest references to pin in the CLI.
 
 Signature identity the CLI verifies (INV-02):
 
@@ -107,7 +107,7 @@ Change the pinned Debian, Rust or Node digest (`FROM` lines) or `CLAUDE_CODE_VER
 ## Local build
 
 ```sh
-docker build --build-context source=. -t microbox-base:dev images/base
+docker build -t microbox-base:dev images/base
 docker build --build-arg BASE_IMAGE=microbox-base:dev -t microbox-claude:dev images/claude
 images/check-no-login-state.sh microbox-claude:dev
 images/check-ca-trust.sh microbox-claude:dev

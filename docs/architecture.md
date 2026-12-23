@@ -51,7 +51,7 @@ A box with a host service also has a process recorder: it reports every program 
 | `crates/microbox` | Library. Main seam: `run(RunRequest, &dyn SandboxRuntime) -> RunOutcome`. Everything on the host: `policy`, `secrets`, `image`, `toolchain`, `workspace`, `patch`, `hooks`, `events`, `lifecycle`, `limits`, `login_state`, `owner_lock`, `preflight`, and the `SandboxRuntime` interface (`runtime.rs`). No runtime types. |
 | `crates/microbox-microsandbox` | The microsandbox adapter, `MicrosandboxRuntime: SandboxRuntime`. Only `src/sdk.rs` uses SDK types; `plan.rs` (`BoxPlan`), `guest.rs` (fixed commands, box names and paths) and `secret_log.rs` are plain data and L1-tested. |
 | `crates/microbox-cli` | The `microbox` binary: argument parsing (standard library only), `--json` output, exit codes. A thin shell over `run()`, `stop_all()` and `EventsReport`, wired to the adapter. |
-| `crates/microbox-recorder` | The process recorder, `microbox-recorder`: not part of the CLI but of `microbox-base`, built with the image. `recording.rs` turns audit records into protocol records, `service.rs` sends them (both L1-tested), `kernel.rs` holds the audit socket and rules, `supervisor.rs` runs the agent's command. |
+| `images/base/recorder` | The process recorder, `microbox-recorder`: not part of the CLI but of `microbox-base`, built with the image. `recording.rs` turns audit records into protocol records, `service.rs` sends them (both L1-tested), `kernel.rs` holds the audit socket and rules, `agent.rs` the agent's control group, `supervisor.rs` runs the agent's command. |
 
 ### `SandboxRuntime`
 
@@ -154,18 +154,19 @@ Runs exactly in boxes whose profile opens a host service ([ADR-0014](adr/0014-pr
 adapter ─► microbox-entrypoint --record-processes <port> /bin/sh -c <task>     root
              └─ exec microbox-recorder --port <port> -- setpriv … /bin/sh -c <task>
                   1. register with the host service, get the run's key
-                  2. become the kernel's audit daemon, set the rules, lock them
-                  3. see a first message come through the queue
-                  4. start setpriv … /bin/sh -c <task>                          agent
+                  2. forbid pid namespaces, create the agent's control group
+                  3. become the kernel's audit daemon, set the rules, lock them
+                  4. see a first message come through the queue
+                  5. start setpriv … /bin/sh -c <task> in that group            agent
                        kernel ─► audit records ─► start, exit, lost ─► host service (live)
-                  5. the task ended: end the agent's other processes, read the
-                     rest, send `end`, exit with the task's code
+                  6. the task ended: end the group until the kernel says it is
+                     empty, read the rest, send `end`, exit with the task's code
 ```
 
-- Anything that fails in steps 1 to 3 keeps the agent from starting; a failure later ends it. Either way the exit code is 125 and the run ends as `agent_failed`.
-- The kernel reports successful `execve`/`execveat`, `fork`/`vfork`/`clone` (not new threads) and `exit_group`. From the forks the recorder knows which program a process came from, also through subshells.
-- Once a second it queues a message of its own. When it comes back, everything before it was read: event numbers missing until the message before are losses, and processes that are gone without an exit call are reported as ended.
-- **L2 test** (`tests/process_recorder.rs`): the recorder as the image build makes it and this commit's entrypoint, in the published base image, against a stand-in receiver.
+- Anything that fails in steps 1 to 4 keeps the agent from starting; a failure later ends it. Either way the exit code is 125 and the run ends as `agent_failed`.
+- The kernel reports successful `execve`/`execveat`, `fork`/`vfork`/`clone`/`clone3` (new threads only where `clone3` hides that they are) and `exit_group`. From the forks the recorder knows which program a process came from, also through subshells.
+- Once a second it queues a message of its own. When it comes back, everything before it was read: numbers of kernel reports missing until the message before are losses, and processes that are gone without an exit call are reported as ended.
+- **L2 test** (module `process_recorder` of `tests/contract.rs`; needs docker as well): the recorder as the image build makes it and this commit's entrypoint, in the published base image, against a stand-in receiver.
 
 ## Trust model
 
@@ -206,7 +207,7 @@ The image contains only the CLI. Where it runs, the consumer provides KVM, the m
 | Layer | Needs | Runs |
 |---|---|---|
 | L1 unit | nothing | every push and pull request (`.github/workflows/ci.yml`: format, clippy, `cargo test --locked`). Includes the architecture test and the L1 tests of the CLI binary (`tests/cli.rs`) |
-| L2 integration | KVM, microsandbox 0.8.4, cosign | `main` and every PR (`.github/workflows/l2.yml`), GitHub-hosted `ubuntu-latest`; fails without KVM. Three jobs: `contract` (`cargo test -p microbox-microsandbox --features l2 --test contract`, then `--test process_recorder`), `run-l2` (`--test run_l2`: `run()` with the adapter and the pinned, signed images, verified with the real `CosignVerifier`, including a killed CLI whose box home and worktree the next run removes, and an agent that uses the Python bundle built from the checkout) and `binary-l2` (`cargo test -p microbox-cli --features l2`: the real binary, a malicious agent that tries to break out, and one run per exit code a KVM host can produce) |
+| L2 integration | KVM, microsandbox 0.8.4, cosign | `main` and every PR (`.github/workflows/l2.yml`), GitHub-hosted `ubuntu-latest`; fails without KVM. Three jobs: `contract` (`cargo test -p microbox-microsandbox --features l2 --test contract`, with the process recorder's tests), `run-l2` (`--test run_l2`: `run()` with the adapter and the pinned, signed images, verified with the real `CosignVerifier`, including a killed CLI whose box home and worktree the next run removes, and an agent that uses the Python bundle built from the checkout) and `binary-l2` (`cargo test -p microbox-cli --features l2`: the real binary, a malicious agent that tries to break out, and one run per exit code a KVM host can produce) |
 | L3 end-to-end | KVM + model credential | `main` and manual dispatch, behind a protected environment (`.github/workflows/l3.yml`, environment `e2e`). Claude Code in `microbox-claude` solves the tasks stored as data in `tests/l3/tasks/` on fixture repositories in `tests/l3/fixtures/`; the patch is applied in a clean checkout and the task's checks run there, in a separate job on a fresh runner that never had the token (agent code must never share a runner with it). `cargo test -p microbox-cli --features l3 --test l3`, then `--test l3_checks`; the L1 test `l3_tasks` proves every task against a known-good patch |
 
 Not a test: the deny-by-default loop on a real task of another repository runs through `.github/workflows/loop.yml` (manual dispatch on `main`, environment `e2e`); see [loop.md](loop.md).

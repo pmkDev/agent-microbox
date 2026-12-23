@@ -2,6 +2,7 @@
 //! to the box's host service, while it happens. The protocol is specified in
 //! `docs/process-recorder.md`.
 
+mod agent;
 mod audit;
 mod kernel;
 mod procfs;
@@ -9,6 +10,7 @@ mod recording;
 mod service;
 mod supervisor;
 
+pub use agent::AgentError;
 pub use kernel::KernelError;
 pub use recording::{End, Exit, Lost, Outcome, Record, Recording, Start};
 pub use service::{Endpoint, HOST_SERVICE, HostService, ServiceError};

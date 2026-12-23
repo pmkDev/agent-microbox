@@ -7,8 +7,6 @@
 # system trust store at box start, then drops to `agent` (INV-15).
 
 # The process recorder (ADR-0014), a static binary so that it depends on nothing in the image.
-# The named context `source` is this repository's root:
-#   docker build --build-context source=. images/base
 # rust:1.97.0-slim-trixie (multi-arch index digest)
 FROM docker.io/library/rust:1.97.0-slim-trixie@sha256:686a437ead83701e8f871e66e838c3ec55f46b5fc235b025756396ac823bdc51 AS build-recorder
 RUN set -eux; \
@@ -16,11 +14,10 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends musl-tools; \
     rustup target add x86_64-unknown-linux-musl
 WORKDIR /src
-COPY --from=source Cargo.toml Cargo.lock ./
-COPY --from=source crates crates
-RUN cargo build --locked --release --package microbox-recorder --target x86_64-unknown-linux-musl
+COPY recorder/ ./
+RUN cargo build --locked --release --target x86_64-unknown-linux-musl
 
-# Only the binary; the L2 tests take it from here (`--target recorder --output`).
+# Only the binary; the L2 test takes it from here (`--target recorder --output`).
 FROM scratch AS recorder
 COPY --from=build-recorder /src/target/x86_64-unknown-linux-musl/release/microbox-recorder /microbox-recorder
 

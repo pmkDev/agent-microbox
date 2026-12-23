@@ -7,7 +7,8 @@ use serde::Serialize;
 
 use crate::audit::{Assembler, Event, serial};
 
-/// The most argument bytes one start carries; the rest is cut and marked.
+/// The most argument bytes one start carries, each argument counted one longer than it is; the
+/// rest is cut and marked.
 const MAX_ARGV_BYTES: usize = 128 * 1024;
 /// How every secret placeholder of microbox begins (`crates/microbox/src/secrets.rs`), and what
 /// a record holds instead. The runtime blocks a request that carries a placeholder to the host
@@ -351,7 +352,8 @@ fn capped(argv: Vec<Vec<u8>>) -> (Vec<String>, bool) {
     let mut out = Vec::new();
     for arg in argv {
         let mut text = printable(&arg);
-        if text.len() > left {
+        if text.len() >= left {
+            left = left.saturating_sub(1);
             while !text.is_char_boundary(left) {
                 left -= 1;
             }
@@ -359,7 +361,7 @@ fn capped(argv: Vec<Vec<u8>>) -> (Vec<String>, bool) {
             out.push(text);
             return (out, true);
         }
-        left -= text.len();
+        left -= text.len() + 1;
         out.push(text);
     }
     (out, false)

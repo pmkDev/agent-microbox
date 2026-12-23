@@ -14,6 +14,8 @@
 #   2. with the CA: node succeeds too, if the image has node (NODE_EXTRA_CA_CERTS)
 #   3. without the CA: curl fails with a certificate error (negative control)
 #   4. started unprivileged with an untrusted CA: the entrypoint refuses
+# And of the entrypoint's other job (INV-60, ADR-0014):
+#   5. the image holds the process recorder, and nothing starts when it cannot record
 # Needs: docker, openssl, python3 on the host.
 set -euo pipefail
 
@@ -111,5 +113,18 @@ unprivileged_refused() {
     printf '%s\n' "$out" | grep -q 'runtime CA present but not trusted'
 }
 check "unprivileged start with untrusted CA is refused" ok unprivileged_refused
+
+
+# INV-60 (image side): the image holds the process recorder, and a command that is to be
+# recorded does not start without one. There is no box here, so recording has to fail.
+not_recorded() {
+    local out rc=0
+    out="$(run "$image" --record-processes 8443 echo started 2>&1)" || rc=$?
+    [ "$rc" -eq 125 ] && printf '%s\n' "$out" | grep -q '^microbox-recorder: ' \
+        && ! printf '%s\n' "$out" | grep -q started
+}
+check "a command that cannot be recorded does not start" ok not_recorded
+check "the recorder is root's only" ok \
+    run --entrypoint sh "$image" -c 'test "$(stat -c "%u %a" /usr/local/bin/microbox-recorder)" = "0 700"'
 
 exit "$fail"

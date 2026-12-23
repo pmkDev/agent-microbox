@@ -25,6 +25,9 @@ const RECORDS: &str = "/process-recorder/v1/records";
 /// How long one connection attempt, read or write may take.
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY_PAUSE: Duration = Duration::from_millis(200);
+/// How large a request gets before the next record goes into another one. A single record is
+/// below 1 MiB, so no request reaches the 16 MiB the protocol asks receivers to accept.
+const MAX_REQUEST: usize = 8 * 1024 * 1024;
 /// The largest response the recorder reads.
 const MAX_RESPONSE: usize = 64 * 1024;
 
@@ -84,11 +87,6 @@ struct Registered {
     key: String,
 }
 
-#[derive(Serialize)]
-struct Batch<'a> {
-    records: &'a [Record],
-}
-
 impl HostService {
     /// Registers and takes the run's key.
     pub fn register(endpoint: &Endpoint) -> Result<Self, ServiceError> {
@@ -108,11 +106,23 @@ impl HostService {
         })
     }
 
-    /// Delivers `records`, in as many attempts as the endpoint's patience allows. An attempt
+    /// Delivers `records`, in one or several requests and as many attempts as the endpoint's patience allows. An attempt
     /// whose answer got lost is repeated, so the service may see records twice.
     pub fn send(&mut self, records: &[Record]) -> Result<(), ServiceError> {
-        let body = json(&Batch { records });
-        self.client.post(RECORDS, Some(&self.key), &body).map(drop)
+        let mut records = records.iter().map(json);
+        while let Some(first) = records.next() {
+            let mut body = b"{\"records\":[".to_vec();
+            body.extend(first);
+            while body.len() < MAX_REQUEST
+                && let Some(record) = records.next()
+            {
+                body.push(b',');
+                body.extend(record);
+            }
+            body.extend(b"]}");
+            self.client.post(RECORDS, Some(&self.key), &body)?;
+        }
+        Ok(())
     }
 }
 

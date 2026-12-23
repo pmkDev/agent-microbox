@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, channel, sync_channel}
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::agent::{AgentError, AgentGroup, forbid_pid_namespaces};
 use crate::kernel::{Audit, KernelError, Message};
 use crate::procfs;
 use crate::recording::{Record, Recording};
@@ -28,6 +29,10 @@ const BARRIER_PATIENCE: Duration = Duration::from_secs(10);
 #[derive(Debug, thiserror::Error)]
 pub enum RecorderError {
     #[error(transparent)]
+    Agent(#[from] AgentError),
+    #[error("{0} processes of the agent did not end")]
+    LeftRunning(u64),
+    #[error(transparent)]
     Kernel(#[from] KernelError),
     #[error(transparent)]
     Service(#[from] ServiceError),
@@ -43,13 +48,16 @@ pub enum RecorderError {
 }
 
 /// Runs `command` recorded and returns its exit code (128 + n after signal n). An error means
-/// that the recording is not complete; the command and its processes are ended then.
+/// that the recording is not complete; the command and its processes are ended then, as far as
+/// they can be.
 pub fn supervise(endpoint: &Endpoint, command: &[OsString]) -> Result<u8, RecorderError> {
     let service = HostService::register(endpoint)?;
+    forbid_pid_namespaces()?;
+    let agent = AgentGroup::create()?;
     let mut audit = Audit::start()?;
     let mut recording = Recording::new(std::process::id());
     first_barrier(&mut audit, &mut recording)?;
-    let status = watch(command)?;
+    let status = agent.start_inside(|| watch(command))??;
     // Started first: the agent must not inherit this. A recorder killed for memory would end
     // the run, not hide anything, so failing here is no reason to stop.
     let _ = std::fs::write("/proc/self/oom_score_adj", "-1000");
@@ -60,11 +68,12 @@ pub fn supervise(endpoint: &Endpoint, command: &[OsString]) -> Result<u8, Record
         pending: Vec::new(),
         flushed: Instant::now(),
         batches,
+        agent,
     };
     let result = session.run(&status);
     if result.is_err() {
         // Before waiting for the sender: nothing goes on unrecorded.
-        procfs::end_unprivileged();
+        let _ = session.agent.end();
     }
     drop(session);
     // Why the sender gave up says more than that it did.
@@ -130,6 +139,7 @@ struct Session {
     pending: Vec<Record>,
     flushed: Instant,
     batches: SyncSender<Vec<Record>>,
+    agent: AgentGroup,
 }
 
 impl Session {
@@ -151,7 +161,7 @@ impl Session {
             }
         };
         // Nothing of the agent may go on unrecorded once this process is gone.
-        let left_running = procfs::end_unprivileged();
+        let left_running = self.agent.end()?;
         // Two looks: a loss or a vanished process is certain only at the second.
         self.look(looks + 1)?;
         self.look(looks + 2)?;
@@ -159,6 +169,9 @@ impl Session {
         self.pending
             .push(self.recording.end(now_ms(), left_running));
         self.flush()?;
+        if left_running > 0 {
+            return Err(RecorderError::LeftRunning(left_running));
+        }
         Ok(status)
     }
 

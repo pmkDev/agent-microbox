@@ -94,6 +94,38 @@ fn a_batch_whose_answer_got_lost_is_sent_again() {
 }
 
 #[test]
+fn a_request_never_exceeds_what_the_protocol_promises() {
+    // The worst case: command lines full of characters JSON writes in six.
+    let receiver = Receiver::start(&temp_dir("large"));
+    let mut service = HostService::register(&endpoint(&receiver)).unwrap();
+    let mut recording = Recording::new(1);
+    let argument = "01".repeat(100 * 1024);
+    let mut batch = Vec::new();
+    for serial in 1..=30 {
+        for (kind, text) in [
+            (
+                1300,
+                "arch=c000003e syscall=59 ppid=1 pid=2 uid=0 exe=\"/bin/a\"".to_owned(),
+            ),
+            (1309, format!("argc=1 a0={argument}")),
+            (1320, String::new()),
+        ] {
+            let text = format!("audit(1.0:{serial}): {text}");
+            batch.extend(recording.feed(kind, text.as_bytes(), &|_| None));
+        }
+    }
+    assert_eq!(batch.len(), 30);
+    service.send(&batch).unwrap();
+    assert_eq!(seqs(&receiver), (1..=30).collect::<Vec<_>>());
+    let largest = receiver.with(|s| s.largest);
+    assert!(largest <= 16 * 1024 * 1024, "{largest}");
+    assert!(
+        largest > 1024 * 1024,
+        "{largest}: nothing was sent together"
+    );
+}
+
+#[test]
 fn records_that_cannot_be_delivered_are_an_error() {
     let receiver = Receiver::start(&temp_dir("undelivered"));
     let mut service = HostService::register(&endpoint(&receiver)).unwrap();

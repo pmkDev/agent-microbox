@@ -18,7 +18,8 @@ pub(crate) const ARCH_32: u32 = 0x4000_0003;
 pub(crate) struct Calls {
     pub arch: u32,
     pub exec: [u32; 2],
-    pub fork: [u32; 3],
+    /// `clone`, `fork`, `vfork` and `clone3`.
+    pub fork: [u32; 4],
     pub exit_group: u32,
     /// `clone`, one of `fork`: its first argument holds the flags.
     pub clone: u32,
@@ -28,14 +29,14 @@ pub(crate) const TABLES: [Calls; 2] = [
     Calls {
         arch: ARCH_64,
         exec: [59, 322],
-        fork: [56, 57, 58],
+        fork: [56, 57, 58, 435],
         exit_group: 231,
         clone: 56,
     },
     Calls {
         arch: ARCH_32,
         exec: [11, 358],
-        fork: [120, 2, 190],
+        fork: [120, 2, 190, 435],
         exit_group: 252,
         clone: 120,
     },
@@ -127,6 +128,8 @@ fn event(syscall: &[u8], execve: &[Vec<u8>]) -> Option<Option<Event>> {
     let Some(calls) = TABLES.iter().find(|t| t.arch == arch) else {
         return Some(None);
     };
+    // `exit=` of a fork is the child's pid as the parent's pid namespace sees it. The box has
+    // only one such namespace while it is recorded: [`crate::agent::forbid_pid_namespaces`].
     Some(if calls.exec.contains(&call) {
         Some(Event::Exec {
             pid,
@@ -213,11 +216,15 @@ fn hex(value: &[u8]) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// The arguments: `a<i>=<string>`, or for a long one `a<i>_len=<n>` and its hex in pieces
-/// `a<i>[<k>]=<hex>`, spread over any number of records.
+/// The arguments: `a<i>=<string>`, or where one does not fit into a record `a<i>_len=<n>` and
+/// its pieces `a<i>[<k>]=<string>`, spread over any number of records. `<n>` counts the
+/// characters of all pieces as they are written, without quotes. `None` when anything is
+/// missing.
 fn argv(records: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
     let argc: usize = number(records.first()?, "argc")?;
     let mut argv: Vec<Vec<u8>> = Vec::new();
+    // What is still to come of the last argument: characters, and the next piece's number.
+    let (mut left, mut next) = (0, 0);
     for field in records.iter().flat_map(|r| r.split(|&b| b == b' ')) {
         let Some(at) = field.iter().position(|&b| b == b'=') else {
             continue;
@@ -226,21 +233,31 @@ fn argv(records: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
         let Some(name) = name.strip_prefix('a').filter(|n| *n != "rgc") else {
             continue;
         };
-        if name.ends_with("_len") {
+        if let Some((index, piece)) = name.split_once('[') {
+            let piece: usize = piece.strip_suffix(']')?.parse().ok()?;
+            if index.parse::<usize>().ok()? + 1 != argv.len() || piece != next {
+                return None;
+            }
+            let written = value
+                .strip_prefix(b"\"")
+                .map_or(value.len(), |v| v.len().saturating_sub(1));
+            left = usize::checked_sub(left, written)?;
+            next += 1;
+            argv.last_mut()?.extend(string(value)?);
             continue;
         }
-        let (index, piece) = match name.split_once('[') {
-            Some((index, _)) => (index, hex(value)?),
-            None => (name, string(value)?),
+        // The next argument begins: the last one must be whole.
+        let (index, whole) = match name.strip_suffix("_len") {
+            Some(index) => (index, None),
+            None => (name, Some(string(value)?)),
         };
-        let index: usize = index.parse().ok()?;
-        if index == argv.len() {
-            argv.push(piece);
-        } else if index + 1 == argv.len() {
-            argv[index].extend(piece);
-        } else {
+        if left > 0 || index.parse::<usize>().ok()? != argv.len() {
             return None;
         }
+        if whole.is_none() {
+            (left, next) = (text(value)?.parse().ok()?, 0);
+        }
+        argv.push(whole.unwrap_or_default());
     }
-    (argv.len() == argc).then_some(argv)
+    (left == 0 && argv.len() == argc).then_some(argv)
 }

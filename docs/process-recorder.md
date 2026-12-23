@@ -4,7 +4,7 @@ The process recorder (`microbox-recorder`, part of `microbox-base`) reports ever
 
 It runs in every box whose profile opens a host service, and in no other. So **every host service has to implement this protocol**: a run whose recorder cannot register does not start.
 
-A working receiver of about 100 lines, used by the tests: [`crates/microbox-recorder/tests/support/receiver.rs`](../crates/microbox-recorder/tests/support/receiver.rs).
+A working receiver of about 100 lines, used by the tests: [`images/base/recorder/tests/support/receiver.rs`](../images/base/recorder/tests/support/receiver.rs).
 
 ## Transport
 
@@ -48,10 +48,10 @@ Authorization: Bearer <key>
 ```
 
 - A request without the right key is answered with 401 and changes nothing. The agent can reach the service too, so this check is what keeps invented records out. Compare the key in constant time.
-- Records wait at most about 100 ms before they are sent, up to about 1000 in one request. The next request is sent after the last one was answered, so a slow receiver slows the box down.
+- Records wait at most about 100 ms before they are sent, up to 512 in one request. The next request is sent after the last one was answered, so a slow receiver slows the box down.
 - `seq` numbers the records of a run from 1 without a gap, in order. A repeated request can hold records the receiver already has: ignore a `seq` that is there already.
 
-A command line is at most 128 KiB, so one request may be large: accept at least 16 MiB.
+A request can be large, because a command line can have 128 KiB: accept 16 MiB. The recorder stays below that.
 
 ### Record types
 
@@ -70,8 +70,8 @@ Every record has `type`, `seq` and `time_ms` (milliseconds since the Unix epoch,
 | `parent` | `seq` of the start that caused this one: the program that ran in the process it was forked from. `0`: the recorder itself, so this is the root of the agent's tree. `null`: could not be determined; show it under the run, marked. Processes that were forked but started no program (a subshell) are skipped. |
 | `replaced` | `true` when the program took over its parent's process with `exec`. The parent then has no `exit` of its own; its process ends with this program. |
 | `pid`, `ppid`, `uid` | As the kernel saw them. Pids are reused; identify a start by its `seq`. |
-| `exe` | The program file. For a script it is the interpreter. |
-| `argv` | The command line, invalid UTF-8 replaced by U+FFFD. For a script the kernel puts the interpreter in front. The start of a microbox secret placeholder, `microbox-placeholder-`, is written as `microbox_placeholder_`, because the runtime blocks placeholders sent to the host service. |
+| `exe` | The program file. For a script it is the interpreter. The kernel knows this itself; when it matters what ran, trust `exe`, not `argv`. |
+| `argv` | The command line. The agent can falsify it ([limits](limits.md#process-recorder-limits)). Invalid UTF-8 is replaced by U+FFFD. For a script the kernel puts the interpreter in front. The start of a microbox secret placeholder, `microbox-placeholder-`, is written as `microbox_placeholder_`, because the runtime blocks placeholders sent to the host service. |
 | `argv_truncated` | `true` when the command line was cut at 128 KiB. |
 
 The start with `parent` 0 is `setpriv` with `uid` 0, the entrypoint's step from root to the agent user; the agent's command replaces it.
@@ -84,7 +84,7 @@ The start with `parent` 0 is `setpriv` with `uid` 0, the entrypoint's step from 
 
 `start` is the `seq` of its start. `outcome` is `{"code": <0 to 255>}`, `{"signal": <n>}` after a signal that dumps core (such as a segmentation fault), or `"unknown"`: the process is gone without an exit call the kernel reported, in practice killed by another signal such as `SIGKILL` or `SIGTERM`. For `"unknown"` the time is when it was noticed, up to about 2 s later.
 
-**`lost`**: at least `count` events (starts, forks or exits) are missing.
+**`lost`**: at least `count` reports of the kernel (starts, forks or exits) are missing.
 
 ```json
 {"type": "lost", "seq": 10, "time_ms": 1798061077000, "count": 3}
@@ -96,7 +96,11 @@ The start with `parent` 0 is `setpriv` with `uid` 0, the entrypoint's step from 
 {"type": "end", "seq": 11, "time_ms": 1798061078000, "starts": 5, "lost": 3, "left_running": 0}
 ```
 
-`starts` and `lost` are the run's totals. `left_running` is the number of agent processes that could not be ended; normally 0.
+`starts` and `lost` are the run's totals. `left_running` is the number of agent processes that could not be ended; normally 0. If it is not, the run fails.
+
+## Handling the records
+
+Command lines are written by an untrusted agent: escape them wherever they are shown. They can hold anything from the workspace, personal data and secrets committed there included, so treat them like source code. AMP keeps them on the machine.
 
 ## When a recording is complete
 
