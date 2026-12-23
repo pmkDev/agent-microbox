@@ -7,7 +7,7 @@ use std::path::Path;
 
 use microbox::{AgentCommand, BoxId, CopyIn, OwnerLock, Toolchain};
 use microbox_microsandbox::{
-    ENTRYPOINT, GuestCommand, WORKSPACE, abandoned_boxes, agent_command,
+    ENTRYPOINT, GuestCommand, HostServicePlan, WORKSPACE, abandoned_boxes, agent_command,
     agent_command_with_toolchains, box_home, box_lock, box_name, collect_patch_command,
     copy_in_command, login_state_command, new_box_name, parse_login_state, runtime_log_path,
     toolchain_dir,
@@ -16,7 +16,7 @@ use microbox_microsandbox::{
 #[test]
 fn the_agent_command_runs_through_the_image_entrypoint_as_a_single_shell_argument() {
     let task = AgentCommand::new("echo 'hi' && rm -rf \"$HOME\"; $(id)");
-    let cmd = agent_command(&task);
+    let cmd = agent_command(&task, None);
     assert_eq!(
         cmd,
         GuestCommand {
@@ -29,6 +29,24 @@ fn the_agent_command_runs_through_the_image_entrypoint_as_a_single_shell_argumen
             cwd: WORKSPACE.to_owned(),
         }
     );
+}
+
+#[test]
+fn with_a_host_service_the_entrypoint_is_told_to_record_every_program_start_to_it() {
+    // ADR-0014. An argument, not a variable: an image without a recorder fails to run it
+    // instead of ignoring it.
+    let task = AgentCommand::new("make test");
+    let service = HostServicePlan {
+        port: 8443,
+        ca_cert: "/etc/microbox/hs/ca.pem".into(),
+    };
+    let cmd = agent_command(&task, Some(&service));
+    assert_eq!(cmd.program, ENTRYPOINT);
+    assert_eq!(
+        cmd.args,
+        ["--record-processes", "8443", "/bin/sh", "-c", "make test"]
+    );
+    assert_eq!(cmd.cwd, WORKSPACE);
 }
 
 #[test]
@@ -87,7 +105,7 @@ fn a_toolchain_is_unpacked_into_a_root_owned_directory_of_its_own() {
 #[test]
 fn a_task_in_a_box_with_toolchains_still_is_one_argument_behind_the_entrypoint() {
     let task = AgentCommand::new("echo 'hi' && $(id)");
-    let cmd = agent_command_with_toolchains(&task);
+    let cmd = agent_command_with_toolchains(&task, None);
     assert_eq!(cmd.program, ENTRYPOINT);
     assert_eq!(cmd.cwd, WORKSPACE);
     assert_eq!(cmd.args[..2], ["/bin/sh", "-c"]);
@@ -98,6 +116,15 @@ fn a_task_in_a_box_with_toolchains_still_is_one_argument_behind_the_entrypoint()
     );
     assert!(!cmd.args[2].contains("echo"), "{:?}", cmd.args);
     assert_eq!(cmd.args[3..], ["sh", "echo 'hi' && $(id)"]);
+
+    // With a host service it is recorded like any other task.
+    let service = HostServicePlan {
+        port: 8443,
+        ca_cert: "/etc/microbox/hs/ca.pem".into(),
+    };
+    let recorded = agent_command_with_toolchains(&task, Some(&service));
+    assert_eq!(recorded.args[..2], ["--record-processes", "8443"]);
+    assert_eq!(recorded.args[2..], cmd.args);
 }
 
 #[test]

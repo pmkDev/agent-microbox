@@ -20,6 +20,10 @@ on:
       - "images/**"
       - ".gitattributes"
       - ".grype.yaml"
+      # The process recorder in microbox-base is built from these.
+      - "crates/microbox-recorder/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
       - ".github/workflows/images.yml"
   # No path filter: the required check `images` has to report on every pull request.
   pull_request:
@@ -70,7 +74,10 @@ jobs:
           persist-credentials: false
 
       - name: Build microbox-base
-        run: docker build --provenance=false --sbom=false -t microbox-base:ci images/base
+        run: >
+          docker build --provenance=false --sbom=false
+          --build-context source=.
+          -t microbox-base:ci images/base
 
       - name: Build microbox-claude
         run: >
@@ -114,7 +121,7 @@ jobs:
         id: bundle
         run: |
           set -euo pipefail
-          docker build --provenance=false --sbom=false -t microbox-base:ci images/base
+          docker build --provenance=false --sbom=false --build-context source=. -t microbox-base:ci images/base
           toolchain="$(images/toolchains/build.sh "$BUNDLE" "$IMAGE" | tail -n 1)"
           images/toolchains/check.sh "$BUNDLE" "$IMAGE" "$toolchain" microbox-base:ci
           echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
@@ -170,6 +177,7 @@ jobs:
           repo="$REGISTRY/microbox-base"
           # shellcheck disable=SC2086 # LABELS holds several flags
           docker build --provenance=false --sbom=false $LABELS \
+            --build-context source=. \
             -t "$repo:sha-$GITHUB_SHA" -t "$repo:main" images/base
           images/check-no-login-state.sh "$repo:sha-$GITHUB_SHA"
           images/check-ca-trust.sh "$repo:sha-$GITHUB_SHA"
@@ -321,7 +329,7 @@ jobs:
         id: bundle
         run: |
           set -euo pipefail
-          docker build --provenance=false --sbom=false -t microbox-base:ci images/base
+          docker build --provenance=false --sbom=false --build-context source=. -t microbox-base:ci images/base
           toolchain="$(images/toolchains/build.sh "$BUNDLE" "$IMAGE" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" | tail -n 1)"

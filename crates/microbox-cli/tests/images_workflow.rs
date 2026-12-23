@@ -152,6 +152,10 @@ fn a_pull_request_that_touches_an_image_file_builds() {
         ".grype.yaml",
         ".github/workflows/images.yml",
         ".github/scripts/image-changes.sh",
+        // The process recorder in microbox-base is built from these (ADR-0014).
+        "crates/microbox-recorder/src/main.rs",
+        "Cargo.toml",
+        "Cargo.lock",
     ] {
         let repo = Repo::new(FILES);
         repo.pull_request(|r| {
@@ -394,6 +398,10 @@ fn publishing_on_main_does_not_wait_for_the_look_at_the_changes() {
             "      - \"images/**\"",
             "      - \".gitattributes\"",
             "      - \".grype.yaml\"",
+            // The process recorder in microbox-base is built from these (ADR-0014).
+            "      - \"crates/microbox-recorder/**\"",
+            "      - \"Cargo.toml\"",
+            "      - \"Cargo.lock\"",
             "      - \".github/workflows/images.yml\"",
         ]
     );

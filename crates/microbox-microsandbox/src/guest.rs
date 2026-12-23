@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use microbox::{AgentCommand, BoxId, CopyIn, RuntimeError, Toolchain};
 
+use crate::plan::HostServicePlan;
+
 /// Every agent command runs through this entrypoint of the microbox images: it trusts the
 /// runtime CA and drops to the unprivileged user `agent` (images/README.md).
 pub const ENTRYPOINT: &str = "/usr/local/bin/microbox-entrypoint";
@@ -31,31 +33,37 @@ pub struct GuestCommand {
     pub cwd: String,
 }
 
-/// The agent's task: `<entrypoint> /bin/sh -c <task>` in the workspace.
-pub fn agent_command(task: &AgentCommand) -> GuestCommand {
-    GuestCommand {
-        program: ENTRYPOINT.to_owned(),
-        args: vec![
-            "/bin/sh".to_owned(),
-            "-c".to_owned(),
-            task.as_str().to_owned(),
-        ],
-        cwd: WORKSPACE.to_owned(),
-    }
+/// The agent's task: `<entrypoint> /bin/sh -c <task>` in the workspace. With a host service the
+/// entrypoint gets `--record-processes <port>` first, and the box's process recorder reports
+/// every program the agent starts to that service (ADR-0014).
+pub fn agent_command(task: &AgentCommand, host_service: Option<&HostServicePlan>) -> GuestCommand {
+    as_agent(&["/bin/sh", "-c", task.as_str()], host_service)
 }
 
 /// The agent's task in a box with toolchains: as [`agent_command`], with their programs first
 /// on `PATH`.
-pub fn agent_command_with_toolchains(task: &AgentCommand) -> GuestCommand {
-    let mut command = agent_command(task);
-    command.args = vec![
-        "/bin/sh".to_owned(),
-        "-c".to_owned(),
-        WITH_TOOLCHAINS_SCRIPT.to_owned(),
-        "sh".to_owned(),
-        task.as_str().to_owned(),
-    ];
-    command
+pub fn agent_command_with_toolchains(
+    task: &AgentCommand,
+    host_service: Option<&HostServicePlan>,
+) -> GuestCommand {
+    as_agent(
+        &["/bin/sh", "-c", WITH_TOOLCHAINS_SCRIPT, "sh", task.as_str()],
+        host_service,
+    )
+}
+
+/// `command` behind the entrypoint, recorded when there is a host service.
+fn as_agent(command: &[&str], host_service: Option<&HostServicePlan>) -> GuestCommand {
+    let mut args = Vec::new();
+    if let Some(service) = host_service {
+        args.extend(["--record-processes".to_owned(), service.port.to_string()]);
+    }
+    args.extend(command.iter().map(|&arg| arg.to_owned()));
+    GuestCommand {
+        program: ENTRYPOINT.to_owned(),
+        args,
+        cwd: WORKSPACE.to_owned(),
+    }
 }
 
 /// Runs its first argument as the task, after putting the toolchains on `PATH`.

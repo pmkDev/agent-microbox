@@ -24,6 +24,26 @@ What agent-microbox does **not** protect against, what it only proves indirectly
 - **Event format depends on the runtime's debug output.** The parser accepts a line only when its whole structure matches a known format; anything else produces no event, silently. Upgrades are gated by the contract test and the pinned runtime version (INV-03); an unnoticed format change is possible only between tests.
 - **Agent output is not kept.** The adapter counts the agent's stdout and stderr as activity for the idle limit and drops them (they are guest-controlled).
 
+## Process recorder limits
+
+Only for boxes with a host service ([ADR-0014](adr/0014-process-recorder.md)).
+
+- **The records are as trustworthy as the box's kernel.** An agent that takes over that kernel can stop, change or invent records and read the recorder's key. The box's boundary does not depend on them.
+- **Programs, not actions.** What a program does without starting another one is not recorded: files it writes, a shell's built-in commands (`kill`, `cd`), code an interpreter runs.
+- **Some ends have no exit code.** A process killed by a signal makes no exit call. A crash that dumps core carries its signal; any other kill (`SIGKILL`, `SIGTERM`), and a program that uses the raw `exit` system call instead of `exit_group`, is reported as ended with an unknown outcome, up to about 2 s later.
+- **Records can get lost, and then the recording says so.** When the recorder cannot follow for long, the kernel first makes the box's processes wait and then drops events. The count is a lower limit. L2 provokes it by stopping the recorder while 20,000 programs start.
+- **A recorder killed from outside does not stop the agent at once.** Only root or the kernel can do that. The box's exec returns when the agent's processes have ended or a limit destroys the box; until then programs start unrecorded. The run fails, no patch leaves the box, and the recording has no `end`.
+- **An agent can end its own run.** For example, a command line in which the runtime recognises a secret placeholder in another encoding gets the recorder's request blocked. The recorder cannot deliver, so the run fails.
+- **The host service sees command lines.** They can hold anything the agent typed, but no secret value, because the box has none (INV-20).
+- **It costs time.** Measured on a GitHub-hosted runner (KVM, 2 vCPUs, microsandbox 0.8.4, two boxes with and two without a recorder, three rounds each, mean):
+
+  | Work | Without | With | Slowdown |
+  |---|---|---|---|
+  | 5,000 × `/bin/true`, one after the other | 3.58 s | 3.98 s | 11 % |
+  | 400 small C files with `gcc -O2`, two at a time, about 2,000 program starts | 6.22 s | 6.73 s | 8 % |
+
+  That is about 0.08 ms per program started with nothing else to do; larger compile steps lose less. No record was lost in any of these runs (23,461 starts per box).
+
 ## Credential limits
 
 - **Header-only, long-lived credentials.** API keys and Claude Code `setup-token` tokens work. Interactive OAuth logins that refresh inside the guest do not, by design. Agents with subscription logins and no long-lived token (e.g. Codex with ChatGPT login) need host-side refresh later.

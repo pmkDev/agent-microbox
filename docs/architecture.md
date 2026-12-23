@@ -32,6 +32,7 @@ Run any coding agent on real tasks with full permissions while guaranteeing, fro
 │  │ /workspace   copy of the workspace on the VM disk (no host mount)│  │
 │  │ /opt/microbox/toolchains   copies of the bundles, root's         │  │
 │  │ env: placeholders only                                           │  │
+│  │ with a host service: process recorder (root), the agent's parent │  │
 │  └──────────────────────────────────────────────────────────────────┘  │
 └────────────────────────────────────────────────────────────────────────┘
         egress: only allowed hostnames (e.g. api.anthropic.com)
@@ -41,6 +42,8 @@ The one host share the box has is the runtime's own control channel `/.msb` (TLS
 
 Besides allowed hostnames, a profile may open one host service: one TCP port on the host's loopback, reached as `host.microsandbox.internal:<port>` and verified against its own CA, for example a forwarder container in the same Kubernetes pod. A project policy cannot open it and no secret is bound to it. See [ADR-0012](adr/0012-host-service-entry.md) and [configuration.md](configuration.md#host-service).
 
+A box with a host service also has a process recorder: it reports every program started in the box to that service. See [Process recorder](#process-recorder).
+
 ### Crates
 
 | Crate | Role |
@@ -48,6 +51,7 @@ Besides allowed hostnames, a profile may open one host service: one TCP port on 
 | `crates/microbox` | Library. Main seam: `run(RunRequest, &dyn SandboxRuntime) -> RunOutcome`. Everything on the host: `policy`, `secrets`, `image`, `toolchain`, `workspace`, `patch`, `hooks`, `events`, `lifecycle`, `limits`, `login_state`, `owner_lock`, `preflight`, and the `SandboxRuntime` interface (`runtime.rs`). No runtime types. |
 | `crates/microbox-microsandbox` | The microsandbox adapter, `MicrosandboxRuntime: SandboxRuntime`. Only `src/sdk.rs` uses SDK types; `plan.rs` (`BoxPlan`), `guest.rs` (fixed commands, box names and paths) and `secret_log.rs` are plain data and L1-tested. |
 | `crates/microbox-cli` | The `microbox` binary: argument parsing (standard library only), `--json` output, exit codes. A thin shell over `run()`, `stop_all()` and `EventsReport`, wired to the adapter. |
+| `crates/microbox-recorder` | The process recorder, `microbox-recorder`: not part of the CLI but of `microbox-base`, built with the image. `recording.rs` turns audit records into protocol records, `service.rs` sends them (both L1-tested), `kernel.rs` holds the audit socket and rules, `supervisor.rs` runs the agent's command. |
 
 ### `SandboxRuntime`
 
@@ -137,10 +141,31 @@ run(): run_started, image_*, toolchain_*, hook_result,        ├─► EventLog
 - **Guest side**, all commands fixed scripts that interpolate no run input:
   - `copy_in` of a toolchain unpacks the gzip tar archive into `/opt/microbox/toolchains/<name>/<version>`, gives it to root, removes set-id bits and write access for others, fails on special files, and writes `/etc/profile.d/microbox-toolchains.sh`, which puts every `bin` there on `PATH`.
   - `copy_in` of the workspace streams the tar archive into a root-only `/var/lib/microbox/base.tar` (the baseline) and unpacks it into `/workspace`, owned by `agent`.
-  - `exec` runs `/usr/local/bin/microbox-entrypoint /bin/sh -c <task>` in `/workspace` with the placeholder environment; in a box with toolchains a fixed wrapper reads the profile script first. Output only counts as activity for the idle limit and is not kept.
+  - `exec` runs `/usr/local/bin/microbox-entrypoint /bin/sh -c <task>` in `/workspace` with the placeholder environment; in a box with toolchains a fixed wrapper reads the profile script first. With a host service the entrypoint gets `--record-processes <port>` first ([Process recorder](#process-recorder)). Output only counts as activity for the idle limit and is not kept.
   - `collect_patch` runs as root: it rebuilds the baseline in a git directory outside the workspace (`GIT_CONFIG_NOSYSTEM`, hooks off), stages the workspace and prints `git diff --cached --binary --no-ext-diff --no-textconv` against it. The agent's own `.git` plays no part.
   - `login_state` runs one `find` over the root filesystem (`/proc`, `/sys`, `/dev` and `/.msb` excluded) for the rules of `login_state.rs`.
 - **Contract test** (`tests/contract.rs`, L2): drives the adapter against the real runtime with a plain alpine image pinned by digest. It asserts each denial event, the allowed intercepted HTTPS request, blocked non-DNS UDP, the secret violation, placeholder-only guest environment (also `/proc/1/environ` and every process, read as root), substitution only for the bound host and header (against a test-owned HTTPS echo endpoint on the host, reached through the test-only `MicrosandboxRuntime::with_host_upstream`), the image login-state scan against planted files, the properties of `/.msb`, a toolchain copy that adds no mount and belongs to root whatever its archive says, an unchanged host worktree and no secret residue after destroy. A second box, built on the production path from a profile with a host service, proves that the box reaches that port only (another loopback port stays denied), that a leaf from another CA fails, and that a placeholder sent there is blocked, not substituted (ADR-0012). The two boxes run one after the other.
+
+## Process recorder
+
+Runs exactly in boxes whose profile opens a host service ([ADR-0014](adr/0014-process-recorder.md), INV-60, INV-61). The protocol the service implements: [process-recorder.md](process-recorder.md).
+
+```
+adapter ─► microbox-entrypoint --record-processes <port> /bin/sh -c <task>     root
+             └─ exec microbox-recorder --port <port> -- setpriv … /bin/sh -c <task>
+                  1. register with the host service, get the run's key
+                  2. become the kernel's audit daemon, set the rules, lock them
+                  3. see a first message come through the queue
+                  4. start setpriv … /bin/sh -c <task>                          agent
+                       kernel ─► audit records ─► start, exit, lost ─► host service (live)
+                  5. the task ended: end the agent's other processes, read the
+                     rest, send `end`, exit with the task's code
+```
+
+- Anything that fails in steps 1 to 3 keeps the agent from starting; a failure later ends it. Either way the exit code is 125 and the run ends as `agent_failed`.
+- The kernel reports successful `execve`/`execveat`, `fork`/`vfork`/`clone` (not new threads) and `exit_group`. From the forks the recorder knows which program a process came from, also through subshells.
+- Once a second it queues a message of its own. When it comes back, everything before it was read: event numbers missing until the message before are losses, and processes that are gone without an exit call are reported as ended.
+- **L2 test** (`tests/process_recorder.rs`): the recorder as the image build makes it and this commit's entrypoint, in the published base image, against a stand-in receiver.
 
 ## Trust model
 
@@ -162,7 +187,7 @@ See [ADR-0001](adr/0001-the-box-is-the-boundary.md) and [SECURITY_INVARIANTS.md]
 
 Toolchain bundles (`images/toolchains/`, today Python) are built, scanned, signed and published by the same workflow and pinned in `images/toolchain-digests.json`. See [ADR-0013](adr/0013-toolchain-bundles.md) and [images/README.md](../images/README.md#toolchain-bundles).
 
-Box start contract: images start as root; `/usr/local/bin/microbox-entrypoint` adds the runtime CA (`/.msb/tls/ca.pem`, present only with TLS interception) to the system trust store and drops to the unprivileged user `agent` before running the command. The adapter runs every command it starts for the agent through this entrypoint. Details, checks and the signature identity: [images/README.md](../images/README.md).
+Box start contract: images start as root; `/usr/local/bin/microbox-entrypoint` adds the runtime CA (`/.msb/tls/ca.pem`, present only with TLS interception) to the system trust store and drops to the unprivileged user `agent` before running the command. `microbox-recorder` is part of `microbox-base` and runs only when the entrypoint is told to record. The adapter runs every command it starts for the agent through this entrypoint. Details, checks and the signature identity: [images/README.md](../images/README.md).
 
 ### Distribution
 
@@ -181,7 +206,7 @@ The image contains only the CLI. Where it runs, the consumer provides KVM, the m
 | Layer | Needs | Runs |
 |---|---|---|
 | L1 unit | nothing | every push and pull request (`.github/workflows/ci.yml`: format, clippy, `cargo test --locked`). Includes the architecture test and the L1 tests of the CLI binary (`tests/cli.rs`) |
-| L2 integration | KVM, microsandbox 0.8.4, cosign | `main` and every PR (`.github/workflows/l2.yml`), GitHub-hosted `ubuntu-latest`; fails without KVM. Three jobs: `contract` (`cargo test -p microbox-microsandbox --features l2 --test contract`), `run-l2` (`--test run_l2`: `run()` with the adapter and the pinned, signed images, verified with the real `CosignVerifier`, including a killed CLI whose box home and worktree the next run removes, and an agent that uses the Python bundle built from the checkout) and `binary-l2` (`cargo test -p microbox-cli --features l2`: the real binary, a malicious agent that tries to break out, and one run per exit code a KVM host can produce) |
+| L2 integration | KVM, microsandbox 0.8.4, cosign | `main` and every PR (`.github/workflows/l2.yml`), GitHub-hosted `ubuntu-latest`; fails without KVM. Three jobs: `contract` (`cargo test -p microbox-microsandbox --features l2 --test contract`, then `--test process_recorder`), `run-l2` (`--test run_l2`: `run()` with the adapter and the pinned, signed images, verified with the real `CosignVerifier`, including a killed CLI whose box home and worktree the next run removes, and an agent that uses the Python bundle built from the checkout) and `binary-l2` (`cargo test -p microbox-cli --features l2`: the real binary, a malicious agent that tries to break out, and one run per exit code a KVM host can produce) |
 | L3 end-to-end | KVM + model credential | `main` and manual dispatch, behind a protected environment (`.github/workflows/l3.yml`, environment `e2e`). Claude Code in `microbox-claude` solves the tasks stored as data in `tests/l3/tasks/` on fixture repositories in `tests/l3/fixtures/`; the patch is applied in a clean checkout and the task's checks run there, in a separate job on a fresh runner that never had the token (agent code must never share a runner with it). `cargo test -p microbox-cli --features l3 --test l3`, then `--test l3_checks`; the L1 test `l3_tasks` proves every task against a known-good patch |
 
 Not a test: the deny-by-default loop on a real task of another repository runs through `.github/workflows/loop.yml` (manual dispatch on `main`, environment `e2e`); see [loop.md](loop.md).

@@ -1,0 +1,24 @@
+[package]
+name = "microbox-recorder"
+description = "The process recorder of the agent images: reports every program started in a box to the host service (ADR-0014)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Every crate here is already in the workspace's tree through the microsandbox SDK.
+[dependencies]
+# The audit netlink socket and `kill`, as safe functions (`unsafe` is forbidden here).
+rustix = { version = "1.1.6", default-features = false, features = ["std", "net", "process"] }
+# The host service is reachable over TLS only: the runtime terminates TLS on its port (ADR-0012).
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+
+[dev-dependencies]
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
+
+[lints]
+workspace = true

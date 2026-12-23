@@ -21,7 +21,8 @@ if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && [ "${GITHUB_BASE_REF:-}" = mai
   git rev-parse --verify --quiet 'HEAD^2' > /dev/null &&
   ! git diff --quiet --no-renames HEAD^1 HEAD &&
   git diff --quiet --no-renames HEAD^1 HEAD -- \
-    images .gitattributes .grype.yaml .github/workflows/images.yml .github/scripts/image-changes.sh; then
+    images .gitattributes .grype.yaml .github/workflows/images.yml .github/scripts/image-changes.sh \
+    crates/microbox-recorder Cargo.toml Cargo.lock; then
   images=false
 fi
 echo "images=$images" | tee -a "$GITHUB_OUTPUT"

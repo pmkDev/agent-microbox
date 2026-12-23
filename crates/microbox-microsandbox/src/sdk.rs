@@ -82,6 +82,8 @@ struct LiveBox {
     secrets: Vec<SecretRef>,
     /// Whether a toolchain was copied in: the agent's `PATH` then names it.
     has_toolchains: AtomicBool,
+    /// The policy's host service: where the box's process recorder reports to (ADR-0014).
+    host_service: Option<HostServicePlan>,
     /// Set to `true` by `destroy`, so that a running `exec` returns.
     destroyed: watch::Sender<bool>,
     /// Held while the box lives in this process: its runtime home is not a leftover.
@@ -372,6 +374,7 @@ impl SandboxRuntime for MicrosandboxRuntime {
         let live = LiveBox {
             sandbox,
             guest_env: plan.guest_env.clone(),
+            host_service: plan.host_service.clone(),
             secrets: plan
                 .secrets
                 .iter()
@@ -441,10 +444,11 @@ impl SandboxRuntime for MicrosandboxRuntime {
             if *destroyed.borrow_and_update() {
                 return Err(RuntimeError::new("the box was destroyed"));
             }
+            let service = live.host_service.as_ref();
             let command = if live.has_toolchains.load(Ordering::Acquire) {
-                agent_command_with_toolchains(command)
+                agent_command_with_toolchains(command, service)
             } else {
-                agent_command(command)
+                agent_command(command, service)
             };
             let mut handle = spawn(&live, &command, false).await?;
             loop {
