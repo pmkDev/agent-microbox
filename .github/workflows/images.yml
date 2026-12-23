@@ -18,6 +18,8 @@ on:
     branches: [main]
     paths:
       - "images/**"
+      - ".gitattributes"
+      - ".grype.yaml"
       - ".github/workflows/images.yml"
   # No path filter: the required check `images` has to report on every pull request.
   pull_request:

@@ -199,8 +199,8 @@ pub trait SandboxRuntime: Sync {
         Ok(Vec::new())
     }
 
-    /// Paths of agent login state (INV-24, [`crate::login_state`]) in the box's image and its
-    /// toolchains, found as root before the workspace is copied in and before the agent runs.
+    /// Paths of agent login state (INV-24, [`crate::login_state`]) in the box's image, found
+    /// as root right after start: before anything is copied in and before the agent runs.
     /// The run refuses to go on when there is any. Paths are absolute guest paths. Runs under the
     /// setup limit: must return once the box is destroyed from another thread.
     fn login_state(&self, id: &BoxId) -> Result<Vec<String>, RuntimeError>;

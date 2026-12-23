@@ -36,9 +36,11 @@ What every bundle keeps to:
 
 ### Adding a bundle or a version
 
-1. **First pull request:** add the directory and its name to the matrix of `toolchains` and of `publish-toolchains` in `images.yml` (an L1 test compares them). Review: the source is an official image pinned by digest or a download checked against a pinned hash; nothing is fetched at run time; the list of libraries is what the tools need; the scan is clean.
+A digest exists only after a publish on `main`, so this takes two tickets, each with its own pull request:
+
+1. **Ticket "add":** add the directory and its name to the matrix of `toolchains` and of `publish-toolchains` in `images.yml` (an L1 test compares them). Review: the source is an official image pinned by digest or a download checked against a pinned hash; nothing is fetched at run time; the list of libraries is what the tools need; the scan is clean.
 2. **After the merge** `images.yml` publishes and signs the bundle and writes its digest to the job summary. A new package on GHCR starts out private: the maintainer makes it public once, or no host can fetch it.
-3. **Second pull request:** add the line from the job summary to [`toolchain-digests.json`](toolchain-digests.json). Review: the digest is the one of the job summary, and `cosign verify` accepts it with the identity [below](#release).
+3. **Ticket "pin", blocked by the first:** add the line from the job summary to [`toolchain-digests.json`](toolchain-digests.json). Review: the digest is the one of the job summary, and `cosign verify` accepts it with the identity [below](#release), and an L2 test runs the published bundle in a box.
 
 A new version of a toolchain with a pinned one keeps the old directory until no consumer names the old version. Removing a version from `toolchain-digests.json` ends its use with the next release.
 
@@ -56,9 +58,9 @@ The `runtime-ca` job in `.github/workflows/images.yml` checks INV-15 against rea
 
 `.github/workflows/images.yml`:
 
-- Pull requests: build and check only. No push, no signing, no OIDC token. A pull request into `main` that touches neither `images/`, a root `.gitattributes` (it can change the scripts' line endings), the workflow nor [`.github/scripts/image-changes.sh`](../.github/scripts/image-changes.sh) builds nothing; every other pull request, and any doubt about the changed files, builds.
+- Pull requests: build and check only. No push, no signing, no OIDC token. A pull request into `main` that touches neither `images/`, a root `.gitattributes` (it can change the scripts' line endings) or `.grype.yaml`, the workflow nor [`.github/scripts/image-changes.sh`](../.github/scripts/image-changes.sh) builds nothing; every other pull request, and any doubt about the changed files, builds.
 - The job `images` reports on every pull request, so it can be a required check: it passes when the images and toolchain bundles were built and passed their checks, or when none is affected. A failed, cancelled or unexpectedly skipped build fails it.
-- `main` (changes under `images/`) and manual dispatch on `main`: build, check, push, SBOM (SPDX) and provenance attestations, keyless cosign signature. The job summary lists the digest references to pin in the CLI.
+- `main` (changes under `images/`, to `.gitattributes`, `.grype.yaml` or the workflow) and manual dispatch on `main`: build, check, push, SBOM (SPDX) and provenance attestations, keyless cosign signature. The job summary lists the digest references to pin in the CLI.
 
 Signature identity the CLI verifies (INV-02):
 

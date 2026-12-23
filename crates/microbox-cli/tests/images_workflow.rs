@@ -419,14 +419,27 @@ fn every_toolchain_bundle_is_built_on_pull_requests_and_published_on_main() {
         matrix.sort();
         assert_eq!(matrix, bundles, "{id}");
         // A bundle is checked and scanned before anything is done with it.
-        for script in ["check.sh", "scan.sh"] {
-            assert!(
+        let steps = [
+            "images/toolchains/check.sh ",
+            "images/toolchains/scan.sh ",
+            "docker push ",
+            "cosign sign ",
+        ];
+        let steps = if id == "toolchains" {
+            &steps[..2]
+        } else {
+            &steps
+        };
+        let order: Vec<usize> = steps
+            .iter()
+            .map(|step| {
                 lines
                     .iter()
-                    .any(|l| l.contains(&format!("images/toolchains/{script} "))),
-                "{id} does not run {script}"
-            );
-        }
+                    .position(|l| l.contains(step))
+                    .unwrap_or_else(|| panic!("{id} does not run {step}"))
+            })
+            .collect();
+        assert!(order.is_sorted(), "{id}: {steps:?} run in another order");
     }
 }
 

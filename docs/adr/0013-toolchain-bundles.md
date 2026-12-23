@@ -16,16 +16,18 @@ A host mount per toolchain would start faster, but INV-30 allows none, and the o
 - **A run names a toolchain, never its source (INV-11, INV-12).** The caller uses `--toolchain <name>@<version>`; a project policy uses `[toolchains.<name>]` with `version` and `reason`. There is no key for a registry, an image or a digest, and no development exception like `--dev-image`.
 - **Everything is decided before a box starts.** A version that is not pinned ends the run at once and lists the available ones. Then `cosign verify` checks the signature and `cosign save` fetches the bundle. The host itself compares the manifest with the pinned digest and the layer with the digest in the manifest. The fetched files are not trusted before that, and the checked file is unlinked and kept open, so nothing can replace it afterwards.
 - **It is a copy (INV-30).** The archive is streamed into the box through the same channel as the workspace (`SandboxRuntime::copy_in`), under the setup limit, and unpacked into `/opt/microbox/toolchains/<name>/<version>`. The directory is chosen by the host, so bundles never overlap and any of them combine.
-- **The agent cannot change it.** Whatever the archive says, the result belongs to root, only root can write it, and nothing in it is set-id. `/etc/profile.d/microbox-toolchains.sh`, also root's, puts every `bin` first on `PATH`.
+- **The agent cannot change it.** Whatever the archive says, the result belongs to root, only root can write it, and nothing in it is set-id. A device or another special file fails the copy. `/etc/profile.d/microbox-toolchains.sh`, also root's, puts every `bin` first on `PATH`.
 - **A bundle brings its own libraries** and needs only glibc from the image, so it does not depend on what an agent image happens to install. The Python bundle is the interpreter of the official `python` image. Its Debian libraries come with their package records, so the scanner and the SBOM see them.
 - **Exit code 11 `toolchain_rejected`** covers a missing version and a refused bundle.
 
 ## Consequences
 
 - A new toolchain or version is one directory, one line in each of two job matrices and one pinned digest. The Rust code does not change ([images/README.md](../../images/README.md#toolchain-bundles)).
-- A digest exists only after a publish on `main`, so a new bundle takes two pull requests: one that adds it and one that pins it. Until the pin is merged, a run that asks for it is refused.
+- A digest exists only after a publish on `main`, so a new bundle takes two tickets with a pull request each: one adds it, the other pins it and proves the published bundle in a box. Until the pin is merged, a run that asks for it is refused.
 - `sha2` becomes a direct dependency of the library. It was already in the binary through the runtime's SDK.
 - Every run downloads and copies its bundles again. The design allows a cache on the host, because every byte is checked on every use, but this ADR adds none. The cost is documented in [limits](../limits.md).
+- The image is scanned for login state before a bundle goes in, so INV-24 stays as it is. The bundle itself is checked for login state when it is built.
+- The spec wants companies to add their own bundles through a reviewed path. That is not possible yet: the pins are compiled in and the signature identity is this repository's. It needs a ticket of its own.
 - `CopyIn` names what an archive holds. A folder of prepared packages (#42) becomes one more variant with its own directory and owner, not a second mechanism.
 
 ## Considered

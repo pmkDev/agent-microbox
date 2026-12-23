@@ -16,8 +16,8 @@ use microbox::{
     AgentCommand, BaseCommit, BundleFetcher, CosignFetcher, CosignVerifier, DEFAULT_HOOK_TIMEOUT,
     HostEnv, ImageChoice, ImageRef, ImageRequest, ImageVerifier, KvmProbe, LimitKind, Limits,
     PinnedImages, PinnedToolchains, PolicyRequest, RunOutcome, RunRequest, RunStatus,
-    SIGNATURE_IDENTITY, SecretProviders, SignatureIdentity, Toolchain, ToolchainSupply,
-    VerifyError, WorkspaceRequest, run,
+    SIGNATURE_IDENTITY, SecretProviders, SignatureIdentity, Toolchain, ToolchainRejection,
+    ToolchainSupply, VerifyError, WorkspaceRequest, run,
 };
 use microbox_microsandbox::MicrosandboxRuntime;
 
@@ -550,7 +550,7 @@ impl BundleFetcher for LocalBundles {
 
 /// Stands in for the signature of a bundle built from this checkout: only `images.yml` on main
 /// can sign one. That `run()` insists on the real identity is shown by
-/// [`a_toolchain_the_real_signature_check_does_not_accept_is_refused`].
+/// [`a_bundle_that_only_lacks_our_signature_is_refused_by_the_real_signature_check`].
 #[derive(Debug)]
 struct BuiltHere;
 
@@ -581,7 +581,7 @@ fn local_python() -> (Toolchain, ToolchainSupply) {
     let digest = index["manifests"][0]["digest"].as_str().unwrap();
     let pinned = PinnedToolchains::from_json(&format!(
         r#"{{"toolchains": {{"python": {{"{}":
-            "localhost/microbox-toolchain-python@{digest}"}}}}}}"#,
+            "ghcr.io/pmkdev/microbox-toolchain-python@{digest}"}}}}}}"#,
         toolchain.version()
     ))
     .unwrap();
@@ -682,27 +682,36 @@ class T(unittest.TestCase):
 }
 
 #[test]
-fn a_toolchain_the_real_signature_check_does_not_accept_is_refused() {
-    // INV-04, with everything as in the CLI but the pin: a digest that nobody ever signed or
-    // published under a bundle's name ends the run before a box starts. That a signed image is
-    // refused for any other identity is shown for the same verifier above.
+fn a_bundle_that_only_lacks_our_signature_is_refused_by_the_real_signature_check() {
+    // INV-04. The same bundle, digest and fetch as in the tests above, which run it; only the
+    // signature check is the real one, and nobody signed this build. Without that check the run
+    // would succeed.
+    let (python, supply) = local_python();
     let dir = Dir::new("toolchain-unsigned");
     let mut request = request(&dir, "true", &[]);
-    let digest = UNSIGNED_IMAGE.split_once('@').unwrap().1;
-    request.toolchains.pinned = PinnedToolchains::from_json(&format!(
-        r#"{{"toolchains": {{"python": {{"3.13.18":
-            "ghcr.io/pmkdev/microbox-toolchain-python@{digest}"}}}}}}"#
-    ))
-    .unwrap();
-    request.policy.toolchains = vec![Toolchain::parse("python@3.13.18").unwrap()];
+    request.toolchains = ToolchainSupply {
+        verifier: Arc::new(CosignVerifier::new()),
+        ..supply
+    };
+    request.policy.toolchains = vec![python];
 
     let outcome = run_l2(request);
 
-    assert_eq!(outcome.exit_code().code(), 11, "{:?}", outcome.status);
+    assert!(
+        matches!(
+            outcome.status,
+            RunStatus::ToolchainRejected(ToolchainRejection::SignatureInvalid { .. })
+        ),
+        "{:?}",
+        outcome.status
+    );
+    assert_eq!(outcome.exit_code().code(), 11);
     let events = events(&outcome);
     assert!(events.iter().any(|e| e["type"] == "toolchain_rejected"));
-    assert!(!events.iter().any(|e| e["type"] == "toolchain_verified"));
-    assert!(!dir.0.join("state").join("boxes").exists());
+    let boxes = std::fs::read_dir(dir.0.join("state").join("boxes"))
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(boxes, 0, "a box was recorded for a refused bundle");
 }
 
 #[test]

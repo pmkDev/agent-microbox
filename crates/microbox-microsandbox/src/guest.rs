@@ -65,12 +65,15 @@ exec /bin/sh -c \"$1\"
 
 /// Toolchain copy-in, run as root with the bundle's gzip tar archive on stdin and the bundle's
 /// directory as the first argument (INV-04, ADR-0013). Whatever the archive says, the result
-/// belongs to root, only root can write it, and nothing in it is set-id. The profile script puts
+/// belongs to root, only root can write it, and nothing in it is set-id; anything but files,
+/// directories and symlinks (a device, for example) fails the copy. The profile script puts
 /// every toolchain on `PATH`; it is a file so that login shells, which reset `PATH`, read it too.
 const COPY_IN_TOOLCHAIN_SCRIPT: &str = r#"set -eu
 umask 022
 mkdir -p "$1" /etc/profile.d
 tar -x -z -o -f - -C "$1"
+special=$(find "$1" ! -type f ! -type d ! -type l)
+[ -z "$special" ] || { echo 'the bundle holds a special file' >&2; exit 1; }
 chown -R -h root:root "$1"
 chmod -R u-s,g-s,go-w "$1"
 cat > /etc/profile.d/microbox-toolchains.sh <<'EOF'

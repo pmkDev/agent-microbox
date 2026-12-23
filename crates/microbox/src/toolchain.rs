@@ -270,7 +270,7 @@ impl ToolchainSupply {
 
     /// Checks the signature of each selected bundle, fetches it and compares it with its pinned
     /// digest. The files go through `<state_dir>/toolchains/<run_id>`, which is gone again when
-    /// this returns; what a killed run left there is removed first (INV-42).
+    /// this returns ([`remove_abandoned`] covers a killed run).
     pub(crate) fn fetch(
         &self,
         selected: Vec<(Toolchain, ImageRef)>,
@@ -280,12 +280,9 @@ impl ToolchainSupply {
         if selected.is_empty() {
             return Ok(Vec::new());
         }
-        let scratch = Scratch::create(&state_dir.join("toolchains"), run_id).map_err(|e| {
-            FetchError::Host(format!(
-                "cannot prepare {}: {e}",
-                state_dir.join("toolchains").display()
-            ))
-        })?;
+        let parent = scratch_parent(state_dir);
+        let scratch = Scratch::create(&parent, run_id)
+            .map_err(|e| FetchError::Host(format!("cannot prepare {}: {e}", parent.display())))?;
         let bundles = selected
             .into_iter()
             .enumerate()
@@ -401,6 +398,36 @@ fn open_blob(dir: &Path, digest: &str) -> Result<(File, u64), String> {
     Ok((file, bytes))
 }
 
+/// Where runs fetch bundles into, a directory each.
+fn scratch_parent(state_dir: &Path) -> PathBuf {
+    state_dir.join("toolchains")
+}
+
+/// Removes what killed runs fetched: every directory whose lock file no live run holds
+/// (INV-42). Every run calls it, also one without a toolchain.
+pub(crate) fn remove_abandoned(state_dir: &Path) -> io::Result<()> {
+    let parent = scratch_parent(state_dir);
+    let entries = match std::fs::read_dir(&parent) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let name = entry?.file_name();
+        let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".lock")) else {
+            continue;
+        };
+        if !RunId::is_well_formed(id) {
+            continue;
+        }
+        if let Some(lock) = OwnerLock::claim_abandoned(&parent.join(&name))? {
+            let dir = parent.join(id);
+            Scratch { dir, lock }.remove()?;
+        }
+    }
+    Ok(())
+}
+
 /// The directory a run's bundles are fetched into, owned through a lock file.
 struct Scratch {
     dir: PathBuf,
@@ -408,22 +435,9 @@ struct Scratch {
 }
 
 impl Scratch {
-    /// Creates `<parent>/<run_id>`, after removing the directories of runs that were killed.
+    /// Creates `<parent>/<run_id>`.
     fn create(parent: &Path, run_id: &RunId) -> io::Result<Self> {
         private_dir(parent)?;
-        for entry in std::fs::read_dir(parent)? {
-            let name = entry?.file_name();
-            let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".lock")) else {
-                continue;
-            };
-            if !RunId::is_well_formed(id) {
-                continue;
-            }
-            if let Some(lock) = OwnerLock::claim_abandoned(&parent.join(&name))? {
-                let dir = parent.join(id);
-                Self { dir, lock }.remove()?;
-            }
-        }
         let lock = OwnerLock::create(&parent.join(format!("{run_id}.lock")))?;
         let dir = parent.join(run_id.as_str());
         private_dir(&dir)?;

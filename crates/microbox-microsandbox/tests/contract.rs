@@ -532,31 +532,29 @@ impl std::io::Read for EndlessTar {
 }
 
 /// INV-04, INV-30 (ADR-0013): a toolchain arrives as a copy. `mounts` is the box's `/proc/mounts`
-/// before: it must be the same afterwards. The archive is as bad as a tar archive can be
-/// (foreign owner, world-writable, set-uid); in the box everything belongs to root, only root
+/// before: it must be the same afterwards. The archive has a foreign owner, is world-writable and
+/// set-uid; in the box everything belongs to root, only root
 /// can change it, and the program runs by its name in the agent's shell and in a login shell.
 fn toolchain_contract(boxed: &LiveBox<'_>, mounts: &str) {
     let dir = temp_dir("bundle");
     std::fs::create_dir_all(dir.join("bin")).unwrap();
     std::fs::write(dir.join("bin/hello"), "#!/bin/sh\necho hello\n").unwrap();
-    let archive = Command::new("tar")
-        .args(["--create", "--gzip", "--file=-", "--mode=a+rwx,u+s"])
-        .args(["--owner=1000", "--group=1000", "--directory"])
-        .arg(&dir)
-        .arg(".")
-        .output()
-        .unwrap();
-    assert!(archive.status.success(), "{archive:?}");
-    let toolchain = Toolchain::parse("hello@1.2.3").unwrap();
-
-    boxed
-        .runtime
-        .copy_in(
-            &boxed.id,
-            CopyIn::Toolchain(&toolchain),
-            &mut archive.stdout.as_slice(),
-        )
-        .unwrap();
+    let copy_in = |toolchain: &str| {
+        let archive = Command::new("tar")
+            .args(["--create", "--gzip", "--file=-", "--mode=a+rwx,u+s"])
+            .args(["--owner=1000", "--group=1000", "--directory"])
+            .arg(&dir)
+            .arg(".")
+            .output()
+            .unwrap();
+        assert!(archive.status.success(), "{archive:?}");
+        let toolchain = Toolchain::parse(toolchain).unwrap();
+        let what = CopyIn::Toolchain(&toolchain);
+        boxed
+            .runtime
+            .copy_in(&boxed.id, what, &mut archive.stdout.as_slice())
+    };
+    copy_in("hello@1.2.3").unwrap();
 
     assert_eq!(
         boxed.probe("cat /proc/mounts").stdout,
@@ -583,6 +581,12 @@ hello
         "{}",
         state.stderr
     );
+
+    // A special file fails the copy, and with it the run. (A FIFO needs no root to make.)
+    let fifo = Command::new("mkfifo").arg(dir.join("bin/pipe")).status();
+    assert!(fifo.unwrap().success());
+    let refused = copy_in("special@1").unwrap_err().to_string();
+    assert!(refused.contains("special file"), "{refused}");
 }
 
 /// A ustar archive with one regular file `README.md`, then the end-of-archive blocks.

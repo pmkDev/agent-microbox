@@ -18,7 +18,7 @@ use crate::policy::{BaseCommit, EffectivePolicy, PolicyRequest};
 use crate::preflight::{self, KvmProbe, PINNED_RUNTIME_VERSION};
 use crate::runtime::{BoxId, BoxSpec, CopyIn, SandboxRuntime};
 use crate::secrets::{Redactor, SecretProviders};
-use crate::toolchain::{FetchError, ToolchainRejection, ToolchainSupply, VerifiedBundle};
+use crate::toolchain::{self, FetchError, ToolchainRejection, ToolchainSupply, VerifiedBundle};
 use crate::workspace::{self, Workspace};
 
 /// Everything one run needs from its caller.
@@ -65,8 +65,8 @@ pub struct WorkspaceRequest {
 ///
 /// Order: open the event file (tagged throughout for a `--dev-image`), refuse a dev image in CI,
 /// load the effective policy, record `run_started`, look up the pinned toolchains, preflight,
-/// load the secrets, resolve the pinned image digest and check its signature identity, fetch and
-/// check the toolchain bundles, destroy leftovers of earlier runs, wait
+/// load the secrets, resolve the pinned image digest and check its signature identity, destroy
+/// leftovers of earlier runs, fetch and check the toolchain bundles, wait
 /// for a parallel slot, create the workspace, run the `pre-start` hooks, start the box, copy the
 /// toolchains and the workspace in, run the agent under the wall-clock and idle limits, collect the patch of a
 /// successful agent, record egress events, destroy the box, notify the `on-violation` hooks,
@@ -150,6 +150,14 @@ pub fn run(mut request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome 
             Ok(image) => image,
             Err(status) => break 'status status,
         };
+        if let Err(e) = lifecycle::cleanup_leftovers(&request.state_dir, runtime) {
+            break 'status RunStatus::InternalError(e.to_string());
+        }
+        if let Err(e) = toolchain::remove_abandoned(&request.state_dir) {
+            break 'status RunStatus::InternalError(format!(
+                "cannot remove what an earlier run fetched: {e}"
+            ));
+        }
         let fetched = request
             .toolchains
             .fetch(selected, &request.state_dir, &run_id);
@@ -157,9 +165,6 @@ pub fn run(mut request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome 
             Ok(toolchains) => toolchains,
             Err(status) => break 'status status,
         };
-        if let Err(e) = lifecycle::cleanup_leftovers(&request.state_dir, runtime) {
-            break 'status RunStatus::InternalError(e.to_string());
-        }
         let spec = BoxSpec {
             image,
             policy,
@@ -580,9 +585,14 @@ fn drive_box(
         deadline: setup_deadline,
         limits: &limits,
     };
-    let prepared = copy_toolchains(&setup, &mut running, toolchains, log, &mut egress)
-        .and_then(|()| prepare_box(&setup, &mut running, workspace, log, &mut egress));
-    let result = match prepared {
+    let result = match prepare_box(
+        &setup,
+        &mut running,
+        toolchains,
+        workspace,
+        log,
+        &mut egress,
+    ) {
         Err(status) => Err(status),
         Ok(()) => {
             let ended = running.supervise(&request.task, &limits, || {
@@ -620,8 +630,7 @@ struct Setup<'a> {
 }
 
 /// Copies the verified toolchain bundles into the box, one after the other, and records how long
-/// each took. They go in before the login state scan, so the scan covers them too. Held to the
-/// setup limit like every step of [`prepare_box`].
+/// each took. A step of [`prepare_box`].
 fn copy_toolchains(
     setup: &Setup<'_>,
     running: &mut RunningBox<'_>,
@@ -662,12 +671,13 @@ fn copy_toolchains(
 }
 
 /// Gets the started box ready for the agent: refuses an image with agent login state before
-/// anything goes in (INV-24), then copies the workspace in. Both steps, and a box start that
-/// already used up the time, are held to the setup limit: on expiry the egress events are
+/// anything goes in (INV-24), then copies the toolchains and the workspace in. Every step, and a
+/// box start that already used up the time, is held to the setup limit: on expiry the egress events are
 /// recorded into `egress`, the box is torn down and the run ends with `limit_reached` (#24).
 fn prepare_box(
     setup: &Setup<'_>,
     running: &mut RunningBox<'_>,
+    toolchains: Vec<VerifiedBundle>,
     workspace: &Workspace,
     log: &mut EventLog,
     egress: &mut Option<Result<Vec<Violation>, String>>,
@@ -686,6 +696,7 @@ fn prepare_box(
             ))
         })?;
     record_login_state(LoginStateLocation::Image, paths, log)?;
+    copy_toolchains(setup, running, toolchains, log, egress)?;
     let mut archive = workspace
         .archive()
         .map_err(|e| RunStatus::InternalError(format!("cannot archive the workspace: {e}")))?;

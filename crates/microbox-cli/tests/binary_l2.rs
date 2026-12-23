@@ -169,6 +169,19 @@ fn exit_10_login_state_found_in_the_workspace() {
 }
 
 #[test]
+fn exit_11_toolchain_rejected_for_a_version_that_is_not_pinned() {
+    let dir = Dir::new("exit-11");
+    let policy = "[toolchains.python]\nversion = \"0.0.1\"\nreason = \"tests\"\n";
+    let (_, output) = run_in(&dir, &[(".microbox.toml", policy)], "true", IMAGE, true);
+    let summary = summary(&output, (11, "toolchain_rejected"));
+    let events = events(&summary);
+    let rejected = of_type(&events, "toolchain_rejected");
+    assert_eq!(rejected.len(), 1, "{events:?}");
+    assert_eq!(rejected[0]["toolchain"], "python@0.0.1");
+    assert!(box_records(&dir).is_empty());
+}
+
+#[test]
 fn exit_5_limit_reached_when_a_silent_agent_passes_the_narrowed_idle_limit() {
     // INV-40: the idle limit counts from the last agent output; `sleep` prints nothing.
     let dir = Dir::new("idle");

@@ -75,6 +75,7 @@ fn a_toolchain_is_unpacked_into_a_root_owned_directory_of_its_own() {
     assert!(script.starts_with("set -eu\n"), "{script}");
     for step in [
         "tar -x -z -o -f - -C \"$1\"",
+        "find \"$1\" ! -type f ! -type d ! -type l",
         "chown -R -h root:root \"$1\"",
         "chmod -R u-s,g-s,go-w \"$1\"",
     ] {
