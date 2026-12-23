@@ -28,6 +28,12 @@ cargo test        # L1 tests, no KVM needed
 
 See [AGENTS.md](AGENTS.md) for the full command list.
 
+## How this was built
+
+agent-microbox is a personal project, implemented with [Claude Code](https://claude.com/claude-code) as the coding agent, from a [spec](docs/spec/poc.md) split into [tickets](https://github.com/pmkDev/agent-microbox/issues?q=is%3Aissue).
+
+**Why one pull request is so large:** most of the proof of concept reached `main` in one step, through [PR #21](https://github.com/pmkDev/agent-microbox/pull/21), with about 27,000 added lines. Its path is still there: the tickets it closes, and its commits, many of which name their ticket. New features no longer work that way: each ticket gets its own pull request against `main` ([rules](AGENTS.md#work-packages)).
+
 ## License
 
 Apache-2.0, see [LICENSE](LICENSE).

@@ -20,6 +20,17 @@ agent-microbox is a Rust CLI that runs vendor-neutral coding agents inside micro
 - Never write secrets, tokens or real credentials anywhere in the repo, including tests and fixtures. Use obvious dummies (`dummy-secret-0000`).
 - Do not modify `.github/workflows/` unless the ticket explicitly asks for it.
 
+## Work packages
+
+Anyone reading the repository later must be able to follow how a feature came about: from the spec to its tickets, and from each ticket to its pull request.
+
+- One ticket, one PR, directly against `main`. No integration branch and no collective PR that brings in several tickets at once.
+- A feature starts as a spec, split into sub-issues. Cut each ticket by what it delivers, not by a number of lines: it is one piece of behaviour that can be reviewed and reverted on its own.
+- The PR description names its ticket (`Closes #<n>`), and the ticket links to its spec.
+- Fix findings that come up along the way in the same PR when they belong to the change, and list them in the description. A finding that is a topic of its own gets its own issue.
+- A bug fix has two commits: first the regression test, which fails, then the fix. `main` gets one squashed commit per PR, so this proof stays readable in the PR.
+- Do not stack PRs. When a ticket builds on another one, wait until that one is merged.
+
 ## Commands
 
 Cargo workspace: `crates/microbox` (library, main seam `run()`) and `crates/microbox-cli` (the `microbox` binary, a thin shell over `run()`).
