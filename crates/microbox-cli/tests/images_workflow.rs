@@ -148,6 +148,8 @@ fn a_pull_request_that_touches_an_image_file_builds() {
         "images/toolchains/python-3.13/Dockerfile",
         // Decides the line endings of the scripts in the images.
         ".gitattributes",
+        // The exceptions of the scan.
+        ".grype.yaml",
         ".github/workflows/images.yml",
         ".github/scripts/image-changes.sh",
     ] {
@@ -390,6 +392,8 @@ fn publishing_on_main_does_not_wait_for_the_look_at_the_changes() {
             "    branches: [main]",
             "    paths:",
             "      - \"images/**\"",
+            "      - \".gitattributes\"",
+            "      - \".grype.yaml\"",
             "      - \".github/workflows/images.yml\"",
         ]
     );

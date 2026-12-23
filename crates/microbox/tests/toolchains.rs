@@ -9,8 +9,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use microbox::{
-    BundleFetcher, CosignFetcher, ExitCode, HostEnv, ImageRef, PinnedToolchains, RunRequest,
-    RunStatus, SIGNATURE_IDENTITY, Toolchain, ToolchainRejection, run,
+    BundleFetcher, CosignFetcher, ExitCode, HostEnv, ImageChoice, ImageRef, PinnedToolchains,
+    RunRequest, RunStatus, SIGNATURE_IDENTITY, Toolchain, ToolchainRejection, run,
 };
 use support::{
     ARCHIVE, Bundle, Call, FakeRuntime, FakeVerifier, GZIP_LAYER, PYTHON, Script, SetupHang,
@@ -106,7 +106,7 @@ fn refused(label: &str, supply: &Supply) -> String {
 }
 
 #[test]
-fn a_verified_bundle_is_copied_into_the_box_before_the_scan_and_the_workspace() {
+fn a_verified_bundle_is_copied_into_the_box_between_the_image_scan_and_the_workspace() {
     let dir = TempDir::new("toolchain-ok");
     let runtime = FakeRuntime::new(Script::default());
     let supply = accepted_supply(python_bundle());
@@ -118,8 +118,8 @@ fn a_verified_bundle_is_copied_into_the_box_before_the_scan_and_the_workspace() 
         calls(&runtime)[..5],
         [
             "start",
-            "copy_in python@3.13.18",
             "login_state",
+            "copy_in python@3.13.18",
             "copy_in",
             "exec"
         ]
@@ -274,8 +274,46 @@ fn a_secret_value_in_the_reason_is_redacted_everywhere() {
 }
 
 #[test]
-fn what_a_killed_run_fetched_is_removed_by_the_next_run_with_a_toolchain() {
-    // INV-42. A directory whose lock file nobody holds is a leftover; one of a live run is not.
+fn an_image_with_login_state_gets_no_toolchain_either() {
+    // INV-24: the image is scanned before anything is copied in.
+    let dir = TempDir::new("toolchain-login-state");
+    let runtime = FakeRuntime::new(Script {
+        login_state: Ok(vec!["/root/.claude/.credentials.json".to_owned()]),
+        ..Script::default()
+    });
+    let supply = accepted_supply(python_bundle());
+
+    let outcome = run(python_request(&dir, &supply), &runtime);
+
+    assert_eq!(outcome.exit_code(), ExitCode::LoginStateFound);
+    let calls = calls(&runtime);
+    assert!(
+        !calls.iter().any(|call| call.starts_with("copy_in")),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn a_dev_image_does_not_loosen_the_check_of_a_toolchain() {
+    // INV-04: there is no development exception for bundles.
+    let dir = TempDir::new("toolchain-dev-image");
+    let runtime = FakeRuntime::new(Script::default());
+    let supply = toolchain_supply(
+        python_bundle(),
+        Arc::new(FakeVerifier::rejecting("no matching signatures")),
+    );
+    let mut req = python_request(&dir, &supply);
+    req.image.choice = ImageChoice::Dev("microbox-claude:dev".to_owned());
+
+    let outcome = run(req, &runtime);
+
+    assert_eq!(outcome.exit_code(), ExitCode::ToolchainRejected);
+    assert!(!runtime.started());
+}
+
+#[test]
+fn what_a_killed_run_fetched_is_removed_by_the_next_run_whatever_it_asks_for() {
+    // INV-42, also for a run without a toolchain. A directory whose lock file nobody holds is a leftover; one of a live run is not.
     let dir = TempDir::new("toolchain-leftover");
     let parent = dir.path().join("state/toolchains");
     let (dead, live) = (
@@ -288,9 +326,8 @@ fn what_a_killed_run_fetched_is_removed_by_the_next_run_with_a_toolchain() {
     std::fs::write(parent.join(format!("{dead}.lock")), "").unwrap();
     let held = microbox::OwnerLock::create(&parent.join(format!("{live}.lock"))).unwrap();
 
-    let supply = accepted_supply(python_bundle());
     let outcome = run(
-        python_request(&dir, &supply),
+        request(&dir, kvm_present(&dir)),
         &FakeRuntime::new(Script::default()),
     );
 
@@ -337,8 +374,8 @@ fn a_project_policy_picks_a_toolchain_by_name_and_version_with_a_reason() {
     for caller in [&[][..], &[PYTHON]] {
         let (status, calls) = run_with_policy("toolchain-project", PICKS_PYTHON, caller);
         assert_eq!(status, RunStatus::Succeeded);
-        assert_eq!(calls[1], "copy_in python@3.13.18");
-        assert_eq!(calls[2], "login_state", "copied twice");
+        assert_eq!(calls[2], "copy_in python@3.13.18");
+        assert_eq!(calls[3], "copy_in", "copied twice");
     }
 }
 
