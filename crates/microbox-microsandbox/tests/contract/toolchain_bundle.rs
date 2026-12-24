@@ -190,7 +190,7 @@ fn the_pinned_published_python_bundle_runs_offline_in_a_box() {
 }
 
 /// What makes the test above fail: the same run, with a pin nobody published and with a package
-/// that is not public. The registry answers the same for a private package and a missing one.
+/// the registry denies to a reader without a login.
 #[test]
 fn a_wrong_pin_or_a_bundle_that_is_not_public_ends_the_run_before_a_box_starts() {
     let pinned = pinned_python();
@@ -200,7 +200,10 @@ fn a_wrong_pin_or_a_bundle_that_is_not_public_ends_the_run_before_a_box_starts()
     let digest = pinned.digest();
     let (start, last) = digest.split_at(digest.len() - 1);
     let wrong = format!("{start}{}", if last == "0" { "1" } else { "0" });
-    for (name, digest) in [("python", wrong.as_str()), ("not-public", digest)] {
+    for (name, digest, reason) in [
+        ("python", wrong.as_str(), "no signatures found"),
+        ("not-public", digest, "DENIED"),
+    ] {
         let pins = PinnedToolchains::from_json(&format!(
             r#"{{"toolchains": {{"{name}": {{"{PYTHON_VERSION}":
                 "ghcr.io/pmkdev/microbox-toolchain-{name}@{digest}"}}}}}}"#
@@ -209,8 +212,11 @@ fn a_wrong_pin_or_a_bundle_that_is_not_public_ends_the_run_before_a_box_starts()
         let (status, _, events) = run_python(name, pins);
         assert!(
             matches!(
-                status,
-                RunStatus::ToolchainRejected(ToolchainRejection::SignatureInvalid { .. })
+                &status,
+                RunStatus::ToolchainRejected(ToolchainRejection::SignatureInvalid {
+                    reason: found,
+                    ..
+                }) if found.contains(reason)
             ),
             "{name}@{digest}: {status:?}"
         );
@@ -230,7 +236,7 @@ fn a_bundle_signed_by_another_identity_is_refused_by_the_real_signature_check() 
         let refusal = cosign.verify(image, identity).unwrap_err().to_string();
         println!("{image} for {}: {refusal}", identity.identity());
         assert!(
-            refusal.contains("none of the expected identities matched"),
+            refusal.contains("failed to verify certificate identity"),
             "refused for another reason than the identity: {refusal}"
         );
     };
