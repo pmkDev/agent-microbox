@@ -19,6 +19,7 @@ mod preflight;
 mod run;
 mod runtime;
 mod secrets;
+mod tar;
 mod time;
 mod toolchain;
 mod workspace;
