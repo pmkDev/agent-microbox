@@ -2648,6 +2648,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "microbox-recorder"
+version = "0.1.0"
+dependencies = [
+ "rcgen",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "microsandbox"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

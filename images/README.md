@@ -4,7 +4,7 @@ Layered, signed OCI images for boxes ([ADR-0008](../docs/adr/0008-signed-layered
 
 | Image | Content |
 |---|---|
-| `ghcr.io/pmkdev/microbox-base` | Debian trixie slim (pinned by digest), `git`, `curl`, `ca-certificates`, user `agent` (uid 1000), `/workspace`, entrypoint |
+| `ghcr.io/pmkdev/microbox-base` | Debian trixie slim (pinned by digest), `git`, `curl`, `ca-certificates`, user `agent` (uid 1000), `/workspace`, entrypoint, process recorder |
 | `ghcr.io/pmkdev/microbox-claude` | base + Node.js 24 (pinned) + Claude Code (exact version), auto-update off, permission prompts bypassed, own sandbox off |
 
 The CLI image `ghcr.io/pmkdev/microbox-cli` (`images/cli/`) is not an agent image: it carries the `microbox` binary for consumers, see [CLI image](#cli-image).
@@ -14,6 +14,7 @@ The CLI image `ghcr.io/pmkdev/microbox-cli` (`images/cli/`) is not an agent imag
 - The runtime CA exists only at run time, at `/.msb/tls/ca.pem` (TLS interception, [ADR-0010](../docs/adr/0010-allowed-names-only-tls-interception.md)).
 - Images start as root. `microbox-entrypoint` adds the CA to the system trust store (`microbox-trust-ca`), then drops to `agent` with no capabilities and `no_new_privs`, and execs the command. If trusting the CA fails, the start fails.
 - The CLI runs **every** command in the box through `/usr/local/bin/microbox-entrypoint`, also for exec-style calls that bypass the image entrypoint.
+- `microbox-entrypoint --record-processes <port> <command>` runs the command under `microbox-recorder`, which reports every program start to the box's host service ([ADR-0014](../docs/adr/0014-process-recorder.md)). The CLI does this in every box with a host service. If recording cannot start, the command does not either (exit 125). The recorder is a static binary, executable by root only, built from `images/base/recorder` in a stage of `images/base/Dockerfile`. That directory is a member of the repository's Cargo workspace and has its own `Cargo.lock`, because the image build sees nothing outside `images/base`; a test keeps the two lock files equal.
 - `microbox-claude` points `NODE_EXTRA_CA_CERTS` at the system bundle, because Claude Code ships its own CA store.
 
 ## Toolchain bundles
@@ -50,7 +51,7 @@ A new version of a toolchain with a pinned one keeps the old directory until no 
 |---|---|
 | `check-no-login-state.sh <image>` | INV-24: no agent login or credential files (e.g. `~/.claude/.credentials.json`, `~/.codex/auth.json`) in the image; scans the exported filesystem from the host |
 | `check-cli-image.sh <image> <sha256>` | The CLI image holds only `usr/local/bin/microbox`, executable, with the sha256 of the binary the release build produced |
-| `check-ca-trust.sh <image>` | INV-15 (image side): with a test CA at `/.msb/tls/ca.pem`, curl, git (and node) trust it as `agent`; without it they reject the certificate; an unprivileged start with an untrusted CA is refused |
+| `check-ca-trust.sh <image>` | INV-15 (image side): with a test CA at `/.msb/tls/ca.pem`, curl, git (and node) trust it as `agent`; without it they reject the certificate; an unprivileged start with an untrusted CA is refused. INV-60 (image side): the image holds the process recorder, for root only, and a command that cannot be recorded does not start |
 
 The `runtime-ca` job in `.github/workflows/images.yml` checks INV-15 against real microsandbox (KVM): allowed HTTPS succeeds, not-allowed HTTPS fails.
 
@@ -101,7 +102,7 @@ The L1 test `crates/microbox-cli/tests/release_artefact.rs` checks that every Do
 
 ## Updating versions
 
-Change the pinned Debian or Node digest (`FROM` lines) or `CLAUDE_CODE_VERSION` in a PR; CI rebuilds and checks the images. The Claude Code build fails if the installed version differs from the pin.
+Change the pinned Debian, Rust or Node digest (`FROM` lines) or `CLAUDE_CODE_VERSION` in a PR; CI rebuilds and checks the images. The Claude Code build fails if the installed version differs from the pin.
 
 ## Local build
 

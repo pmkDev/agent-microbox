@@ -1,13 +1,24 @@
 #!/bin/sh
 # Entrypoint of every microbox image.
 #
+#   microbox-entrypoint [--record-processes <port>] [<command> [<argument>...]]
+#
 # 1. As root: trust the runtime CA (microbox-trust-ca). A failure aborts the
 #    start, so an allowed hostname never runs without working TLS trust.
-# 2. Drop to the unprivileged user `agent` (no capabilities) and exec the command.
+# 2. With --record-processes, still as root: microbox-recorder registers with the
+#    box's host service on <port>, starts recording and only then runs step 3 as
+#    its child (ADR-0014). If it cannot, the command never starts (exit 125).
+# 3. Drop to the unprivileged user `agent` (no capabilities) and exec the command.
 #
 # The CLI runs every command in the box through this script, also for
 # exec-style calls that bypass the image ENTRYPOINT.
 set -eu
+
+record=""
+if [ "${1:-}" = "--record-processes" ]; then
+    record="${2:?microbox-entrypoint: --record-processes needs a port}"
+    shift 2
+fi
 
 if [ "$#" -eq 0 ]; then
     set -- /bin/bash
@@ -16,7 +27,16 @@ fi
 if [ "$(id -u)" -eq 0 ]; then
     /usr/local/bin/microbox-trust-ca
     export HOME=/home/agent USER=agent LOGNAME=agent
-    exec setpriv --reuid=agent --regid=agent --init-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- "$@"
+    set -- setpriv --reuid=agent --regid=agent --init-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- "$@"
+    if [ -n "$record" ]; then
+        exec /usr/local/bin/microbox-recorder --port "$record" -- "$@"
+    fi
+    exec "$@"
+fi
+
+if [ -n "$record" ]; then
+    echo "microbox-entrypoint: only root can record processes" >&2
+    exit 125
 fi
 
 # Already unprivileged: the CA is trusted only if a root start installed it before.

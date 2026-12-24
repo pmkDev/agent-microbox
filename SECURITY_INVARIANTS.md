@@ -60,6 +60,15 @@ Test layers: **L1** unit (no KVM), **L2** integration (real VM, KVM required), *
 | INV-50 | Every denial the runtime reports (DNS, TCP/TLS, secret violation) becomes a structured event on the host. Events are produced on the host only; nothing the guest writes is trusted as an event. | L2: contract test provokes each denial type |
 | INV-51 | The event schema carries a version field. A breaking change bumps the version. | L1 |
 
+## Process recorder
+
+Only in boxes whose profile opens a host service ([ADR-0014](docs/adr/0014-process-recorder.md)).
+
+| ID | Invariant | Proven by |
+|---|---|---|
+| INV-60 | The agent's command starts only after the process recorder registered with the host service and records. A run whose recording fails or stops early never succeeds, and a missing record is reported, never hidden. | L1: arguments of the agent command (`guest`), records, losses (`recording`), refusals (`host_service`); L2 (`contract`, module `process_recorder`): exact starts of a nested script, a refused registration, records refused midway, a killed recorder, provoked losses, process chains that try to outlive the recording |
+| INV-61 | The agent cannot stop the recorder, change its rules, read its key or send records itself. It cannot make it report a start or an end that did not happen, or a wrong program file (`exe`) or parent for one that did, or an exit code other than the one the program ended itself with. The arguments (`argv`), what a program does once it runs, and a kill at the very moment it ends are the agent's own ([docs/limits.md](docs/limits.md#process-recorder-limits)). | L1 (`recording`, `procfs`): parents only from reported forks, a process whose main thread has ended; L2 (`contract`, module `process_recorder`): each attempt as the agent, with user, mount and pid namespaces, a bind mount over another program, `CLONE_PARENT`; the lock on the rules, as root |
+
 ## Not covered (documented limits)
 
 See [docs/limits.md](docs/limits.md): malicious but valid patches (caught only by human PR review), non-DNS UDP and ICMP (blocked but not logged by the runtime), and anything an allowed destination does with the requests it legitimately receives.
