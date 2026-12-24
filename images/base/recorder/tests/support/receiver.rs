@@ -1,6 +1,6 @@
 //! A stand-in for the receiving side of `docs/process-recorder.md`: a TLS server on the
-//! loopback with its own test CA. Shared by the recorder's L1 tests and the L2 test of the
-//! microsandbox adapter.
+//! loopback with its own test CA. Shared by the recorder's L1 tests and the L2 tests of the
+//! microsandbox adapter (`contract`), of `run()` (`run_l2`) and of the CLI (`binary_l2`).
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -41,8 +41,13 @@ pub struct Receiver {
 }
 
 impl Receiver {
-    /// Starts a receiver; its CA certificate goes to `dir`.
+    /// Starts a receiver on a free port; its CA certificate goes to `dir`.
     pub fn start(dir: &Path) -> Self {
+        Self::start_on(dir, 0)
+    }
+
+    /// Starts a receiver on `port` (0: a free one); its CA certificate goes to `dir`.
+    pub fn start_on(dir: &Path, port: u16) -> Self {
         use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
         let ca_key = KeyPair::generate().unwrap();
         let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
@@ -68,7 +73,7 @@ impl Receiver {
         let ca = dir.join("receiver-ca.pem");
         std::fs::write(&ca, ca_cert.pem()).unwrap();
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let state = Arc::new(Mutex::new(State::default()));
         let (shared, config) = (Arc::clone(&state), Arc::new(config));

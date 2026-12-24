@@ -1,12 +1,12 @@
 //! Shared helpers of the L2 tests of the `microbox` binary (`malicious_agent`, `binary_l2`):
-//! the real process, the real microsandbox runtime, the published, signed `microbox-base`
-//! image verified with the real cosign (INV-02 fully on, no `--dev-image`).
+//! the real process, the real microsandbox runtime, a published, signed image (mostly
+//! [`IMAGE`]) verified with the real cosign (INV-02 fully on, no `--dev-image`).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// The pinned image every L2 run of the binary boots (smaller than the default
-/// `microbox-claude`; the CLI path is the same).
+/// The pinned image the L2 runs of the binary boot (smaller than the default
+/// `microbox-claude`; the CLI path is the same). Only the recorded run boots the default.
 pub const IMAGE: &str = "microbox-base";
 
 /// Fails (never skips) without a usable `/dev/kvm` (INV-01, ADR-0007).

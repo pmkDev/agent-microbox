@@ -1,6 +1,7 @@
 //! L2 smoke tests of the real `microbox` process on a host with KVM, the microsandbox runtime
 //! and `cosign`: one run per documented exit code that a run can end with there, each checked
-//! through its `--json` summary and event file. Fails without KVM (INV-01).
+//! through its `--json` summary and event file. Fails without KVM (INV-01). The recorded
+//! run also needs `sudo` without a password and a free port 8443.
 //!
 //! Exit codes covered elsewhere: 1 (`internal_error`), 2 (`usage`) and 3 (`preflight_failed`,
 //! impossible on a KVM host with the pinned runtime) by the L1 binary tests in `tests/cli.rs`;
@@ -8,14 +9,16 @@
 //! `.github/workflows/l2.yml`.
 //!
 //! Also here, as they need the real process: the idle limit (INV-40), the project policy from
-//! the base commit after the agent edited it (INV-11) and `stop --all` of a running box
-//! (INV-41).
+//! the base commit after the agent edited it (INV-11), `stop --all` of a running box (INV-41)
+//! and a run recorded by the process recorder (INV-60).
 //! Run: `cargo test -p microbox-cli --features l2 --test binary_l2 -- --test-threads=1`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[allow(dead_code)]
 mod l2_support;
+#[path = "../../microbox-microsandbox/tests/support/recorded_run.rs"]
+mod recorded_run;
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -327,4 +330,35 @@ fn stop_all_destroys_a_running_box_and_its_run_ends() {
     assert!(box_records(&dir).is_empty());
     assert!(!worktree_of(&summary).exists());
     assert_eq!(box_homes(), homes_before, "a box home is left behind");
+}
+
+#[test]
+fn a_run_with_a_host_service_reports_every_program_the_task_started() {
+    // INV-60 through the real process, with the image a run boots by default. `run_l2` shows
+    // the same with `microbox-base`, so both pinned images are verified and record.
+    let image = "microbox-claude";
+    let dir = Dir::new("recorded");
+    let forwarder = recorded_run::Forwarder::start(&dir.0);
+    let repo = repo(&dir, &[recorded_run::SCRIPT]);
+    let args = [
+        "--task",
+        recorded_run::TASK,
+        "--profile",
+        recorded_run::PROFILE,
+    ];
+
+    let output = microbox_run(&dir, &repo, image, &args, &[]);
+
+    let summary = summary(&output, (0, "succeeded"));
+    let patch = std::fs::read_to_string(summary["patch_file"].as_str().unwrap()).unwrap();
+    assert!(patch.contains("+built"), "{patch}");
+    let events = events(&summary);
+    let verified = of_type(&events, "image_verified");
+    let pinned = microbox::PinnedImages::builtin().unwrap();
+    assert_eq!(
+        verified[0]["image"],
+        pinned.get(image).unwrap().to_string(),
+        "{events:?}"
+    );
+    forwarder.assert_recorded_the_task();
 }

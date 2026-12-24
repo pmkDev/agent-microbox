@@ -1,12 +1,16 @@
 //! L2: `microbox::run` with the real microsandbox adapter and the published, signed microbox
 //! images (INV-02 stays fully on: pinned digest plus cosign identity check, no `--dev-image`).
-//! Needs KVM, microsandbox 0.8.4 and `cosign`, and fails without them (INV-01).
+//! Needs KVM, microsandbox 0.8.4 and `cosign`, for the recorded run also `sudo` without a
+//! password and a free port 8443, and fails without them (INV-01).
 //!
 //! These tests need `images/image-digests.json` to pin `microbox-base`; without it every test
 //! fails with that message. CI: the `run-l2` job of `.github/workflows/l2.yml`.
 //! Run: `cargo test -p microbox-microsandbox --features l2 --test run_l2 -- --test-threads=1`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+#[path = "support/recorded_run.rs"]
+mod recorded_run;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -528,6 +532,29 @@ fn the_published_image_is_refused_for_any_other_signature_identity() {
         let result = verifier.verify(&image, &other);
         assert!(result.is_err(), "{other:?} was accepted for {image}");
     }
+}
+
+#[test]
+fn every_program_a_task_starts_is_reported_to_the_host_service() {
+    // INV-60 from start to end: `run()`, the built-in profile and the published, signed image
+    // with the process recorder in it.
+    let dir = Dir::new("recorded");
+    let forwarder = recorded_run::Forwarder::start(&dir.0);
+    let request = request(&dir, recorded_run::TASK, &[recorded_run::PROFILE]);
+    let repo = request.workspace.base.repo.clone();
+    let (name, script) = recorded_run::SCRIPT;
+    std::fs::write(repo.join(name), script).unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "script"]);
+
+    let outcome = run_l2(request);
+
+    assert_eq!(added_lines(&outcome, "built.txt"), ["built"]);
+    let events = events(&outcome);
+    let verified = events.iter().find(|e| e["type"] == "image_verified");
+    let image = pinned().get(IMAGE).unwrap().to_string();
+    assert_eq!(verified.unwrap()["image"], image);
+    forwarder.assert_recorded_the_task();
 }
 
 /// Directory of the toolchain bundles built from `images/toolchains/` for this test run, as OCI
