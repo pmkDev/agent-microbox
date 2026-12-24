@@ -45,7 +45,7 @@ A digest exists only after a publish on `main`, so this takes two tickets, each 
 
 1. **Ticket "add":** add the directory and its name to the matrix of `toolchains` and of `publish-toolchains` in `images.yml` (an L1 test compares them). Review: the source is an official image pinned by digest or a download checked against a pinned hash; nothing is fetched at run time; the list of libraries is what the tools need; the scan is clean.
 2. **After the merge** `images.yml` publishes and signs the bundle and writes its digest to the job summary. A new package on GHCR starts out private: the maintainer makes it public once, or no host can fetch it.
-3. **Ticket "pin", blocked by the first:** add the line from the job summary to [`toolchain-digests.json`](toolchain-digests.json). Review: the digest is the one of the job summary, and `cosign verify` accepts it with the identity [below](#release), and an L2 test runs the published bundle in a box.
+3. **Ticket "pin", blocked by the first:** add the line from the job summary to [`toolchain-digests.json`](toolchain-digests.json). Review: the digest is the one of the job summary, and `cosign verify` accepts it with the identity [below](#release), and the L2 test of the published bundles (`PUBLISHED` in `crates/microbox-microsandbox/tests/contract/toolchain_bundle.rs`) runs it in a box.
 
 A new version of a toolchain with a pinned one keeps the old directory until no consumer names the old version. Removing a version from `toolchain-digests.json` ends its use with the next release.
 
