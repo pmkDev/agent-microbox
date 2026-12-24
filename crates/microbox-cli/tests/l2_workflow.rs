@@ -189,6 +189,28 @@ fn a_link_or_a_submodule_named_like_text_needs_the_boxes() {
 }
 
 #[test]
+fn a_moved_submodule_that_gitmodules_hides_from_the_diff_needs_the_boxes() {
+    let point_at = |r: &Repo, object: &str| {
+        // An empty directory: `git add --all` keeps the submodule as it is in the index.
+        std::fs::create_dir_all(r.work().join("vendor")).unwrap();
+        let entry = format!("160000,{object},vendor");
+        r.git(&["update-index", "--add", "--cacheinfo", &entry]);
+    };
+    let repo = Repo::new(FILES);
+    repo.write(
+        ".gitmodules",
+        "[submodule \"vendor\"]\n\tpath = vendor\n\turl = ./vendor\n\tignore = all\n",
+    );
+    point_at(&repo, "0123456789012345678901234567890123456789");
+    repo.commit("a submodule");
+    repo.pull_request(|r| {
+        point_at(r, "9876543210987654321098765432109876543210");
+        r.write("README.md", "changed\n");
+    });
+    assert_eq!(boxes(&repo, "pull_request", "main"), "true");
+}
+
+#[test]
 fn text_that_becomes_executable_is_still_text() {
     let repo = Repo::new(FILES);
     repo.pull_request(|r| {
