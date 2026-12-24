@@ -16,7 +16,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 
@@ -24,6 +24,7 @@ use crate::events::RunId;
 use crate::login_state::FileScan;
 use crate::secrets::Redactor;
 use crate::tar::{BLOCK, Entry, EntryKind, header_for, padding};
+use crate::time::since_epoch;
 
 /// Longest path below the folder, in bytes: Linux takes 4096 for a whole path, and the box adds
 /// the directory the packages are unpacked into.
@@ -259,10 +260,10 @@ impl ArchiveWriter {
         if !meta.is_file() {
             return Err(refused(rel, "is neither a file nor a directory"));
         }
-        if !is_settled(&meta) {
-            std::thread::sleep(settling_time(&meta));
+        if !is_settled(change_time(&meta), since_epoch(SystemTime::now())) {
+            std::thread::sleep(settling_time(change_time(&meta)));
             meta = file.metadata().map_err(cannot_read)?;
-            if !is_settled(&meta) {
+            if !is_settled(change_time(&meta), since_epoch(SystemTime::now())) {
                 return Err(changed());
             }
         }
@@ -338,26 +339,27 @@ impl ArchiveWriter {
     }
 }
 
-/// How old the last change in `meta` must be, so that every later one gets another change time.
-fn settling_time(meta: &Metadata) -> Duration {
+/// When the file last changed, its link count included, as time since the epoch.
+fn change_time(meta: &Metadata) -> Duration {
+    Duration::new(
+        u64::try_from(meta.ctime()).unwrap_or(0),
+        u32::try_from(meta.ctime_nsec()).unwrap_or(0),
+    )
+}
+
+/// How old a change at `changed` must be, so that every later one gets another change time.
+fn settling_time(changed: Duration) -> Duration {
     // The file system may keep whole seconds only, as ext4 with 128-byte inodes does.
-    if meta.ctime_nsec() == 0 {
+    if changed.subsec_nanos() == 0 {
         Duration::from_secs(1) + CLOCK_TICK
     } else {
         CLOCK_TICK
     }
 }
 
-/// Whether a change from now on gives the file another change time than the one in `meta`.
-fn is_settled(meta: &Metadata) -> bool {
-    let changed = Duration::new(
-        u64::try_from(meta.ctime()).unwrap_or(0),
-        u32::try_from(meta.ctime_nsec()).unwrap_or(0),
-    );
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    now.abs_diff(changed) >= settling_time(meta)
+/// Whether a change from `now` on gives the file another change time than `changed`.
+fn is_settled(changed: Duration, now: Duration) -> bool {
+    now.abs_diff(changed) >= settling_time(changed)
 }
 
 /// Whether `name` in `dir` leads to `file`, and nothing changed `file` since `before`: not its
@@ -403,4 +405,63 @@ fn unnamed_file(state_dir: &Path, run_id: &RunId) -> io::Result<File> {
         .open(&path)?;
     std::fs::remove_file(&path)?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    // No L1 test can choose the change time the system gives a file, and most file systems never
+    // give one in whole seconds. So the decision is tested on its own, and then that the copy
+    // follows it.
+
+    #[test]
+    fn a_change_time_in_whole_seconds_counts_only_when_its_second_is_over() {
+        let changed = Duration::from_secs(1_796_163_300);
+        for (age_ms, settled) in [
+            (0, false),
+            (20, false),
+            (999, false),
+            (1000, false),
+            (1020, true),
+        ] {
+            let now = changed + Duration::from_millis(age_ms);
+            assert_eq!(is_settled(changed, now), settled, "{age_ms} ms old");
+        }
+    }
+
+    #[test]
+    fn a_change_time_with_a_fraction_counts_after_a_tick_of_the_clock() {
+        let changed = Duration::new(1_796_163_300, 1);
+        for (age_ms, settled) in [(0, false), (10, false), (20, true)] {
+            let now = changed + Duration::from_millis(age_ms);
+            assert_eq!(is_settled(changed, now), settled, "{age_ms} ms old");
+        }
+    }
+
+    #[test]
+    fn the_copy_of_a_file_that_just_changed_waits_until_its_change_time_counts() {
+        let dir =
+            std::env::temp_dir().join(format!("microbox-unit-settled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("wheels");
+        std::fs::create_dir_all(&folder).unwrap();
+        let wheel = folder.join("six-1.17.0.whl");
+        std::fs::write(&wheel, "six wheel\n").unwrap();
+        // Anyone can set this time, so it must not count.
+        let file = File::options().write(true).open(&wheel).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+
+        let packages = prepare(&folder, 1 << 20, &dir, &RunId::generate()).unwrap();
+
+        assert_eq!(packages.files, 1);
+        let meta = file.metadata().unwrap();
+        let changed =
+            SystemTime::UNIX_EPOCH + Duration::new(meta.ctime() as u64, meta.ctime_nsec() as u32);
+        let age = SystemTime::now().duration_since(changed).unwrap();
+        assert!(age >= Duration::from_millis(20), "copied after {age:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -14,7 +14,7 @@ struct Utc {
     millis: u32,
 }
 
-fn since_epoch(t: SystemTime) -> Duration {
+pub(crate) fn since_epoch(t: SystemTime) -> Duration {
     // A clock before 1970 is a broken host; clamp to the epoch instead of failing the run.
     t.duration_since(UNIX_EPOCH).unwrap_or_default()
 }
