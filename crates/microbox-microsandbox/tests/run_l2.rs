@@ -569,7 +569,7 @@ struct LocalBundles(PathBuf);
 impl BundleFetcher for LocalBundles {
     fn fetch(&self, bundle: &ImageRef, dir: &Path) -> Result<(), VerifyError> {
         let manifest = Path::new("blobs").join(bundle.digest().replace(':', "/"));
-        let layout = layouts(&self.0)
+        let layout = entries(&self.0)
             .into_iter()
             .find(|layout| layout.join(&manifest).is_file())
             .ok_or_else(|| VerifyError::new(format!("{bundle} was not built")))?;
@@ -581,8 +581,8 @@ impl BundleFetcher for LocalBundles {
     }
 }
 
-/// The bundles in `root`, one directory each.
-fn layouts(root: &Path) -> Vec<PathBuf> {
+/// What is in the directory `root`; of the built bundles, one layout each.
+fn entries(root: &Path) -> Vec<PathBuf> {
     let entries = std::fs::read_dir(root).unwrap();
     entries.map(|e| e.unwrap().path()).collect()
 }
@@ -607,7 +607,7 @@ fn local_bundles() -> (Vec<Toolchain>, ToolchainSupply) {
     }));
     let mut toolchains = Vec::new();
     let mut pins = serde_json::Map::new();
-    for layout in layouts(&root) {
+    for layout in entries(&root) {
         let toolchain = Toolchain::parse(layout.file_name().unwrap().to_str().unwrap()).unwrap();
         let index: serde_json::Value =
             serde_json::from_slice(&std::fs::read(layout.join("index.json")).unwrap()).unwrap();
@@ -770,26 +770,44 @@ fn builds_offline_in_a_box(project: &str, toolchains: Vec<Toolchain>, supply: To
     }
 }
 
+/// The bundles of `images/toolchains/`: each directory with what its Dockerfile calls it.
+fn bundle_directories() -> Vec<(Toolchain, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../images/toolchains");
+    let mut bundles: Vec<_> = entries(&root)
+        .into_iter()
+        .filter(|path| path.is_dir())
+        .map(|path| {
+            let dockerfile = std::fs::read_to_string(path.join("Dockerfile")).unwrap();
+            let arg = |name: &str| {
+                let mut lines = dockerfile.lines();
+                lines.find_map(|l| l.strip_prefix(name)).unwrap().to_owned()
+            };
+            let toolchain = Toolchain::new(&arg("ARG NAME="), &arg("ARG VERSION=")).unwrap();
+            let directory = path.file_name().unwrap().to_str().unwrap();
+            (toolchain, format!("images/toolchains/{directory}/project"))
+        })
+        .collect();
+    bundles.sort();
+    bundles
+}
+
 #[test]
 fn a_small_project_per_toolchain_builds_and_tests_offline_in_a_box() {
-    let (toolchains, supply) = local_bundles();
-    let names: Vec<&str> = toolchains.iter().map(Toolchain::name).collect();
-    assert_eq!(names, ["node", "python", "rust"]);
-    for (toolchain, bundle) in toolchains
-        .iter()
-        .zip(["node-22", "python-3.13", "rust-1.97"])
-    {
-        builds_offline_in_a_box(
-            &format!("images/toolchains/{bundle}/project"),
-            vec![toolchain.clone()],
-            supply.clone(),
-        );
+    let (built, supply) = local_bundles();
+    let bundles = bundle_directories();
+    let expected: Vec<_> = bundles.iter().map(|(toolchain, _)| toolchain).collect();
+    assert!(!expected.is_empty());
+    assert_eq!(built.iter().collect::<Vec<_>>(), expected);
+    for (toolchain, project) in &bundles {
+        builds_offline_in_a_box(project, vec![toolchain.clone()], supply.clone());
     }
 }
 
 #[test]
 fn one_box_with_every_toolchain_builds_and_tests_a_project_that_needs_them_all() {
-    let (toolchains, supply) = local_bundles();
+    let (mut toolchains, supply) = local_bundles();
+    // A box takes a toolchain in one version only.
+    toolchains.dedup_by(|a, b| a.name() == b.name());
     builds_offline_in_a_box(
         "crates/microbox-microsandbox/tests/fixtures/three-toolchains",
         toolchains,

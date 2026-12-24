@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Puts the Node of the official image and a TypeScript compiler into their directory in the box,
-# so that they need nothing of the box's image but glibc. Runs in the build stage of the
+# Puts the Node of the official image, npm and a TypeScript compiler into their directory in the
+# box, so that they need nothing of the box's image but glibc. Runs in the build stage of the
 # Dockerfile.
 #
-# Usage: relocate.sh <directory in the box> <npm package of the TypeScript compiler>
+# Usage: relocate.sh <directory in the box> <archive of typescript> <archive of npm>
 set -euo pipefail
 # shellcheck source=images/toolchains/debian.sh
 . "$(dirname "$0")/debian.sh"
@@ -14,7 +14,8 @@ mkdir -p "$home/bin" "$modules/typescript"
 cp -a /usr/local/bin/node /usr/local/LICENSE "$home/"
 mv "$home/node" "$home/bin/node"
 # Without corepack, which only downloads other package managers.
-cp -a /usr/local/lib/node_modules/npm "$modules/"
+mkdir "$modules/npm"
+tar -xzf "$3" -C "$modules/npm" --strip-components=1 --no-same-owner
 tar -xzf "$2" -C "$modules/typescript" --strip-components=1 --no-same-owner
 ln -s ../lib/node_modules/npm/bin/npm-cli.js "$home/bin/npm"
 ln -s ../lib/node_modules/npm/bin/npx-cli.js "$home/bin/npx"

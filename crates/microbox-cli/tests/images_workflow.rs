@@ -444,6 +444,43 @@ fn every_toolchain_bundle_is_built_on_pull_requests_and_published_on_main() {
 }
 
 #[test]
+fn every_download_of_a_bundle_build_is_pinned_and_all_use_the_same_patchelf() {
+    let mut patchelf = std::collections::BTreeMap::<String, Vec<String>>::new();
+    for entry in fs::read_dir(workspace_root().join("images/toolchains")).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.is_dir() {
+            continue;
+        }
+        let bundle = path.file_name().unwrap().to_string_lossy().to_string();
+        let dockerfile = fs::read_to_string(path.join("Dockerfile")).unwrap();
+        for step in dockerfile.replace("\\\n", " ").lines() {
+            if let Some(image) = step.strip_prefix("FROM ") {
+                assert!(
+                    image == "scratch" || image.contains("@sha256:"),
+                    "{bundle}: {step}"
+                );
+            }
+            if step.contains("https://") && !step.starts_with('#') {
+                assert!(
+                    step.starts_with("ADD --checksum=sha256:"),
+                    "{bundle}: {step}"
+                );
+            }
+            if step.contains("/patchelf-") {
+                patchelf
+                    .entry(step.to_owned())
+                    .or_default()
+                    .push(bundle.clone());
+            }
+        }
+        for tool in ["apt-get", "curl ", "wget "] {
+            assert!(!dockerfile.contains(tool), "{bundle} downloads with {tool}");
+        }
+    }
+    assert_eq!(patchelf.len(), 1, "one patchelf for all: {patchelf:#?}");
+}
+
+#[test]
 fn a_job_that_runs_on_pull_requests_can_only_read_and_cannot_hide_a_failure() {
     for id in ["images-changes", "build", "toolchains"] {
         let job = job(id);

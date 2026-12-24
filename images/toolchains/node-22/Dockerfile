@@ -1,5 +1,5 @@
-# The Node toolchain bundle (ADR-0013, images/README.md#toolchain-bundles): node and npm of the
-# official image and a TypeScript compiler, with every shared library they need beside them,
+# The Node toolchain bundle (ADR-0013, images/README.md#toolchain-bundles): node of the
+# official image, npm and a TypeScript compiler, with every shared library they need beside them,
 # moved to their directory in the box. The image is one layer whose root is that directory. Built
 # by ../build.sh with images/toolchains as the context.
 
@@ -17,11 +17,16 @@ ADD --checksum=sha256:ce84f2447fb7a8679e58bc54a20dc2b01b37b5802e12c57eece772a6f1
 # The TypeScript version agent-microbox-platform pins. A project's own one in node_modules wins.
 ADD --checksum=sha256:33cd0ee1beaa8c9e9d15a9da836c62ddea4c34a42d7c2d349dbc80d94165d22a \
     https://registry.npmjs.org/typescript/-/typescript-6.0.3.tgz /build/typescript.tgz
+# npm 11.21.3 instead of the image's 10.9.9, whose packages have fixed vulnerabilities. What is
+# left in it: .grype.yaml in the repository root.
+ADD --checksum=sha256:ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514 \
+    https://registry.npmjs.org/npm/-/npm-11.21.3.tgz /build/npm.tgz
 COPY debian.sh node-22/relocate.sh /build/
 RUN set -eux; \
     test "$(node --version)" = "v${VERSION}"; \
     tar -xzf /build/patchelf.tar.gz -C /usr ./bin/patchelf; \
-    bash /build/relocate.sh "/opt/microbox/toolchains/${NAME}/${VERSION}" /build/typescript.tgz; \
+    bash /build/relocate.sh "/opt/microbox/toolchains/${NAME}/${VERSION}" \
+        /build/typescript.tgz /build/npm.tgz; \
     mv "/opt/microbox/toolchains/${NAME}/${VERSION}" /bundle
 
 FROM scratch

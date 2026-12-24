@@ -17,7 +17,7 @@ A host mount per toolchain would start faster, but INV-30 allows none, and the o
 - **Everything is decided before a box starts.** A version that is not pinned ends the run at once and lists the available ones. Then `cosign verify` checks the signature and `cosign save` fetches the bundle. The host itself compares the manifest with the pinned digest and the layer with the digest in the manifest. The fetched files are not trusted before that, and the checked file is unlinked and kept open, so nothing can replace it afterwards.
 - **It is a copy (INV-30).** The archive is streamed into the box through the same channel as the workspace (`SandboxRuntime::copy_in`), under the setup limit, and unpacked into `/opt/microbox/toolchains/<name>/<version>`. The directory is chosen by the host, so bundles never overlap and any of them combine.
 - **The agent cannot change it.** Whatever the archive says, the result belongs to root, only root can write it, and nothing in it is set-id. A device or another special file fails the copy. `/etc/profile.d/microbox-toolchains.sh`, also root's, puts every `bin` first on `PATH`.
-- **A bundle brings its own libraries** and needs only glibc from the image, so it does not depend on what an agent image happens to install. The Python bundle is the interpreter of the official `python` image. Its Debian libraries come with their package records, so the scanner and the SBOM see them. The Rust bundle (#41) also brings a C compiler, a linker and glibc's development files, because cargo cannot link without them and the agent images have none.
+- **A bundle brings its own libraries** and needs only glibc from the image, so it does not depend on what an agent image happens to install. The Python bundle is the interpreter of the official `python` image. Its Debian libraries come with their package records, so the scanner and the SBOM see them. The Rust bundle also brings a C compiler, a linker and glibc's development files, because cargo cannot link without them and the agent images have none.
 - **Exit code 11 `toolchain_rejected`** covers a missing version and a refused bundle.
 
 ## Consequences
@@ -35,4 +35,10 @@ A host mount per toolchain would start faster, but INV-30 allows none, and the o
 - **Images per combination:** rejected, see Context.
 - **A read-only host mount:** rejected, it needs an exception to INV-30.
 - **An HTTP or OCI client in the library to fetch bundles:** rejected for now. cosign is already required and already talks to the registry.
-- **A standalone Python build with static libraries:** simpler to unpack, but a scanner cannot see the OpenSSL inside it.
+- **A standalone Python build with static libraries:** simpler to unpack, but a scanner cannot see the OpenSSL inside it. For Python there was a better source; for Rust and Node see the amendment.
+
+## Amendment: Rust and Node (#41, 2026-12-24)
+
+- **The official builds of Rust and Node are used although they have libraries linked in that a scanner cannot see**, OpenSSL among them. That is the drawback for which a standalone Python was rejected above. The difference is the choice: the official Python image links Debian's libraries, while Rust and Node publish only builds like these. Building both here would add a large build to the trusted computing base, and the result would no longer be what projects test with. The gap is documented in [limits](../limits.md#security-limits).
+- **npm in the Node bundle has an exception to the scan**, the first one. It is limited to one package, version, path and list of advisories, with its reason and the condition for removing it in [`.grype.yaml`](../../.grype.yaml).
+- **The sample projects may use `unsafe`** where they prove that Rust links with C or loads into Python. They run only in a container or a box and are not part of any crate of this workspace, whose own code stays without it.

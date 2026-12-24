@@ -191,7 +191,7 @@ See [ADR-0001](adr/0001-the-box-is-the-boundary.md) and [SECURITY_INVARIANTS.md]
 
 `microbox-base` → `microbox-claude` (PoC); `microbox-codex` and project images come after the PoC. Built, signed (keyless cosign, SBOM and provenance) and published by `.github/workflows/images.yml` to `ghcr.io/pmkdev/`. The CLI boots only digests listed in `images/image-digests.json` (compiled in) whose signature identity checks out (step 6). See [ADR-0008](adr/0008-signed-layered-images.md).
 
-Toolchain bundles (`images/toolchains/`: Node with TypeScript, Python, Rust) are built, scanned, signed and published by the same workflow and pinned in `images/toolchain-digests.json`. See [ADR-0013](adr/0013-toolchain-bundles.md) and [images/README.md](../images/README.md#toolchain-bundles).
+Toolchain bundles (`images/toolchains/`: Node with TypeScript, Python, Rust) are built, scanned, signed and published by the same workflow. A run can use those pinned in `images/toolchain-digests.json`, today Python; Node and Rust follow in [#57](https://github.com/pmkDev/agent-microbox/issues/57). See [ADR-0013](adr/0013-toolchain-bundles.md) and [images/README.md](../images/README.md#toolchain-bundles).
 
 Box start contract: images start as root; `/usr/local/bin/microbox-entrypoint` adds the runtime CA (`/.msb/tls/ca.pem`, present only with TLS interception) to the system trust store and drops to the unprivileged user `agent` before running the command. `microbox-recorder` is part of `microbox-base` and runs only when the entrypoint is told to record. The adapter runs every command it starts for the agent through this entrypoint. Details, checks and the signature identity: [images/README.md](../images/README.md).
 
