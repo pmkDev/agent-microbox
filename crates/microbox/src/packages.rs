@@ -29,10 +29,9 @@ use crate::tar::{BLOCK, Entry, EntryKind, header_for, padding};
 /// the directory the packages are unpacked into.
 const MAX_PATH: usize = 4000;
 
-/// How old a file's last change must be before the file is read. Local file systems on Linux keep
-/// change times at least as fine as one timer tick, 10 ms at most, so every later change gets
-/// another time.
-const SETTLED: Duration = Duration::from_millis(20);
+/// How long the system can go on giving the same change time, on a file system that keeps fine
+/// ones: the clock for them moves once per timer tick, at least every 10 ms.
+const CLOCK_TICK: Duration = Duration::from_millis(20);
 
 /// Why the run refused the packages. No box was started. Whoever filled the folder chose the
 /// names in it; a message escapes them.
@@ -261,7 +260,7 @@ impl ArchiveWriter {
             return Err(refused(rel, "is neither a file nor a directory"));
         }
         if !is_settled(&meta) {
-            std::thread::sleep(SETTLED);
+            std::thread::sleep(settling_time(&meta));
             meta = file.metadata().map_err(cannot_read)?;
             if !is_settled(&meta) {
                 return Err(changed());
@@ -339,6 +338,16 @@ impl ArchiveWriter {
     }
 }
 
+/// How old the last change in `meta` must be, so that every later one gets another change time.
+fn settling_time(meta: &Metadata) -> Duration {
+    // The file system may keep whole seconds only, as ext4 with 128-byte inodes does.
+    if meta.ctime_nsec() == 0 {
+        Duration::from_secs(1) + CLOCK_TICK
+    } else {
+        CLOCK_TICK
+    }
+}
+
 /// Whether a change from now on gives the file another change time than the one in `meta`.
 fn is_settled(meta: &Metadata) -> bool {
     let changed = Duration::new(
@@ -348,7 +357,7 @@ fn is_settled(meta: &Metadata) -> bool {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    now.abs_diff(changed) >= SETTLED
+    now.abs_diff(changed) >= settling_time(meta)
 }
 
 /// Whether `name` in `dir` leads to `file`, and nothing changed `file` since `before`: not its
