@@ -4,9 +4,11 @@
 # Usage: images/toolchains/check.sh <bundle> <image-ref> <name>@<version> <microbox-base-ref>
 #
 # From the outside: one layer; only files, directories and links that stay inside; nothing
-# set-id; no login state (INV-24). Then the bundle's own smoke.sh runs in microbox-base as the
-# user `agent`, without a network, with the bundle read-only at its place in the box. (That is
-# a container mount for this check only; a box gets a copy, INV-30.)
+# set-id; no login state (INV-24). Then in microbox-base as the user `agent`, without a network,
+# with the bundle read-only at its place in the box, check-inside.sh: every program finds its
+# libraries, and only glibc's are the image's; the bundle's own smoke.sh runs; its small project
+# builds and passes its tests. (That is a container mount for this check only; a box gets a copy,
+# INV-30.)
 set -euo pipefail
 
 if [ "$#" -ne 4 ]; then
@@ -60,6 +62,7 @@ tar -xf "$work/image/${layers[0]}" -C "$work/root" --no-same-owner
 chmod 0755 "$work" "$work/root"
 home="/opt/microbox/toolchains/$name/$version"
 docker run --rm --network none \
-    -v "$work/root:$home:ro" -v "$here/$bundle/smoke.sh:/smoke.sh:ro" \
-    "$base" /bin/sh -c "PATH=$home/bin:\$PATH exec sh /smoke.sh $version"
+    -v "$work/root:$home:ro" -v "$here/check-inside.sh:/check-inside.sh:ro" \
+    -v "$here/$bundle/smoke.sh:/smoke.sh:ro" -v "$here/$bundle/project:/project:ro" \
+    "$base" /check-inside.sh "$home" "$version"
 echo "bundle $name@$version in $image is fine"

@@ -157,7 +157,9 @@ jobs:
           MICROBOX_L2_TOOLCHAINS: ${{ runner.temp }}/l2-toolchains
         run: |
           set -o pipefail
-          images/toolchains/build.sh python-3.13 microbox-toolchain:ci 2>&1 | tee -a "$RUNNER_TEMP/l2.log"
+          for bundle in images/toolchains/*/; do
+            images/toolchains/build.sh "$(basename "$bundle")" microbox-toolchain:ci
+          done 2>&1 | tee -a "$RUNNER_TEMP/l2.log"
 
       # One box at a time: the runner has 4 vCPUs and each box takes 2.
       - name: run() with the real adapter and the signed images
