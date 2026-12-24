@@ -160,6 +160,9 @@ pub enum RunStatus {
         /// The paths found (relative to the workspace or the packages folder, absolute in the
         /// image), at most 20.
         paths: Vec<String>,
+        /// The directory of login state (such as `.anthropic`) the repository or the packages
+        /// folder is or lies below: the reason why each of its files counts.
+        below: Option<&'static str>,
     },
     /// The runtime or the CLI failed unexpectedly.
     InternalError(String),
@@ -210,9 +213,14 @@ impl RunStatus {
     pub(crate) fn redacted(self, redactor: &Redactor) -> Self {
         match self {
             RunStatus::InternalError(e) => RunStatus::InternalError(redactor.redact(&e)),
-            RunStatus::LoginStateFound { location, paths } => RunStatus::LoginStateFound {
+            RunStatus::LoginStateFound {
+                location,
+                paths,
+                below,
+            } => RunStatus::LoginStateFound {
                 location,
                 paths: paths.iter().map(|p| redactor.redact(p)).collect(),
+                below,
             },
             RunStatus::ImageRejected(r) => RunStatus::ImageRejected(r.redacted(redactor)),
             RunStatus::ToolchainRejected(r) => RunStatus::ToolchainRejected(r.redacted(redactor)),
@@ -244,10 +252,17 @@ impl RunStatus {
             RunStatus::ImageRejected(r) => Some(r.to_string()),
             RunStatus::ToolchainRejected(r) => Some(r.to_string()),
             RunStatus::PackagesRejected(r) => Some(r.to_string()),
-            RunStatus::LoginStateFound { location, paths } => Some(format!(
-                "agent login state in the {} (INV-24): {}",
+            RunStatus::LoginStateFound {
+                location,
+                paths,
+                below,
+            } => Some(format!(
+                "agent login state in the {} (INV-24): {}{}",
                 location.as_str(),
-                paths.join(", ")
+                paths.join(", "),
+                below
+                    .map(|dir| format!("; its path leads through `{dir}`, where every file counts"))
+                    .unwrap_or_default()
             )),
             RunStatus::InternalError(e) => Some(e.clone()),
         }

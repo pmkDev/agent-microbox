@@ -281,9 +281,12 @@ fn prepare_packages(
         Err(PrepareError::Rejected(rejection)) => {
             Err(record_packages_rejection(log, rejection.redacted(redactor)))
         }
-        Err(PrepareError::LoginState(paths)) => {
-            Err(login_state_found(LoginStateLocation::Packages, paths, log))
-        }
+        Err(PrepareError::LoginState(paths, below)) => Err(login_state_found(
+            LoginStateLocation::Packages,
+            paths,
+            below,
+            log,
+        )),
         Err(PrepareError::Host(e)) => Err(RunStatus::InternalError(format!(
             "cannot copy the packages below {}: {e}",
             request.state_dir.display()
@@ -538,34 +541,38 @@ fn with_workspace(
 
 /// Scans the workspace copy for agent login state before any box starts (INV-24).
 fn refuse_login_state(workspace: &Workspace, log: &mut EventLog) -> Result<(), RunStatus> {
-    let paths = workspace
+    let (paths, below) = workspace
         .repo_root()
         .map_err(|e| e.to_string())
         .and_then(|repo_root| {
-            login_state::scan_checkout(workspace.path(), &repo_root).map_err(|e| e.to_string())
+            let paths = login_state::scan_checkout(workspace.path(), &repo_root)
+                .map_err(|e| e.to_string())?;
+            Ok((paths, login_state::login_state_dir(&repo_root)))
         })
-        .map_err(|e| {
+        .map_err(|e: String| {
             RunStatus::InternalError(format!("cannot scan the workspace for login state: {e}"))
         })?;
-    record_login_state(LoginStateLocation::Workspace, paths, log)
+    record_login_state(LoginStateLocation::Workspace, paths, below, log)
 }
 
 /// Records `login_state_found` and refuses the run when `paths` is not empty.
 fn record_login_state(
     location: LoginStateLocation,
     paths: Vec<String>,
+    below: Option<&'static str>,
     log: &mut EventLog,
 ) -> Result<(), RunStatus> {
     if paths.is_empty() {
         return Ok(());
     }
-    Err(login_state_found(location, paths, log))
+    Err(login_state_found(location, paths, below, log))
 }
 
 /// Records `login_state_found` with `paths` and returns the run's status.
 fn login_state_found(
     location: LoginStateLocation,
     mut paths: Vec<String>,
+    below: Option<&'static str>,
     log: &mut EventLog,
 ) -> RunStatus {
     if paths.len() > login_state::MAX_REPORTED {
@@ -583,7 +590,11 @@ fn login_state_found(
         paths: paths.clone(),
     };
     match log.write(&event) {
-        Ok(_) => RunStatus::LoginStateFound { location, paths },
+        Ok(_) => RunStatus::LoginStateFound {
+            location,
+            paths,
+            below,
+        },
         Err(e) => RunStatus::InternalError(format!(
             "cannot write event file {}: {e}",
             log.path().display()
@@ -818,7 +829,7 @@ fn prepare_box(
                 "runtime failed to scan the image for login state: {e}"
             ))
         })?;
-    record_login_state(LoginStateLocation::Image, paths, log)?;
+    record_login_state(LoginStateLocation::Image, paths, None, log)?;
     copy_toolchains(setup, running, toolchains, log, egress)?;
     if let Some(packages) = packages {
         copy_packages(setup, running, packages, log, egress)?;

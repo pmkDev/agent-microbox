@@ -21,7 +21,7 @@ use std::time::{Duration, SystemTime};
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 
 use crate::events::RunId;
-use crate::login_state::FileScan;
+use crate::login_state::{FileScan, login_state_dir};
 use crate::secrets::Redactor;
 use crate::tar::{BLOCK, Entry, EntryKind, header_for, padding};
 use crate::time::since_epoch;
@@ -72,8 +72,9 @@ impl PackagesRejection {
 #[derive(Debug)]
 pub(crate) enum PrepareError {
     Rejected(PackagesRejection),
-    /// The folder holds login state (INV-24), at these paths, sorted.
-    LoginState(Vec<String>),
+    /// The folder holds login state (INV-24), at these paths, sorted, and is or lies below this
+    /// directory of login state.
+    LoginState(Vec<String>, Option<&'static str>),
     /// The host's own state directory failed.
     Host(io::Error),
 }
@@ -323,7 +324,10 @@ impl ArchiveWriter {
     fn finish(mut self) -> Result<PreparedPackages, PrepareError> {
         if !self.login_state.is_empty() {
             self.login_state.sort();
-            return Err(PrepareError::LoginState(self.login_state));
+            return Err(PrepareError::LoginState(
+                self.login_state,
+                login_state_dir(&self.location),
+            ));
         }
         self.write(&[0; 2 * BLOCK])?;
         let mut archive = self

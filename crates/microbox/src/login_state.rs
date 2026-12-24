@@ -76,22 +76,17 @@ pub fn is_login_state_path(path: &str) -> bool {
     if LOGIN_STATE_FILES.iter().any(|f| ends_with_components(f)) {
         return true;
     }
-    let Some((parent, _)) = path.rsplit_once('/') else {
-        return false;
-    };
-    LOGIN_STATE_DIRS.iter().any(|d| {
-        let mut head = parent;
-        // The file may sit anywhere below the directory.
-        loop {
-            if head == *d || head.ends_with(&format!("/{d}")) {
-                return true;
-            }
-            match head.rsplit_once('/') {
-                Some((up, _)) => head = up,
-                None => return false,
-            }
-        }
-    })
+    Path::new(path)
+        .parent()
+        .is_some_and(|parent| login_state_dir(parent).is_some())
+}
+
+/// The entry of [`LOGIN_STATE_DIRS`] that the directory `path` is or lies below, if any.
+pub(crate) fn login_state_dir(path: &Path) -> Option<&'static str> {
+    LOGIN_STATE_DIRS
+        .iter()
+        .copied()
+        .find(|dir| path.ancestors().any(|above| above.ends_with(dir)))
 }
 
 /// The entries that make a file at `path` login state; none unless it is an account config.

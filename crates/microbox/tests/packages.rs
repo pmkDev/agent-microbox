@@ -556,7 +556,7 @@ fn assert_login_state(
         "{outcome:?}"
     );
     assert!(
-        matches!(&outcome.status, RunStatus::LoginStateFound { location, paths }
+        matches!(&outcome.status, RunStatus::LoginStateFound { location, paths, .. }
             if location.as_str() == "packages" && paths == expected),
         "{:?}",
         outcome.status
@@ -625,6 +625,13 @@ fn a_credential_directory_as_the_folder_ends_the_run_before_a_box_starts() {
             &[file]
         };
         assert_login_state(&dir, &outcome, &runtime, expected);
+        // Ordinary names alone would not say why.
+        let error = outcome.status.error().unwrap();
+        assert_eq!(
+            error.contains("its path leads through `.anthropic`"),
+            expected.len() == 2,
+            "{error}"
+        );
     }
 }
 
