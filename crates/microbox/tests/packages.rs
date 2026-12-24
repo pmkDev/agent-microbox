@@ -596,6 +596,77 @@ fn login_state_anywhere_in_the_folder_ends_the_run_before_a_box_starts() {
 }
 
 #[test]
+fn a_credential_directory_as_the_folder_ends_the_run_before_a_box_starts() {
+    // INV-24: below such a folder, `credentials` is just a file name. The folder's own path says
+    // what it is.
+    for (folder, file) in [
+        (".claude", ".credentials.json"),
+        (".codex", "auth.json"),
+        (".aws", "credentials"),
+        (".docker", "config.json"),
+        (".anthropic", "key"),
+        // Not the credential directory itself, but part of its path.
+        (".anthropic/keys/old", "one"),
+        (".config", "gh/hosts.yml"),
+        (".config/gcloud", "credentials.db"),
+    ] {
+        let dir = TempDir::new("packages-login-folder");
+        let folder = dir.path().join("home").join(folder);
+        let path = folder.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "dummy-secret-0000\n").unwrap();
+        std::fs::write(folder.join("six-1.17.0.whl"), "six wheel\n").unwrap();
+        let runtime = FakeRuntime::new(Script::default());
+        let outcome = run(request_with(&dir, folder.clone()), &runtime);
+        // Below `.anthropic`, every file is login state.
+        let expected: &[&str] = if folder.to_str().unwrap().contains(".anthropic") {
+            &[file, "six-1.17.0.whl"]
+        } else {
+            &[file]
+        };
+        assert_login_state(&dir, &outcome, &runtime, expected);
+    }
+}
+
+#[test]
+fn a_credential_directory_is_recognised_however_the_folder_is_written() {
+    let dir = TempDir::new("packages-login-spelling");
+    let folder = dir.path().join("home/.aws");
+    std::fs::create_dir_all(folder.join("sso")).unwrap();
+    std::fs::write(folder.join("credentials"), "dummy-secret-0000\n").unwrap();
+    // A link on the way, whose name says nothing.
+    symlink(&folder, dir.path().join("link")).unwrap();
+    let absolute = folder.to_str().unwrap();
+    let up = "../".repeat(std::env::current_dir().unwrap().components().count());
+    for written in [
+        format!("{absolute}/"),
+        format!("{absolute}/."),
+        format!("{absolute}/sso/.."),
+        format!("{}/link/sso/..", dir.path().display()),
+        format!("{up}{absolute}"),
+    ] {
+        let runtime = FakeRuntime::new(Script::default());
+        let outcome = run(request_with(&dir, PathBuf::from(&written)), &runtime);
+        println!("{written}");
+        assert_login_state(&dir, &outcome, &runtime, &["credentials"]);
+    }
+}
+
+#[test]
+fn a_folder_with_a_name_like_a_credential_directory_is_copied() {
+    for folder in ["old.aws", ".aws/packages", ".aws-tools"] {
+        let dir = TempDir::new("packages-lookalike");
+        let folder = dir.path().join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("credentials"), "how to log in\n").unwrap();
+        let runtime = FakeRuntime::new(Script::default());
+        let outcome = run(request_with(&dir, folder), &runtime);
+        assert_eq!(outcome.status, RunStatus::Succeeded);
+        assert!(copied(&runtime).is_some());
+    }
+}
+
+#[test]
 fn an_account_config_in_the_folder_counts_by_what_it_holds() {
     let dir = TempDir::new("packages-npmrc");
     // Longer than one read of the copy, with the entry across the end of the first.

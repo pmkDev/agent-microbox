@@ -40,7 +40,11 @@ fn login_state_events(outcome: &RunOutcome) -> Vec<Value> {
 
 fn assert_refused_in_workspace(dir: &TempDir, expected: &[&str]) {
     let (outcome, runtime) = run_with(dir, Script::default());
+    assert_refused(dir, &outcome, &runtime, expected);
+}
 
+/// The run ended for login state at `expected` in the workspace, before a box started.
+fn assert_refused(dir: &TempDir, outcome: &RunOutcome, runtime: &FakeRuntime, expected: &[&str]) {
     assert_eq!(outcome.exit_code(), ExitCode::LoginStateFound);
     assert_eq!(outcome.exit_code().code(), 10);
     assert!(
@@ -53,7 +57,7 @@ fn assert_refused_in_workspace(dir: &TempDir, expected: &[&str]) {
         !runtime.started(),
         "a box started with login state in the workspace"
     );
-    let events = login_state_events(&outcome);
+    let events = login_state_events(outcome);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["location"], "workspace");
     assert_eq!(events[0]["paths"], serde_json::json!(expected));
@@ -125,6 +129,24 @@ fn a_link_named_like_a_credential_file_counts_as_login_state() {
     git(&repo, &["add", "-f", "--", ".netrc"]);
     git(&repo, &["commit", "-q", "-m", "link"]);
     assert_refused_in_workspace(&dir, &[".netrc"]);
+}
+
+#[test]
+fn a_credential_directory_as_the_repository_refuses_the_run() {
+    // The worktree has another name than the repository it comes from.
+    let dir = TempDir::new("ls-repo-name");
+    commit(&dir, &[("credentials", "dummy-secret-0000\n")]);
+    let mut req = request(&dir, kvm_present(&dir));
+    let repo = dir.path().join(".aws");
+    std::fs::rename(&req.workspace.base.repo, &repo).unwrap();
+    std::os::unix::fs::symlink(&repo, dir.path().join("link")).unwrap();
+    // The caller may also name a directory in the repository, or a link to it.
+    for named in [repo.clone(), repo.join("src"), dir.path().join("link")] {
+        req.workspace.base.repo = named;
+        let runtime = FakeRuntime::new(Script::default());
+        let outcome = run(req.clone(), &runtime);
+        assert_refused(&dir, &outcome, &runtime, &["credentials"]);
+    }
 }
 
 #[test]
