@@ -47,7 +47,8 @@ const STARTS: [&str; 9] = [
     "perl -e exec \"/bin/echo\", \"from perl\" => /bin/echo from perl [{\"code\":0}]",
 ];
 
-/// Listens where the profile expects the forwarder, until dropped. One at a time.
+/// Listens where the profile expects the forwarder. One per test process: the port stays taken
+/// until the process ends. Dropping it removes the CA certificate.
 pub struct Forwarder {
     receiver: Receiver,
 }

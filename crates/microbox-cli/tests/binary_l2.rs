@@ -333,8 +333,8 @@ fn stop_all_destroys_a_running_box_and_its_run_ends() {
 
 #[test]
 fn a_run_with_a_host_service_reports_every_program_the_task_started() {
-    // INV-60 through the real process, with the image a run boots by default: the only other
-    // published one, so both are verified and record.
+    // INV-60 through the real process, with the image a run boots by default. `run_l2` shows
+    // the same with `microbox-base`, so both pinned images are verified and record.
     let image = "microbox-claude";
     let dir = Dir::new("recorded");
     let forwarder = recorded_run::Forwarder::start(&dir.0);
