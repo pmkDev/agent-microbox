@@ -41,8 +41,9 @@ pub enum ExitCode {
     /// The image is not pinned, its signature identity is not the release workflow on `main`,
     /// or `--dev-image` was given in CI (INV-02). No box was started.
     ImageRejected,
-    /// Agent login state was found in the workspace copy (no box was started) or in the image
-    /// (the box was destroyed before the workspace went in or the agent ran) (INV-24).
+    /// Agent login state was found in the workspace copy or the packages folder (no box was
+    /// started) or in the image (the box was destroyed before the workspace went in or the agent
+    /// ran) (INV-24).
     LoginStateFound,
     /// A toolchain is not pinned in this build, or its bundle's signature identity or digest is
     /// not the pinned one (INV-04). No box was started.
@@ -156,7 +157,8 @@ pub enum RunStatus {
     /// Agent login state was found where it must never be (INV-24); the agent did not run.
     LoginStateFound {
         location: LoginStateLocation,
-        /// The paths found (relative in the workspace, absolute in the image), at most 20.
+        /// The paths found (relative to the workspace or the packages folder, absolute in the
+        /// image), at most 20.
         paths: Vec<String>,
     },
     /// The runtime or the CLI failed unexpectedly.

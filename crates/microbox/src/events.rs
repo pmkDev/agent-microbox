@@ -139,10 +139,10 @@ pub(crate) enum Event {
         reason: Option<String>,
         duration_ms: u64,
     },
-    /// Agent login state found in the workspace copy or the image; the agent did not run
-    /// (INV-24).
+    /// Agent login state found in the workspace copy, the packages folder or the image; the agent
+    /// did not run (INV-24).
     LoginStateFound {
-        /// `workspace` or `image`.
+        /// `workspace`, `packages` or `image`.
         location: &'static str,
         /// The paths found, at most 20.
         paths: Vec<String>,

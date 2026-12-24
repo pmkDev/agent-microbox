@@ -1,12 +1,13 @@
 //! Prepared packages (INV-05): a folder the caller of a run has already downloaded and checked,
 //! copied into the box, where the agent installs from it offline.
 //!
-//! What the packages hold is the caller's business. That nothing but the folder's own files gets
-//! into the box is decided here, and whoever filled the folder may still be changing it. So the
-//! run takes one copy before the box starts and judges only what it holds: every directory and
-//! file is opened relative to the directory it was found in, never through a link, and checked
-//! after it was opened. A file is checked again after it was read ([`ArchiveWriter::file`]). The
-//! copy has no name on the host, so nothing can replace it afterwards.
+//! What the packages hold is the caller's business, except for login state (INV-24). That nothing
+//! but the folder's own files gets into the box is decided here, and whoever filled the folder may
+//! still be changing it. So the run takes one copy before the box starts and judges only what it
+//! holds: every directory and file is opened relative to the directory it was found in, never
+//! through a link, and checked after it was opened. A file is scanned for login state as it is
+//! copied, and checked again after it was read ([`ArchiveWriter::file`]). The copy has no name on
+//! the host, so nothing can replace it afterwards.
 
 use std::ffi::{CString, OsStr};
 use std::fs::{File, Metadata};
@@ -20,6 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 
 use crate::events::RunId;
+use crate::login_state::FileScan;
 use crate::secrets::Redactor;
 use crate::tar::{BLOCK, Entry, EntryKind, header_for, padding};
 
@@ -70,6 +72,8 @@ impl PackagesRejection {
 #[derive(Debug)]
 pub(crate) enum PrepareError {
     Rejected(PackagesRejection),
+    /// The folder holds login state (INV-24), at these paths, sorted.
+    LoginState(Vec<String>),
     /// The host's own state directory failed.
     Host(io::Error),
 }
@@ -85,7 +89,8 @@ pub(crate) struct PreparedPackages {
 }
 
 /// Copies `folder` into a tar archive of at most `limit_bytes`. Refuses links, hard links
-/// included, and everything that is neither a file nor a directory.
+/// included, everything that is neither a file nor a directory, and login state: what is scanned
+/// is what goes into the archive.
 pub(crate) fn prepare(
     folder: &Path,
     limit_bytes: u64,
@@ -112,6 +117,7 @@ pub(crate) fn prepare(
         left: limit_bytes,
         files: 0,
         bytes: 0,
+        login_state: Vec::new(),
     };
     copy.reserve(2 * BLOCK as u64)?;
     let mut open = vec![copy.level(root, PathBuf::new())?];
@@ -161,6 +167,8 @@ struct ArchiveWriter {
     left: u64,
     files: u64,
     bytes: u64,
+    /// The paths of the copied files that are login state.
+    login_state: Vec<String>,
 }
 
 impl ArchiveWriter {
@@ -262,6 +270,8 @@ impl ArchiveWriter {
         let executable = meta.mode() & 0o111 != 0;
         self.header(rel, EntryKind::File { size, executable })?;
 
+        let path = rel.to_string_lossy();
+        let mut scan = FileScan::new(&path);
         let mut content = (&mut file).take(size);
         let mut buf = [0u8; 64 * 1024];
         let mut copied = 0;
@@ -270,6 +280,7 @@ impl ArchiveWriter {
             if n == 0 {
                 break;
             }
+            scan.feed(&buf[..n]);
             self.write(&buf[..n])?;
             copied += n as u64;
         }
@@ -279,6 +290,9 @@ impl ArchiveWriter {
             return Err(changed());
         }
         self.write(&vec![0; padding(size)])?;
+        if scan.found() {
+            self.login_state.push(path.into_owned());
+        }
         self.files += 1;
         self.bytes += size;
         Ok(())
@@ -300,6 +314,10 @@ impl ArchiveWriter {
     }
 
     fn finish(mut self) -> Result<PreparedPackages, PrepareError> {
+        if !self.login_state.is_empty() {
+            self.login_state.sort();
+            return Err(PrepareError::LoginState(self.login_state));
+        }
         self.write(&[0; 2 * BLOCK])?;
         let mut archive = self
             .out

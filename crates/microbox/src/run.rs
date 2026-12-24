@@ -70,13 +70,14 @@ pub struct WorkspaceRequest {
 /// Order: open the event file (tagged throughout for a `--dev-image`), refuse a dev image in CI,
 /// load the effective policy, record `run_started`, look up the pinned toolchains, preflight,
 /// load the secrets, resolve the pinned image digest and check its signature identity, destroy
-/// leftovers of earlier runs, take the run's own copy of the packages, fetch and check the
-/// toolchain bundles, wait for a parallel slot, create the workspace, run the `pre-start` hooks,
-/// start the box, copy the toolchains, the packages and the workspace in, run the agent under the
-/// wall-clock and idle limits, collect the patch of a successful agent, record egress events,
-/// destroy the box, notify the `on-violation` hooks, remove the workspace, validate the patch
-/// against the patch size limit, record `run_finished`. From the secrets on, every event, every hook input and the returned outcome
-/// pass the redactor (INV-22).
+/// leftovers of earlier runs, take the run's own copy of the packages, scanned for login state,
+/// fetch and check the toolchain bundles, wait for a parallel slot, create the workspace and scan
+/// it, run the `pre-start` hooks, start the box, copy the toolchains, the packages and the
+/// workspace in, run the agent under the wall-clock and idle limits, collect the patch of a
+/// successful agent, record egress events, destroy the box, notify the `on-violation` hooks,
+/// remove the workspace, validate the patch against the patch size limit, record `run_finished`.
+/// From the secrets on, every event, every hook input and the returned outcome pass the redactor
+/// (INV-22).
 ///
 /// A run that cannot record events, whose policy is rejected, whose secrets cannot be loaded,
 /// whose image, packages or toolchain is refused or whose `pre-start` hook does not continue
@@ -279,6 +280,9 @@ fn prepare_packages(
         // Redacted here, before the message for the event escapes the names.
         Err(PrepareError::Rejected(rejection)) => {
             Err(record_packages_rejection(log, rejection.redacted(redactor)))
+        }
+        Err(PrepareError::LoginState(paths)) => {
+            Err(login_state_found(LoginStateLocation::Packages, paths, log))
         }
         Err(PrepareError::Host(e)) => Err(RunStatus::InternalError(format!(
             "cannot copy the packages below {}: {e}",
@@ -543,27 +547,41 @@ fn refuse_login_state(workspace: &Workspace, log: &mut EventLog) -> Result<(), R
 /// Records `login_state_found` and refuses the run when `paths` is not empty.
 fn record_login_state(
     location: LoginStateLocation,
-    mut paths: Vec<String>,
+    paths: Vec<String>,
     log: &mut EventLog,
 ) -> Result<(), RunStatus> {
     if paths.is_empty() {
         return Ok(());
     }
+    Err(login_state_found(location, paths, log))
+}
+
+/// Records `login_state_found` with `paths` and returns the run's status.
+fn login_state_found(
+    location: LoginStateLocation,
+    mut paths: Vec<String>,
+    log: &mut EventLog,
+) -> RunStatus {
     if paths.len() > login_state::MAX_REPORTED {
         let more = paths.len() - login_state::MAX_REPORTED;
         paths.truncate(login_state::MAX_REPORTED);
         paths.push(format!("… and {more} more"));
+    }
+    // Whoever filled the workspace or the folder chose the names. No secret value holds a control
+    // character, so the redactor still finds one.
+    for path in &mut paths {
+        *path = path.replace(char::is_control, "?");
     }
     let event = Event::LoginStateFound {
         location: location.as_str(),
         paths: paths.clone(),
     };
     match log.write(&event) {
-        Ok(_) => Err(RunStatus::LoginStateFound { location, paths }),
-        Err(e) => Err(RunStatus::InternalError(format!(
+        Ok(_) => RunStatus::LoginStateFound { location, paths },
+        Err(e) => RunStatus::InternalError(format!(
             "cannot write event file {}: {e}",
             log.path().display()
-        ))),
+        )),
     }
 }
 

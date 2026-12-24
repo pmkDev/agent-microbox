@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use microbox::{ExitCode, HostEnv, Limits, PackagesRejection, RunRequest, RunStatus, run};
+use microbox::{
+    ExitCode, HostEnv, Limits, PackagesRejection, RunOutcome, RunRequest, RunStatus, run,
+};
 use support::{
     Call, FakeRuntime, LONG_PATH, Script, SetupHang, TempDir, base_commit_with_policy, extract_tar,
     kvm_present, list_tree, read_events, request, set_executable,
@@ -271,9 +273,10 @@ fn copies_while(
         for outcome in outcomes {
             match outcome {
                 (RunStatus::Succeeded, Some(archive)) => copies.push(archive),
-                (RunStatus::PackagesRejected(rejection), None) => {
-                    refusals.push(rejection.to_string());
-                }
+                (
+                    status @ (RunStatus::PackagesRejected(_) | RunStatus::LoginStateFound { .. }),
+                    None,
+                ) => refusals.push(status.error().unwrap()),
                 other => panic!("{other:?}"),
             }
         }
@@ -524,6 +527,144 @@ fn a_secret_value_or_a_control_character_in_a_name_does_not_get_out() {
         let events = std::fs::read_to_string(events_dir.join(file)).unwrap();
         assert!(!events.contains("dummy-secret"), "{events}");
     }
+}
+
+/// Puts `files` (path, content) into an otherwise good folder and returns how the run ends.
+fn run_with_files(dir: &TempDir, files: &[(&str, &str)]) -> (RunOutcome, FakeRuntime) {
+    let folder = packages(dir);
+    for (path, content) in files {
+        let full = folder.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, content).unwrap();
+    }
+    let runtime = FakeRuntime::new(Script::default());
+    let outcome = run(request_with(dir, folder), &runtime);
+    (outcome, runtime)
+}
+
+/// Expects the run to be refused for login state at `expected` in the folder before a box starts,
+/// with the same refusal and event as for the workspace.
+fn assert_login_state(
+    dir: &TempDir,
+    outcome: &RunOutcome,
+    runtime: &FakeRuntime,
+    expected: &[&str],
+) {
+    assert_eq!(
+        outcome.exit_code(),
+        ExitCode::LoginStateFound,
+        "{outcome:?}"
+    );
+    assert!(
+        matches!(&outcome.status, RunStatus::LoginStateFound { location, paths }
+            if location.as_str() == "packages" && paths == expected),
+        "{:?}",
+        outcome.status
+    );
+    assert!(!runtime.started(), "a box was started");
+    let events = read_events(outcome.events_file.as_ref().unwrap());
+    let found = &events[events.len() - 2];
+    assert_eq!(found["type"], "login_state_found");
+    assert_eq!(found["location"], "packages");
+    assert_eq!(found["paths"], serde_json::json!(expected));
+    assert_no_copy_on_the_host(dir);
+}
+
+#[test]
+fn login_state_anywhere_in_the_folder_ends_the_run_before_a_box_starts() {
+    // INV-24, by the rules of the workspace. The workspace skips its top-level `.git`, which is
+    // not copied; here it is, so it is scanned.
+    let dir = TempDir::new("packages-login");
+    let (outcome, runtime) = run_with_files(
+        &dir,
+        &[
+            (".claude/.credentials.json", "{}\n"),
+            (".git/.netrc", "x\n"),
+            ("wheels/.anthropic/keys/one", "x\n"),
+        ],
+    );
+    assert_login_state(
+        &dir,
+        &outcome,
+        &runtime,
+        &[
+            ".claude/.credentials.json",
+            ".git/.netrc",
+            "wheels/.anthropic/keys/one",
+        ],
+    );
+}
+
+#[test]
+fn an_account_config_in_the_folder_counts_by_what_it_holds() {
+    let dir = TempDir::new("packages-npmrc");
+    // Longer than one read of the copy, with the entry across the end of the first.
+    let split = format!(
+        "{}\n_authToken=dummy-secret-0000\n",
+        "#".repeat(64 * 1024 - 5)
+    );
+    let (outcome, runtime) = run_with_files(
+        &dir,
+        &[
+            (".claude.json", "{ \"oauthAccount\": {} }\n"),
+            ("a/.npmrc", "registry=https://registry.example/\n"),
+            ("b/.npmrc", &split),
+        ],
+    );
+    assert_login_state(&dir, &outcome, &runtime, &[".claude.json", "b/.npmrc"]);
+
+    let dir = TempDir::new("packages-no-login");
+    let (outcome, runtime) = run_with_files(
+        &dir,
+        &[
+            (".claude.json", "{ \"theme\": \"dark\" }\n"),
+            (".npmrc", "registry=https://registry.example/\n"),
+            ("credentials", "how to log in\n"),
+            (
+                "netrc-1.0/src/netrc.rs",
+                "// reads ~/.netrc, not _authToken\n",
+            ),
+        ],
+    );
+    assert_eq!(outcome.status, RunStatus::Succeeded);
+    assert!(copied(&runtime).is_some());
+}
+
+#[test]
+fn login_state_that_comes_and_goes_during_the_copy_never_reaches_the_box() {
+    // What is scanned is what is copied. A scan of the folder before the copy would miss a file
+    // that is swapped in while the large one ahead of it is copied.
+    const TOKEN: &str = "_authToken=dummy-secret-0000";
+    let dir = TempDir::new("packages-login-race");
+    let folder = packages(&dir);
+    let large = std::fs::File::create(folder.join("a-large-one")).unwrap();
+    large.set_len(6 * 1024 * 1024).unwrap();
+    let npmrc = folder.join("wheels/.npmrc");
+    std::fs::write(&npmrc, "registry=https://registry.example/\n").unwrap();
+    let other = dir.path().join("other");
+    std::fs::write(&other, TOKEN).unwrap();
+    // Slow enough that the change is old when a run opens the file.
+    let (copies, refusals) = copies_while(&folder, 60, || {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        renameat_with(CWD, &npmrc, CWD, &other, RenameFlags::EXCHANGE).unwrap();
+        std::thread::sleep(Duration::from_millis(45));
+    });
+    let has_token = |copy: &&Vec<u8>| copy.windows(TOKEN.len()).any(|w| w == TOKEN.as_bytes());
+    assert_eq!(copies.iter().filter(has_token).count(), 0);
+    assert!(!copies.is_empty());
+    assert!(
+        refusals
+            .iter()
+            .any(|r| r.contains("login state in the packages")),
+        "{refusals:?}"
+    );
+}
+
+#[test]
+fn a_control_character_in_the_path_of_login_state_does_not_get_out() {
+    let dir = TempDir::new("packages-login-name");
+    let (outcome, runtime) = run_with_files(&dir, &[("a\u{1b}[2J\nb/.netrc", "x\n")]);
+    assert_login_state(&dir, &outcome, &runtime, &["a?[2J?b/.netrc"]);
 }
 
 #[test]
