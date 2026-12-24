@@ -86,7 +86,24 @@ Only for boxes with a host service ([ADR-0014](adr/0014-process-recorder.md)).
 - **microsandbox cloud is not supported.** The adapter builds the SDK with the `local` and `net` features only. TLS inspection, the outbound proxy and host sockets are local-only there, and secret values would be sent to the provider.
 - **WSL2** is planned after the PoC (M5) and depends on nested virtualization on the developer machine.
 - **Copy-in costs time and disk.** The workspace is copied into the box on every run (M0: 150k files / 1.8 GB in about 40 s) and counts against the box disk limit. A zero-copy overlay workspace is a later optimization. ([ADR-0009](adr/0009-copy-in-workspace.md))
-- **Toolchain bundles are downloaded and copied on every run.** Copying Python 3.13.18 (24 MB compressed, 61 MiB unpacked) into a box took 1.0 s (985 ms and 1026 ms, two runs on a GitHub-hosted runner, debug build, 2026-12-23). Every run records its own time as `toolchain_copied`. The download before the box starts comes on top and depends on the network; there is no cache on the host yet. ([ADR-0013](adr/0013-toolchain-bundles.md))
+- **Toolchain bundles are downloaded and copied on every run.** Measured in boxes on a GitHub-hosted runner with a debug build (2026-12-24, two runs each; [job](https://github.com/pmkDev/agent-microbox/actions/runs/51585421173/job/159437494632)):
+
+  | Bundle | Download | On the box's disk | Copy into the box |
+  |---|---|---|---|
+  | `node@22.24.0` | 56 MB | 163 MiB | 2.6 s |
+  | `python@3.13.18` | 24 MB | 68 MiB | 1.2 s |
+  | `rust@1.97.0` | 258 MB | 705 MiB | 10.8 s |
+  | all three | 338 MB | 936 MiB | 14.6 s |
+
+  Every run records its own time as `toolchain_copied`. The download before the box starts comes on top and depends on the network; there is no cache on the host yet. ([ADR-0013](adr/0013-toolchain-bundles.md))
+- **A large Rust build needs more disk than the default 5 GiB.** Two workspaces, each with its vendored crates in the workspace, built with `cargo test --no-run` and then checked with `cargo clippy --all-targets`, in the same job, in a box with the default 2 vCPUs and 4 GiB of memory and a disk limit of 20 GiB:
+
+  | Workspace | Packages in `Cargo.lock` | Time | Highest memory use | Highest disk use |
+  |---|---|---|---|---|
+  | agent-microbox-platform | 99 | 1.8 min | 0.6 GiB | 3.3 GiB |
+  | agent-microbox | 586 | 7.1 min | 2.5 GiB | 9.1 GiB |
+
+  Disk use includes the bundle, the crates and `target/`, but not what collecting the patch needs afterwards (another copy of the tracked files, and git's objects of them). By these numbers the first fits the defaults. For one like the second, set `disk_mib` to 12288 with a `reason` in the project policy's `[limits]`; the other defaults were enough. A build that prints nothing for 5 min runs into the idle limit.
 - **Toolchain bundles are x86_64 only**, like the published CLI.
 - **A `git worktree` command of your own can collide with a run (accepted).** Runs on one repository take turns with `git worktree`, but git does not know their lock ([architecture](architecture.md#host-state-and-cleanup)). A `git worktree add`, `remove` or `prune` that you, another tool, or a git left over from a killed CLI runs in the same repository at the very moment a run starts or ends can fail, or make the run end with `internal_error`; repeat whichever failed. In return, a run never blocks your own git commands. Measured with plain git 2.43.0: 1 of 800 for two `add` at the same time, 6 of 300 for an `add` beside a `remove` and `prune`.
 - **Without a usable lock, runs on one repository can still collide (accepted).** The lock only keeps runs from colliding, so a run that cannot get it goes on without it: when another run holds it for more than 10 s, when the file system does not support `flock`, or when the lock file cannot be opened (no permission to read it, or something else lies at its path). A collision then ends the run with `internal_error`, and the error says that the lock was missing and why. Two users who share a repository take turns as long as both may read the lock file `microbox-worktrees.lock` in its git directory; on NFS both need write permission on it.
