@@ -138,6 +138,7 @@ fn run_command(args: RunArgs) -> ExitCode {
         },
         image,
         toolchains,
+        packages: args.packages,
     };
     let outcome = run(request, &runtime);
     if args.json {

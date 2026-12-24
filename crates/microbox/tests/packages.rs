@@ -29,7 +29,7 @@ fn packages(dir: &TempDir) -> PathBuf {
 /// A request that hands `folder` to the box, on a host that can run boxes.
 fn request_with(dir: &TempDir, folder: PathBuf) -> RunRequest {
     let mut req = request(dir, kvm_present(dir));
-    req.policy.packages = Some(folder);
+    req.packages = Some(folder);
     req
 }
 

@@ -270,8 +270,7 @@ pub struct BaseCommit {
     pub rev: String,
 }
 
-/// What the caller of a run asks for, beside the task: what the policy is built from, and the
-/// packages.
+/// What the caller asks the policy to be built from.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PolicyRequest {
     /// Profiles selected on the command line.
@@ -280,9 +279,6 @@ pub struct PolicyRequest {
     pub base: Option<BaseCommit>,
     /// Toolchains the caller of the run asks for, next to those of the project policy.
     pub toolchains: Vec<Toolchain>,
-    /// A folder of packages the caller has already downloaded and checked, copied into the box
-    /// (INV-05). The effective policy does not name it, and no profile or project policy can.
-    pub packages: Option<PathBuf>,
 }
 
 /// The rules one run is held to: profiles merged with the project policy.

@@ -27,7 +27,7 @@ use crate::workspace::{self, Workspace};
 pub struct RunRequest {
     /// What the agent runs inside the box.
     pub task: crate::runtime::AgentCommand,
-    /// Profiles and base commit the effective policy is built from, toolchains and packages.
+    /// Profiles and base commit the effective policy is built from.
     pub policy: PolicyRequest,
     /// Directory that receives the run's JSONL event file (`<run_id>.jsonl`).
     pub events_dir: PathBuf,
@@ -50,6 +50,9 @@ pub struct RunRequest {
     pub image: ImageRequest,
     /// Where the toolchains the policy names come from (INV-04).
     pub toolchains: ToolchainSupply,
+    /// A folder of packages the caller has already downloaded and checked, copied into the box
+    /// (INV-05). Only the caller of a run names it; a policy has no key for it.
+    pub packages: Option<PathBuf>,
 }
 
 /// The base commit the workspace is built from, and where its worktree lives during the run.
@@ -261,7 +264,7 @@ fn prepare_packages(
     run_id: &RunId,
     log: &mut EventLog,
 ) -> Result<Option<PreparedPackages>, RunStatus> {
-    let Some(folder) = &request.policy.packages else {
+    let Some(folder) = &request.packages else {
         return Ok(None);
     };
     match packages::prepare(folder, limit_bytes, &request.state_dir, run_id) {

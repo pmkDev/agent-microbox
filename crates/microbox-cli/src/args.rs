@@ -53,6 +53,8 @@ pub struct RunArgs {
     /// `None`: the host default (see `main::default_state_dir`).
     pub state_dir: Option<PathBuf>,
     pub image: ImageChoice,
+    /// The folder of prepared packages.
+    pub packages: Option<PathBuf>,
     pub json: bool,
 }
 
@@ -103,6 +105,7 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
     let mut secret_sources = BTreeMap::new();
     let mut state_dir = None;
     let mut image = None;
+    let mut packages = None;
     let mut json = false;
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or(format!("`{name}` needs a value"));
@@ -141,14 +144,14 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
                 policy.toolchains.push(toolchain);
             }
             "--packages" => {
-                if policy.packages.is_some() {
+                if packages.is_some() {
                     return Err("give `--packages` at most once".to_owned());
                 }
                 let folder = value("--packages")?;
                 if folder.is_empty() {
                     return Err("`--packages` needs a folder".to_owned());
                 }
-                policy.packages = Some(PathBuf::from(folder));
+                packages = Some(PathBuf::from(folder));
             }
             "--task" => task = Some(AgentCommand::new(value("--task")?)),
             "--profile" => {
@@ -183,6 +186,7 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
         secret_sources,
         state_dir,
         image: image.unwrap_or_else(|| ImageChoice::Pinned(DEFAULT_IMAGE.to_owned())),
+        packages,
         json,
     })
 }

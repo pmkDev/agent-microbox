@@ -447,6 +447,7 @@ pub fn request(dir: &TempDir, kvm: KvmProbe) -> RunRequest {
         },
         image: image_request(Arc::new(FakeVerifier::accepting())),
         toolchains: no_toolchains(),
+        packages: None,
     }
 }
 

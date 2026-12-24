@@ -93,10 +93,7 @@ fn a_project_installs_its_packages_offline_from_the_folder_copied_into_the_box()
         RunRequest {
             task: AgentCommand::new(TASK),
             // The default profile: no egress at all.
-            policy: PolicyRequest {
-                packages: Some(folder.clone()),
-                ..PolicyRequest::default()
-            },
+            policy: PolicyRequest::default(),
             events_dir: dir.join("events"),
             kvm: KvmProbe::default(),
             secrets: SecretProviders::default(),
@@ -121,6 +118,7 @@ fn a_project_installs_its_packages_offline_from_the_folder_copied_into_the_box()
                 verifier: Arc::new(CosignVerifier::new()),
                 fetcher: Arc::new(CosignFetcher::new()),
             },
+            packages: Some(folder.clone()),
         },
         &MicrosandboxRuntime::new().unwrap(),
     );
