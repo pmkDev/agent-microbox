@@ -22,6 +22,7 @@ fn exit_codes_have_stable_numbers_and_names() {
             (9, "image_rejected"),
             (10, "login_state_found"),
             (11, "toolchain_rejected"),
+            (12, "packages_rejected"),
         ]
     );
 }

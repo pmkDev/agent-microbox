@@ -13,7 +13,7 @@ Usage:
   microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>]
                [--keepassxc-db <file>] [--secret-source <NAME>=<source>]...
                [--state-dir <dir>] [--image <name> | --dev-image <reference>]
-               [--toolchain <name>@<version>]... [--json]
+               [--toolchain <name>@<version>]... [--packages <folder>] [--json]
   microbox stop --all [--state-dir <dir>] [--json]
   microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
   microbox --help
@@ -24,6 +24,8 @@ amp-forwarder.
 --image picks a pinned, signature-verified image (default microbox-claude); --dev-image boots
 an unverified local image, warns, tags every event and is refused when CI is set.
 --toolchain copies a pinned, signature-verified toolchain into the box (e.g. python@3.13.18).
+--packages copies a folder of packages, which you have downloaded and checked, into the box as
+/opt/microbox/packages.
 --secret-source reads a policy secret from another source on this host (env:<VAR>,
 keepassxc:<entry>); --keepassxc-db names the database for keepassxc sources.
 Exit codes: docs/configuration.md.
@@ -51,6 +53,8 @@ pub struct RunArgs {
     /// `None`: the host default (see `main::default_state_dir`).
     pub state_dir: Option<PathBuf>,
     pub image: ImageChoice,
+    /// The folder of prepared packages.
+    pub packages: Option<PathBuf>,
     pub json: bool,
 }
 
@@ -101,6 +105,7 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
     let mut secret_sources = BTreeMap::new();
     let mut state_dir = None;
     let mut image = None;
+    let mut packages = None;
     let mut json = false;
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or(format!("`{name}` needs a value"));
@@ -138,6 +143,16 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
                 }
                 policy.toolchains.push(toolchain);
             }
+            "--packages" => {
+                if packages.is_some() {
+                    return Err("give `--packages` at most once".to_owned());
+                }
+                let folder = value("--packages")?;
+                if folder.is_empty() {
+                    return Err("`--packages` needs a folder".to_owned());
+                }
+                packages = Some(PathBuf::from(folder));
+            }
             "--task" => task = Some(AgentCommand::new(value("--task")?)),
             "--profile" => {
                 let name = value("--profile")?;
@@ -171,6 +186,7 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
         secret_sources,
         state_dir,
         image: image.unwrap_or_else(|| ImageChoice::Pinned(DEFAULT_IMAGE.to_owned())),
+        packages,
         json,
     })
 }

@@ -9,12 +9,14 @@
 //! microbox image, so they do not depend on the image release: the probes run as root without
 //! the microbox entrypoint through [`MicrosandboxRuntime::probe`], and busybox provides
 //! `nslookup`, `wget` and `nc`. The modules do depend on it: `process_recorder` boots the
-//! published `microbox-base`, and `toolchain_bundle` calls `run()` with the published images and
+//! published `microbox-base`, `packages` the published `microbox-claude`, and `toolchain_bundle` calls `run()` with the published images and
 //! toolchain bundle and checks their signatures with cosign, so it needs GHCR and Sigstore. Each provocation asserts its event or, for non-DNS UDP, that nothing got through.
 //! The policy-related runtime-log lines are printed so that they can be recorded as fixtures.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "contract/packages.rs"]
+mod packages;
 #[path = "contract/process_recorder.rs"]
 mod process_recorder;
 #[path = "contract/toolchain_bundle.rs"]

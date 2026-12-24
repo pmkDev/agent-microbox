@@ -152,6 +152,7 @@ PY
                 ci: true,
             },
             toolchains: supply,
+            packages: None,
         },
         &MicrosandboxRuntime::new().unwrap(),
     );

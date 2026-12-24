@@ -195,6 +195,7 @@ fn probe(dir: &Path) {
             ci: false,
         },
         toolchains: support::no_toolchains(),
+        packages: None,
     };
 
     let outcome = run(request, &runtime);

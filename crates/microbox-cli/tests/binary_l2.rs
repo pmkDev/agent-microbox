@@ -172,6 +172,31 @@ fn exit_10_login_state_found_in_the_workspace() {
 }
 
 #[test]
+fn exit_10_login_state_found_in_the_packages_folder() {
+    let dir = Dir::new("exit-10-packages");
+    let packages = dir.0.join("packages");
+    std::fs::create_dir_all(packages.join("home")).unwrap();
+    std::fs::write(
+        packages.join("home/.git-credentials"),
+        "https://user:dummy-secret-0000@example.invalid\n",
+    )
+    .unwrap();
+    let repo = repo(&dir, &[]);
+    let args = ["--task", "true", "--packages", packages.to_str().unwrap()];
+    let output = microbox_run(&dir, &repo, IMAGE, &args, &[]);
+    let summary = summary(&output, (10, "login_state_found"));
+    let events = events(&summary);
+    let found = of_type(&events, "login_state_found");
+    assert_eq!(found.len(), 1, "{events:?}");
+    assert_eq!(found[0]["location"], "packages");
+    assert_eq!(
+        found[0]["paths"],
+        serde_json::json!(["home/.git-credentials"])
+    );
+    assert!(box_records(&dir).is_empty());
+}
+
+#[test]
 fn exit_11_toolchain_rejected_for_a_version_that_is_not_pinned() {
     let dir = Dir::new("exit-11");
     let policy = "[toolchains.python]\nversion = \"0.0.1\"\nreason = \"tests\"\n";
@@ -181,6 +206,25 @@ fn exit_11_toolchain_rejected_for_a_version_that_is_not_pinned() {
     let rejected = of_type(&events, "toolchain_rejected");
     assert_eq!(rejected.len(), 1, "{events:?}");
     assert_eq!(rejected[0]["toolchain"], "python@0.0.1");
+    assert!(box_records(&dir).is_empty());
+}
+
+#[test]
+fn exit_12_packages_rejected_for_a_link_in_the_packages_folder() {
+    let dir = Dir::new("exit-12");
+    let packages = dir.0.join("packages");
+    std::fs::create_dir(&packages).unwrap();
+    std::os::unix::fs::symlink("/etc/hostname", packages.join("link")).unwrap();
+    let repo = repo(&dir, &[]);
+    let args = ["--task", "true", "--packages", packages.to_str().unwrap()];
+    let output = microbox_run(&dir, &repo, IMAGE, &args, &[]);
+    let summary = summary(&output, (12, "packages_rejected"));
+    let events = events(&summary);
+    let rejected = of_type(&events, "packages_rejected");
+    assert_eq!(rejected.len(), 1, "{events:?}");
+    let reason = rejected[0]["reason"].as_str().unwrap();
+    assert!(reason.contains("`link`"), "{reason}");
+    assert!(of_type(&events, "packages_copied").is_empty());
     assert!(box_records(&dir).is_empty());
 }
 

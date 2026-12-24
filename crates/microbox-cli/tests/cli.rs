@@ -206,6 +206,21 @@ fn a_toolchain_without_an_exact_version_or_named_twice_is_a_usage_error() {
 }
 
 #[test]
+fn a_packages_option_without_a_folder_or_given_twice_is_a_usage_error() {
+    for packages in [
+        &["--packages"][..],
+        &["--packages", ""],
+        &["--packages", "a", "--packages", "b"],
+    ] {
+        let out = microbox(&[&["run", "--task", "x"], packages].concat());
+        assert_eq!(out.status.code(), Some(2), "{packages:?}: {out:?}");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains("`--packages`"), "{error}");
+        assert!(!error.contains("unknown option"), "{error}");
+    }
+}
+
+#[test]
 fn a_base_that_is_not_a_commit_is_a_policy_rejection() {
     let dir = temp_dir("policy-rejected");
 

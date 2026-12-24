@@ -9,6 +9,7 @@ use crate::hooks::HookCommand;
 use crate::image::ImageRejection;
 use crate::limits::LimitKind;
 use crate::login_state::LoginStateLocation;
+use crate::packages::PackagesRejection;
 use crate::patch::PatchRejection;
 use crate::policy::PolicyError;
 use crate::preflight::PreflightError;
@@ -40,17 +41,21 @@ pub enum ExitCode {
     /// The image is not pinned, its signature identity is not the release workflow on `main`,
     /// or `--dev-image` was given in CI (INV-02). No box was started.
     ImageRejected,
-    /// Agent login state was found in the workspace copy (no box was started) or in the image
-    /// (the box was destroyed before the workspace went in or the agent ran) (INV-24).
+    /// Agent login state was found in the workspace copy or the packages folder (no box was
+    /// started) or in the image (the box was destroyed before the workspace went in or the agent
+    /// ran) (INV-24).
     LoginStateFound,
     /// A toolchain is not pinned in this build, or its bundle's signature identity or digest is
     /// not the pinned one (INV-04). No box was started.
     ToolchainRejected,
+    /// The packages folder cannot be used, holds a link or a special file, or is larger than the
+    /// limit (INV-05). No box was started.
+    PackagesRejected,
 }
 
 impl ExitCode {
     /// Every exit code, in numeric order.
-    pub const ALL: [ExitCode; 12] = [
+    pub const ALL: [ExitCode; 13] = [
         ExitCode::Success,
         ExitCode::InternalError,
         ExitCode::Usage,
@@ -63,6 +68,7 @@ impl ExitCode {
         ExitCode::ImageRejected,
         ExitCode::LoginStateFound,
         ExitCode::ToolchainRejected,
+        ExitCode::PackagesRejected,
     ];
 
     /// Stable machine-readable name, as documented.
@@ -80,6 +86,7 @@ impl ExitCode {
             ExitCode::ImageRejected => "image_rejected",
             ExitCode::LoginStateFound => "login_state_found",
             ExitCode::ToolchainRejected => "toolchain_rejected",
+            ExitCode::PackagesRejected => "packages_rejected",
         }
     }
 
@@ -98,6 +105,7 @@ impl ExitCode {
             ExitCode::ImageRejected => 9,
             ExitCode::LoginStateFound => 10,
             ExitCode::ToolchainRejected => 11,
+            ExitCode::PackagesRejected => 12,
         }
     }
 
@@ -144,11 +152,17 @@ pub enum RunStatus {
     ImageRejected(ImageRejection),
     /// A toolchain was refused (INV-04); no box was started.
     ToolchainRejected(ToolchainRejection),
+    /// The packages folder was refused (INV-05); no box was started.
+    PackagesRejected(PackagesRejection),
     /// Agent login state was found where it must never be (INV-24); the agent did not run.
     LoginStateFound {
         location: LoginStateLocation,
-        /// The paths found (relative in the workspace, absolute in the image), at most 20.
+        /// The paths found (relative to the workspace or the packages folder, absolute in the
+        /// image), at most 20.
         paths: Vec<String>,
+        /// The directory of login state (such as `.anthropic`) the repository or the packages
+        /// folder is or lies below: the reason why each of its files counts.
+        below: Option<&'static str>,
     },
     /// The runtime or the CLI failed unexpectedly.
     InternalError(String),
@@ -167,6 +181,7 @@ impl RunStatus {
             RunStatus::PatchRejected(_) => "patch_rejected",
             RunStatus::ImageRejected(_) => "image_rejected",
             RunStatus::ToolchainRejected(_) => "toolchain_rejected",
+            RunStatus::PackagesRejected(_) => "packages_rejected",
             RunStatus::LoginStateFound { .. } => "login_state_found",
             RunStatus::InternalError(_) => "internal_error",
         }
@@ -184,6 +199,7 @@ impl RunStatus {
             RunStatus::PatchRejected(_) => ExitCode::PatchRejected,
             RunStatus::ImageRejected(_) => ExitCode::ImageRejected,
             RunStatus::ToolchainRejected(_) => ExitCode::ToolchainRejected,
+            RunStatus::PackagesRejected(_) => ExitCode::PackagesRejected,
             RunStatus::LoginStateFound { .. } => ExitCode::LoginStateFound,
             RunStatus::InternalError(_) => ExitCode::InternalError,
         }
@@ -192,13 +208,19 @@ impl RunStatus {
     /// The status with every known secret value removed from its message (INV-22). Only
     /// internal errors and hook results can carry one: policy and preflight failures happen
     /// before any value is loaded, secret load errors never include a value, and the guest never
-    /// sees a value it could put into a patch path.
+    /// sees a value it could put into a patch path. A packages rejection is redacted when it is
+    /// recorded.
     pub(crate) fn redacted(self, redactor: &Redactor) -> Self {
         match self {
             RunStatus::InternalError(e) => RunStatus::InternalError(redactor.redact(&e)),
-            RunStatus::LoginStateFound { location, paths } => RunStatus::LoginStateFound {
+            RunStatus::LoginStateFound {
+                location,
+                paths,
+                below,
+            } => RunStatus::LoginStateFound {
                 location,
                 paths: paths.iter().map(|p| redactor.redact(p)).collect(),
+                below,
             },
             RunStatus::ImageRejected(r) => RunStatus::ImageRejected(r.redacted(redactor)),
             RunStatus::ToolchainRejected(r) => RunStatus::ToolchainRejected(r.redacted(redactor)),
@@ -229,10 +251,18 @@ impl RunStatus {
             RunStatus::PatchRejected(r) => Some(r.to_string()),
             RunStatus::ImageRejected(r) => Some(r.to_string()),
             RunStatus::ToolchainRejected(r) => Some(r.to_string()),
-            RunStatus::LoginStateFound { location, paths } => Some(format!(
-                "agent login state in the {} (INV-24): {}",
+            RunStatus::PackagesRejected(r) => Some(r.to_string()),
+            RunStatus::LoginStateFound {
+                location,
+                paths,
+                below,
+            } => Some(format!(
+                "agent login state in the {} (INV-24): {}{}",
                 location.as_str(),
-                paths.join(", ")
+                paths.join(", "),
+                below
+                    .map(|dir| format!("; its path leads through `{dir}`, where every file counts"))
+                    .unwrap_or_default()
             )),
             RunStatus::InternalError(e) => Some(e.clone()),
         }

@@ -39,6 +39,7 @@ pub(super) struct RawLimits {
     idle: Option<RawLimit<String>>,
     egress_bytes_per_sec: Option<RawLimit<u64>>,
     patch_bytes: Option<RawLimit<u64>>,
+    packages_bytes: Option<RawLimit<u64>>,
 }
 
 /// A limit a policy may set, in canonical order.
@@ -53,6 +54,7 @@ pub(super) enum LimitName {
     Idle,
     EgressBytesPerSec,
     PatchBytes,
+    PackagesBytes,
 }
 
 impl LimitName {
@@ -66,6 +68,7 @@ impl LimitName {
             LimitName::Idle => "idle",
             LimitName::EgressBytesPerSec => "egress_bytes_per_sec",
             LimitName::PatchBytes => "patch_bytes",
+            LimitName::PackagesBytes => "packages_bytes",
         }
     }
 
@@ -81,6 +84,7 @@ impl LimitName {
             LimitName::Idle => ms(limits.idle),
             LimitName::EgressBytesPerSec => limits.egress_bytes_per_sec,
             LimitName::PatchBytes => limits.patch_bytes,
+            LimitName::PackagesBytes => limits.packages_bytes,
         }
     }
 
@@ -95,6 +99,7 @@ impl LimitName {
             LimitName::Idle => limits.idle = Duration::from_millis(value),
             LimitName::EgressBytesPerSec => limits.egress_bytes_per_sec = value,
             LimitName::PatchBytes => limits.patch_bytes = value,
+            LimitName::PackagesBytes => limits.packages_bytes = value,
         }
     }
 }
@@ -178,6 +183,7 @@ pub(super) fn settings(
         (LimitName::DiskMib, raw.disk_mib),
         (LimitName::EgressBytesPerSec, raw.egress_bytes_per_sec),
         (LimitName::PatchBytes, raw.patch_bytes),
+        (LimitName::PackagesBytes, raw.packages_bytes),
     ] {
         if let Some(raw) = raw {
             let (v, r) = split(raw);
