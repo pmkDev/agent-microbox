@@ -88,17 +88,17 @@ Only for boxes with a host service ([ADR-0014](adr/0014-process-recorder.md)).
 - **microsandbox cloud is not supported.** The adapter builds the SDK with the `local` and `net` features only. TLS inspection, the outbound proxy and host sockets are local-only there, and secret values would be sent to the provider.
 - **WSL2** is planned after the PoC (M5) and depends on nested virtualization on the developer machine.
 - **Copy-in costs time and disk.** The workspace is copied into the box on every run (M0: 150k files / 1.8 GB in about 40 s) and counts against the box disk limit. A zero-copy overlay workspace is a later optimization. ([ADR-0009](adr/0009-copy-in-workspace.md))
-- **Toolchain bundles are downloaded and copied on every run.** Measured in boxes on a GitHub-hosted runner with a debug build (2026-12-24, two runs each; [job](https://github.com/pmkDev/agent-microbox/actions/runs/51585421173/job/159437494632)):
+- **Toolchain bundles are downloaded and copied on every run.** Measured in boxes on a GitHub-hosted runner with a debug build (2026-12-24, in two jobs, [first](https://github.com/pmkDev/agent-microbox/actions/runs/51585421173/job/159437494632) and [second](https://github.com/pmkDev/agent-microbox/actions/runs/51592909201/job/159462403898); the runners differ in speed):
 
   | Bundle | Download | On the box's disk | Copy into the box |
   |---|---|---|---|
-  | `node@22.24.0` | 56 MB | 163 MiB | 2.6 s |
-  | `python@3.13.18` | 24 MB | 68 MiB | 1.2 s |
-  | `rust@1.97.0` | 258 MB | 705 MiB | 10.8 s |
-  | all three | 338 MB | 936 MiB | 14.6 s |
+  | `node@22.24.0` | 56 MB | 165 MiB | 1.8 to 2.6 s |
+  | `python@3.13.18` | 24 MB | 68 MiB | 0.7 to 1.3 s |
+  | `rust@1.97.0` | 258 MB | 705 MiB | 7.2 to 10.8 s |
+  | all three | 338 MB | 938 MiB | 11 to 15 s |
 
   Every run records its own time as `toolchain_copied`. The download before the box starts comes on top and depends on the network; there is no cache on the host yet. ([ADR-0013](adr/0013-toolchain-bundles.md))
-- **A large Rust build can need more disk than the default 5 GiB.** Two workspaces, each with its vendored crates in the workspace, built with `cargo test --no-run` and then checked with `cargo clippy --all-targets`, in the same job, in a box with the default 2 vCPUs and 4 GiB of memory and a disk limit of 20 GiB:
+- **A large Rust build can need more disk than the default 5 GiB.** Two workspaces, each with its vendored crates in the workspace, built with `cargo test --no-run` and then checked with `cargo clippy --all-targets`, in the first job, in a box with the default 2 vCPUs and 4 GiB of memory and a disk limit of 20 GiB:
 
   | Workspace | Packages in `Cargo.lock` | Time | Highest memory use | Highest disk use |
   |---|---|---|---|---|
