@@ -8,6 +8,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/recorded_run.rs"]
+mod recorded_run;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -528,6 +531,29 @@ fn the_published_image_is_refused_for_any_other_signature_identity() {
         let result = verifier.verify(&image, &other);
         assert!(result.is_err(), "{other:?} was accepted for {image}");
     }
+}
+
+#[test]
+fn every_program_a_task_starts_is_reported_to_the_host_service() {
+    // INV-60 from start to end: `run()`, the built-in profile and the published, signed image
+    // with the process recorder in it.
+    let dir = Dir::new("recorded");
+    let forwarder = recorded_run::Forwarder::start(&dir.0);
+    let request = request(&dir, recorded_run::TASK, &[recorded_run::PROFILE]);
+    let repo = request.workspace.base.repo.clone();
+    let (name, script) = recorded_run::SCRIPT;
+    std::fs::write(repo.join(name), script).unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "script"]);
+
+    let outcome = run_l2(request);
+
+    assert_eq!(added_lines(&outcome, "built.txt"), ["built"]);
+    let events = events(&outcome);
+    let verified = events.iter().find(|e| e["type"] == "image_verified");
+    let image = pinned().get(IMAGE).unwrap().to_string();
+    assert_eq!(verified.unwrap()["image"], image);
+    forwarder.assert_recorded_the_task();
 }
 
 /// Directory of the toolchain bundles built from `images/toolchains/` for this test run, as OCI

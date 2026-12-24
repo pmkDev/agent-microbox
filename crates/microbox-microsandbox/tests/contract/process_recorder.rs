@@ -10,6 +10,8 @@
 mod programs;
 #[path = "../../../../images/base/recorder/tests/support/receiver.rs"]
 mod receiver;
+#[path = "../../../../images/base/recorder/tests/support/tree.rs"]
+mod tree;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -24,6 +26,7 @@ use microbox::{
 use microbox_microsandbox::MicrosandboxRuntime;
 use receiver::Receiver;
 use serde_json::Value;
+use tree::{line, tree};
 
 use super::{one_box_at_a_time, require_kvm};
 
@@ -205,17 +208,6 @@ impl RecordedBox {
     }
 }
 
-/// A record's command line in one string.
-fn line(start: &Value) -> String {
-    let argv: Vec<&str> = start["argv"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a.as_str().unwrap())
-        .collect();
-    argv.join(" ")
-}
-
 #[test]
 fn a_script_with_nested_commands_yields_exactly_its_starts() {
     let script = br#"/bin/true
@@ -235,36 +227,7 @@ exit 5
     assert_eq!(result.exit_code, 5, "the agent's exit code is passed on");
 
     let starts = boxed.records("start");
-    let exits = boxed.records("exit");
-    let line_of = |seq: &Value| {
-        let start = starts.iter().find(|s| s["seq"] == *seq);
-        start.map_or_else(|| seq.to_string(), line)
-    };
-    let mut got = BTreeSet::new();
-    for start in &starts {
-        let ends: Vec<_> = exits
-            .iter()
-            .filter(|e| e["start"] == start["seq"])
-            .collect();
-        assert!(ends.len() <= 1, "{ends:?}");
-        let outcome = ends
-            .first()
-            .map_or(String::new(), |e| e["outcome"].to_string());
-        let mut line = line(start);
-        if line.starts_with("setpriv ") {
-            line = "setpriv".to_owned();
-        }
-        let mut parent = line_of(&start["parent"]);
-        if parent.starts_with("setpriv ") {
-            parent = "setpriv".to_owned();
-        }
-        let how = if start["replaced"] == true {
-            "=>"
-        } else {
-            "->"
-        };
-        got.insert(format!("{parent} {how} {line} [{outcome}]"));
-    }
+    let got = tree(&boxed.receiver.records());
     println!("{got:#?}");
     let expected = [
         // The entrypoint's own step from root to the agent user, then the task.

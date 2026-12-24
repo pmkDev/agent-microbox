@@ -41,8 +41,13 @@ pub struct Receiver {
 }
 
 impl Receiver {
-    /// Starts a receiver; its CA certificate goes to `dir`.
+    /// Starts a receiver on a free port; its CA certificate goes to `dir`.
     pub fn start(dir: &Path) -> Self {
+        Self::start_on(dir, 0)
+    }
+
+    /// Starts a receiver on `port` (0: a free one); its CA certificate goes to `dir`.
+    pub fn start_on(dir: &Path, port: u16) -> Self {
         use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
         let ca_key = KeyPair::generate().unwrap();
         let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
@@ -68,7 +73,7 @@ impl Receiver {
         let ca = dir.join("receiver-ca.pem");
         std::fs::write(&ca, ca_cert.pem()).unwrap();
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let state = Arc::new(Mutex::new(State::default()));
         let (shared, config) = (Arc::clone(&state), Arc::new(config));
