@@ -239,6 +239,11 @@ impl Waiting {
         // A fork can itself wait for the fork of its parent.
         for _ in 0..=self.events.len() {
             let process = match &self.events.get(at)?.what {
+                // Root's commands come from a process older than the recording, whose forks are
+                // not reported. The agent cannot be root, so nothing of it is let through here.
+                What::Event(Event::Exec { uid: 0, .. } | Event::Fork { uid: 0, .. }) => {
+                    return self.take(at);
+                }
                 What::Event(event @ (Event::Exec { .. } | Event::Fork { .. })) => event.process(),
                 // The exit of an unknown process ends no program: its start would come first.
                 _ => return self.take(at),
@@ -486,7 +491,7 @@ impl Recording {
                     argv_truncated,
                 }))
             }
-            Event::Fork { parent, child } => {
+            Event::Fork { parent, child, .. } => {
                 if let Some(process) = self.processes.get_mut(&child).filter(|p| !p.forked) {
                     // Late: the child was recorded without it.
                     process.forked = true;

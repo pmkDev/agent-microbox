@@ -350,6 +350,27 @@ fn a_fork_reported_after_its_childs_pid_was_free_again_is_not_believed() {
 }
 
 #[test]
+fn a_command_of_roots_that_began_outside_the_recording_holds_nothing_up() {
+    // The runtime's own commands: what starts them is older than the recording, so their fork
+    // is never reported. The agent cannot be root.
+    let mut recording = recording_of(&[200]);
+    let by_root = |record: String| record.replace("uid=1000", "uid=0");
+    let log = [
+        by_root(exec(1, 50, 300, "sh")),
+        by_root(fork(2, 301, 302)),
+        exec(3, RECORDER, 200, "a"),
+    ]
+    .concat();
+    assert_eq!(
+        starts(&feed(&mut recording, &log)),
+        [
+            (1, None, false, argv(&["sh"])),
+            (2, Some(0), false, argv(&["a"]))
+        ]
+    );
+}
+
+#[test]
 fn an_exit_of_a_process_without_a_program_holds_nothing_up() {
     // A subshell can end before its fork is reported, and two threads can end one process.
     let mut recording = recording_of(&[200]);

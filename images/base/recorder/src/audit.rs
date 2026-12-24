@@ -50,6 +50,7 @@ pub(crate) enum Event {
     },
     Fork {
         parent: u32,
+        uid: u32,
         child: u32,
     },
     /// It can have used up a pid all the same.
@@ -155,6 +156,7 @@ fn event(syscall: &[u8], execve: &[Vec<u8>]) -> Option<Option<Event>> {
         Some(match number::<i64>(syscall, "exit")? {
             child @ 1.. => Event::Fork {
                 parent: pid,
+                uid: number(syscall, "uid")?,
                 child: u32::try_from(child).ok()?,
             },
             _ => Event::FailedFork { parent: pid },
