@@ -561,18 +561,30 @@ fn every_program_a_task_starts_is_reported_to_the_host_service() {
 /// image layouts: `<name>@<version>/` each. `images/toolchains/build.sh` writes it.
 const BUNDLES: &str = "MICROBOX_L2_TOOLCHAINS";
 
-/// Hands out a bundle built from this checkout instead of a published one.
+/// Hands out the bundles built from this checkout instead of published ones: of the layouts in
+/// this directory, the one that holds the pinned digest.
 #[derive(Debug)]
 struct LocalBundles(PathBuf);
 
 impl BundleFetcher for LocalBundles {
-    fn fetch(&self, _bundle: &ImageRef, dir: &Path) -> Result<(), VerifyError> {
-        let copied = Command::new("cp").arg("-R").arg(&self.0).arg(dir).status();
+    fn fetch(&self, bundle: &ImageRef, dir: &Path) -> Result<(), VerifyError> {
+        let manifest = Path::new("blobs").join(bundle.digest().replace(':', "/"));
+        let layout = layouts(&self.0)
+            .into_iter()
+            .find(|layout| layout.join(&manifest).is_file())
+            .ok_or_else(|| VerifyError::new(format!("{bundle} was not built")))?;
+        let copied = Command::new("cp").arg("-R").arg(layout).arg(dir).status();
         match copied {
             Ok(status) if status.success() => Ok(()),
             other => Err(VerifyError::new(format!("cp: {other:?}"))),
         }
     }
+}
+
+/// The bundles in `root`, one directory each.
+fn layouts(root: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(root).unwrap();
+    entries.map(|e| e.unwrap().path()).collect()
 }
 
 /// Stands in for the signature of a bundle built from this checkout: only `images.yml` on main
@@ -587,37 +599,43 @@ impl ImageVerifier for BuiltHere {
     }
 }
 
-/// The Python bundle built from this checkout, and a supply that pins exactly it.
-fn local_python() -> (Toolchain, ToolchainSupply) {
+/// Every bundle of `images/toolchains/`, built from this checkout, and a supply that pins exactly
+/// these. They are sorted by name.
+fn local_bundles() -> (Vec<Toolchain>, ToolchainSupply) {
     let root = PathBuf::from(std::env::var_os(BUNDLES).unwrap_or_else(|| {
         panic!("{BUNDLES} is not set: build the bundles with images/toolchains/build.sh first")
     }));
-    let layout = std::fs::read_dir(&root)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| {
-            p.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("python@")
-        })
-        .unwrap_or_else(|| panic!("no python bundle in {}", root.display()));
-    let toolchain = Toolchain::parse(layout.file_name().unwrap().to_str().unwrap()).unwrap();
-    let index: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(layout.join("index.json")).unwrap()).unwrap();
-    let digest = index["manifests"][0]["digest"].as_str().unwrap();
-    let pinned = PinnedToolchains::from_json(&format!(
-        r#"{{"toolchains": {{"python": {{"{}":
-            "ghcr.io/pmkdev/microbox-toolchain-python@{digest}"}}}}}}"#,
-        toolchain.version()
-    ))
-    .unwrap();
+    let mut toolchains = Vec::new();
+    let mut pins = serde_json::Map::new();
+    for layout in layouts(&root) {
+        let toolchain = Toolchain::parse(layout.file_name().unwrap().to_str().unwrap()).unwrap();
+        let index: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(layout.join("index.json")).unwrap()).unwrap();
+        let digest = index["manifests"][0]["digest"].as_str().unwrap();
+        let name = toolchain.name();
+        let bundle = format!("ghcr.io/pmkdev/microbox-toolchain-{name}@{digest}");
+        pins.entry(name)
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .unwrap()
+            .insert(toolchain.version().to_owned(), bundle.into());
+        toolchains.push(toolchain);
+    }
+    toolchains.sort();
+    let pins = serde_json::json!({ "toolchains": pins }).to_string();
     let supply = ToolchainSupply {
-        pinned,
+        pinned: PinnedToolchains::from_json(&pins).unwrap(),
         verifier: Arc::new(BuiltHere),
-        fetcher: Arc::new(LocalBundles(layout)),
+        fetcher: Arc::new(LocalBundles(root)),
     };
-    (toolchain, supply)
+    (toolchains, supply)
+}
+
+/// The Python bundle built from this checkout, and a supply that has it.
+fn local_python() -> (Toolchain, ToolchainSupply) {
+    let (toolchains, supply) = local_bundles();
+    let python = toolchains.into_iter().find(|t| t.name() == "python");
+    (python.expect("no python bundle was built"), supply)
 }
 
 /// The lines the agent added to `file`, from the run's patch.
@@ -706,6 +724,77 @@ class T(unittest.TestCase):
     request.policy.toolchains = vec![python];
     let outcome = run_l2(request);
     assert_eq!(outcome.status, RunStatus::Succeeded, "{:?}", outcome.status);
+}
+
+/// The project in the directory `project` of this repository builds and passes its tests in a box
+/// that has `toolchains`, and nothing in it asked for the network.
+fn builds_offline_in_a_box(project: &str, toolchains: Vec<Toolchain>, supply: ToolchainSupply) {
+    let dir = Dir::new("project");
+    let repo = dir.0.join("repo");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(project);
+    let copied = Command::new("cp").arg("-R").args([&source, &repo]).status();
+    assert!(copied.unwrap().success(), "cannot copy {project}");
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "base"]);
+    let task = "./test.sh > /tmp/output 2>&1 || { cp /tmp/output output.txt; }
+        echo done >> output.txt
+        du -sm /opt/microbox/toolchains/*/* > disk.txt";
+    let mut request = request_in(&dir.0, &repo, task, &[]);
+    request.toolchains = supply;
+    request.policy.toolchains = toolchains.clone();
+
+    let outcome = run_l2(request);
+
+    assert_eq!(added_lines(&outcome, "output.txt"), ["done"], "{project}");
+    let events = events(&outcome);
+    let denials: Vec<_> = events.iter().filter(|e| e["type"] == "denial").collect();
+    assert!(
+        denials.is_empty(),
+        "{project} used the network: {denials:?}"
+    );
+    for toolchain in &toolchains {
+        let copied = events
+            .iter()
+            .find(|e| e["type"] == "toolchain_copied" && e["toolchain"] == toolchain.to_string())
+            .unwrap();
+        println!(
+            "copy time of {toolchain}: {} ms for {} bytes",
+            copied["duration_ms"], copied["bytes"]
+        );
+    }
+    for line in added_lines(&outcome, "disk.txt") {
+        println!("MiB on the box's disk: {line}");
+    }
+}
+
+#[test]
+fn a_small_project_per_toolchain_builds_and_tests_offline_in_a_box() {
+    let (toolchains, supply) = local_bundles();
+    let names: Vec<&str> = toolchains.iter().map(Toolchain::name).collect();
+    assert_eq!(names, ["node", "python", "rust"]);
+    for (toolchain, bundle) in toolchains
+        .iter()
+        .zip(["node-22", "python-3.13", "rust-1.97"])
+    {
+        builds_offline_in_a_box(
+            &format!("images/toolchains/{bundle}/project"),
+            vec![toolchain.clone()],
+            supply.clone(),
+        );
+    }
+}
+
+#[test]
+fn one_box_with_every_toolchain_builds_and_tests_a_project_that_needs_them_all() {
+    let (toolchains, supply) = local_bundles();
+    builds_offline_in_a_box(
+        "crates/microbox-microsandbox/tests/fixtures/three-toolchains",
+        toolchains,
+        supply,
+    );
 }
 
 #[test]
