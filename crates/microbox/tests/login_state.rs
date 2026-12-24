@@ -140,8 +140,16 @@ fn a_credential_directory_as_the_repository_refuses_the_run() {
     let repo = dir.path().join(".aws");
     std::fs::rename(&req.workspace.base.repo, &repo).unwrap();
     std::os::unix::fs::symlink(&repo, dir.path().join("link")).unwrap();
+    let bare = dir.path().join("bare/.aws");
+    let (from, to) = (repo.to_str().unwrap(), bare.to_str().unwrap());
+    git(dir.path(), &["clone", "-q", "--bare", from, to]);
     // The caller may also name a directory in the repository, or a link to it.
-    for named in [repo.clone(), repo.join("src"), dir.path().join("link")] {
+    for named in [
+        repo.clone(),
+        repo.join("src"),
+        dir.path().join("link"),
+        bare,
+    ] {
         req.workspace.base.repo = named;
         let runtime = FakeRuntime::new(Script::default());
         let outcome = run(req.clone(), &runtime);

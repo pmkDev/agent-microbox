@@ -89,6 +89,20 @@ impl Workspace {
         &self.path
     }
 
+    /// The directory whose files the repository tracks, without links in its path. The worktree has
+    /// another name, but what a file is can depend on this one (INV-24).
+    pub(crate) fn repo_root(&self) -> Result<PathBuf, WorkspaceError> {
+        let out = git(&self.repo, &["rev-parse", "--show-toplevel"])?;
+        if out.status.success() {
+            let path = out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout);
+            return Ok(PathBuf::from(OsStr::from_bytes(path)));
+        }
+        // A bare repository has no such directory.
+        self.repo
+            .canonicalize()
+            .map_err(io_err("resolve the repository's path"))
+    }
+
     /// A tar stream of the worktree without its `.git` link: regular files, directories and
     /// symlinks, owned by 0:0 with mtime 0, so no host user names or times reach the box.
     pub fn archive(&self) -> Result<WorkspaceArchive, WorkspaceError> {

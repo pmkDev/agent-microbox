@@ -94,11 +94,6 @@ pub fn is_login_state_path(path: &str) -> bool {
     })
 }
 
-/// Whether a regular file at `path` with `content` is an account config with login state.
-pub fn is_account_config(path: &str, content: &[u8]) -> bool {
-    holds_any(account_markers(path), content)
-}
-
 /// The entries that make a file at `path` login state; none unless it is an account config.
 fn account_markers(path: &str) -> &'static [&'static str] {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -125,11 +120,13 @@ pub(crate) struct FileScan {
 }
 
 impl FileScan {
-    pub(crate) fn new(path: &str) -> Self {
-        let found = is_login_state_path(path);
+    /// The file at `rel` below the directory `root`. The rules look at the whole path: in `~/.aws`,
+    /// `credentials` is login state. So `root` is where the directory really is, not a link to it.
+    pub(crate) fn new(root: &Path, rel: &str) -> Self {
+        let found = is_login_state_path(&format!("{}/{rel}", root.to_string_lossy()));
         Self {
             found,
-            markers: if found { &[] } else { account_markers(path) },
+            markers: if found { &[] } else { account_markers(rel) },
             tail: Vec::new(),
         }
     }
@@ -151,9 +148,10 @@ impl FileScan {
     }
 }
 
-/// Login state in the directory tree `root`, as sorted relative paths. Links are reported by
-/// their name and never followed; a `.git` entry at the top is skipped (it is not copied in).
-pub(crate) fn scan_dir(root: &Path) -> io::Result<Vec<String>> {
+/// Login state in the directory tree `root`, a checkout of the repository at `repo_root`, as
+/// sorted relative paths. Links are reported by their name and never followed; a `.git` entry at
+/// the top is skipped (it is not copied in).
+pub(crate) fn scan_checkout(root: &Path, repo_root: &Path) -> io::Result<Vec<String>> {
     let mut found = Vec::new();
     let mut stack = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, rel)) = stack.pop() {
@@ -174,7 +172,7 @@ pub(crate) fn scan_dir(root: &Path) -> io::Result<Vec<String>> {
                 stack.push((entry.path(), rel_path));
                 continue;
             }
-            let mut scan = FileScan::new(&rel_path);
+            let mut scan = FileScan::new(repo_root, &rel_path);
             if file_type.is_file() && !scan.markers.is_empty() {
                 scan.feed(&std::fs::read(entry.path())?);
             }

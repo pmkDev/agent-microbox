@@ -12,7 +12,7 @@
 use std::ffi::{CString, OsStr};
 use std::fs::{File, Metadata};
 use std::io::{self, BufWriter, Read, Seek, Write};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -99,17 +99,21 @@ pub(crate) fn prepare(
 ) -> Result<PreparedPackages, PrepareError> {
     // Without a trailing `/`, which would make the system follow a link.
     let named: PathBuf = folder.components().collect();
-    let root = rustix::fs::open(&named, DIRECTORY, Mode::empty()).map_err(|e| {
+    let unusable = |reason: String| {
         PrepareError::Rejected(PackagesRejection::FolderUnusable {
             folder: folder.to_string_lossy().into_owned(),
-            reason: match e {
-                rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP => {
-                    "it is a link or not a directory".to_owned()
-                }
-                e => e.to_string(),
-            },
+            reason,
         })
+    };
+    let root = rustix::fs::open(&named, DIRECTORY, Mode::empty()).map_err(|e| match e {
+        rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP => {
+            unusable("it is a link or not a directory".to_owned())
+        }
+        e => unusable(e.to_string()),
     })?;
+    // Asked of the open directory, so it is the one that is copied, however `folder` names it.
+    let location = std::fs::read_link(format!("/proc/self/fd/{}", root.as_raw_fd()))
+        .map_err(|e| unusable(format!("cannot find out where it is: {e}")))?;
     let file = unnamed_file(state_dir, run_id).map_err(PrepareError::Host)?;
     let mut copy = ArchiveWriter {
         out: BufWriter::new(file),
@@ -117,6 +121,7 @@ pub(crate) fn prepare(
         left: limit_bytes,
         files: 0,
         bytes: 0,
+        location,
         login_state: Vec::new(),
     };
     copy.reserve(2 * BLOCK as u64)?;
@@ -167,6 +172,8 @@ struct ArchiveWriter {
     left: u64,
     files: u64,
     bytes: u64,
+    /// Where the folder really is.
+    location: PathBuf,
     /// The paths of the copied files that are login state.
     login_state: Vec<String>,
 }
@@ -271,7 +278,7 @@ impl ArchiveWriter {
         self.header(rel, EntryKind::File { size, executable })?;
 
         let path = rel.to_string_lossy();
-        let mut scan = FileScan::new(&path);
+        let mut scan = FileScan::new(&self.location, &path);
         let mut content = (&mut file).take(size);
         let mut buf = [0u8; 64 * 1024];
         let mut copied = 0;

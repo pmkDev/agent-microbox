@@ -538,9 +538,15 @@ fn with_workspace(
 
 /// Scans the workspace copy for agent login state before any box starts (INV-24).
 fn refuse_login_state(workspace: &Workspace, log: &mut EventLog) -> Result<(), RunStatus> {
-    let paths = login_state::scan_dir(workspace.path()).map_err(|e| {
-        RunStatus::InternalError(format!("cannot scan the workspace for login state: {e}"))
-    })?;
+    let paths = workspace
+        .repo_root()
+        .map_err(|e| e.to_string())
+        .and_then(|repo_root| {
+            login_state::scan_checkout(workspace.path(), &repo_root).map_err(|e| e.to_string())
+        })
+        .map_err(|e| {
+            RunStatus::InternalError(format!("cannot scan the workspace for login state: {e}"))
+        })?;
     record_login_state(LoginStateLocation::Workspace, paths, log)
 }
 
