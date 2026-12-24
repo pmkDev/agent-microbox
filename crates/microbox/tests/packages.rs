@@ -244,9 +244,13 @@ fn a_folder_that_is_missing_a_file_or_a_link_is_refused() {
     }
 }
 
-/// Does `change` over and over, as fast as the system can, while 40 runs copy `folder`. Returns
+/// Does `change` over and over, as fast as the system can, while `runs` runs copy `folder`. Returns
 /// the archives of the runs that copied it and the reasons of those that refused it.
-fn copies_while(folder: &Path, change: impl Fn() + Sync) -> (Vec<Vec<u8>>, Vec<String>) {
+fn copies_while(
+    folder: &Path,
+    runs: usize,
+    change: impl Fn() + Sync,
+) -> (Vec<Vec<u8>>, Vec<String>) {
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -254,7 +258,7 @@ fn copies_while(folder: &Path, change: impl Fn() + Sync) -> (Vec<Vec<u8>>, Vec<S
                 change();
             }
         });
-        let outcomes: Vec<_> = (0..40)
+        let outcomes: Vec<_> = (0..runs)
             .map(|_| {
                 let dir = TempDir::new("packages-race");
                 let runtime = FakeRuntime::new(Script::default());
@@ -307,7 +311,7 @@ fn an_entry_swapped_between_check_and_copy_is_copied_as_it_was_or_not_at_all() {
         make_intruder();
         let path = folder.join(name);
         let swap = || renameat_with(CWD, &path, CWD, &intruder, RenameFlags::EXCHANGE).unwrap();
-        let (copies, refusals) = copies_while(&folder, || {
+        let (copies, refusals) = copies_while(&folder, 40, || {
             swap();
             swap();
         });
@@ -322,6 +326,40 @@ fn an_entry_swapped_between_check_and_copy_is_copied_as_it_was_or_not_at_all() {
 }
 
 #[test]
+fn a_hard_link_that_comes_and_goes_during_the_copy_never_brings_in_the_file_behind_it() {
+    // The link count alone does not show it: it is back to 1 once the name in the folder is gone,
+    // and the file may be open by then.
+    const OUTSIDE: &str = "a file of the host";
+    let dir = TempDir::new("packages-hard-link-race");
+    let folder = packages(&dir);
+    let outside = dir.path().join("outside");
+    std::fs::write(&outside, OUTSIDE).unwrap();
+    let wheel = folder.join("wheels/six-1.17.0.whl");
+    let beside = |name: &str| dir.path().join(name);
+
+    // As a new name that is removed again, and as a file's name that is replaced again.
+    let add_and_remove = || {
+        std::fs::hard_link(&outside, folder.join("new")).unwrap();
+        std::fs::remove_file(folder.join("new")).unwrap();
+    };
+    let replace = || {
+        std::fs::hard_link(&outside, beside("link")).unwrap();
+        std::fs::rename(beside("link"), &wheel).unwrap();
+        std::fs::write(beside("own"), "six wheel\n").unwrap();
+        std::fs::rename(beside("own"), &wheel).unwrap();
+    };
+    let attacks: [(&str, &(dyn Fn() + Sync)); 2] =
+        [("add and remove", &add_and_remove), ("replace", &replace)];
+    for (attack, change) in attacks {
+        let (copies, refusals) = copies_while(&folder, 300, change);
+        assert!(!refusals.is_empty(), "{attack}");
+        let leaks = |copy: &&Vec<u8>| copy.windows(OUTSIDE.len()).any(|w| w == OUTSIDE.as_bytes());
+        let leaked = copies.iter().filter(leaks).count();
+        assert_eq!(leaked, 0, "{attack}: the file outside got into the archive");
+    }
+}
+
+#[test]
 fn a_file_that_changes_its_size_while_it_is_copied_is_refused() {
     // The header with the size goes first: content of another size would shift what follows, and
     // the box would read content as the next header.
@@ -330,7 +368,7 @@ fn a_file_that_changes_its_size_while_it_is_copied_is_refused() {
     let folder = packages(&dir);
     let wheel = std::fs::File::create(folder.join("wheels/six-1.17.0.whl")).unwrap();
 
-    let (copies, refusals) = copies_while(&folder, || {
+    let (copies, refusals) = copies_while(&folder, 40, || {
         wheel.set_len(SIZE).unwrap();
         std::thread::sleep(Duration::from_millis(1));
         wheel.set_len(0).unwrap();
@@ -417,7 +455,7 @@ fn the_limit_is_the_size_of_the_archive_and_holds_for_any_kind_of_content() {
 }
 
 #[test]
-fn a_project_policy_sets_the_limit_but_cannot_name_a_folder() {
+fn a_policy_sets_the_limit_but_cannot_name_a_folder() {
     let dir = TempDir::new("packages-policy");
     let mut req = request_with(&dir, packages(&dir));
     req.policy.base = Some(base_commit_with_policy(
@@ -429,6 +467,8 @@ fn a_project_policy_sets_the_limit_but_cannot_name_a_folder() {
 
     let project = microbox::ProjectPolicy::from_toml("packages = \"/home\"\n");
     assert!(project.is_err(), "{project:?}");
+    let profile = microbox::Profile::from_toml("p", "packages = \"/home\"\n");
+    assert!(profile.is_err(), "{profile:?}");
 }
 
 #[test]
@@ -456,7 +496,8 @@ fn a_path_that_is_too_long_for_the_box_is_refused() {
 
 #[test]
 fn a_secret_value_or_a_control_character_in_a_name_does_not_get_out() {
-    const DUMMY: &str = "dummy-secret-0000";
+    // The quote and the backslash are escaped in a message.
+    const DUMMY: &str = "dummy-secret'\\0000";
     let dir = TempDir::new("packages-redact");
     let folder = packages(&dir);
     symlink("x", folder.join(format!("{DUMMY}\u{1b}[2J"))).unwrap();
@@ -467,12 +508,12 @@ fn a_secret_value_or_a_control_character_in_a_name_does_not_get_out() {
 
     let (_, error) = refused_with(&dir, req);
 
-    assert!(!error.contains(DUMMY), "{error}");
+    assert!(!error.contains("dummy-secret"), "{error}");
     assert!(error.contains("[redacted:"), "{error}");
     assert!(!error.contains('\u{1b}'), "{error}");
     for file in list_tree(&events_dir) {
         let events = std::fs::read_to_string(events_dir.join(file)).unwrap();
-        assert!(!events.contains(DUMMY), "{events}");
+        assert!(!events.contains("dummy-secret"), "{events}");
     }
 }
 
