@@ -101,7 +101,9 @@ jobs:
       fail-fast: false
       matrix:
         bundle:
+          - node-22
           - python-3.13
+          - rust-1.97
     env:
       BUNDLE: ${{ matrix.bundle }}
       IMAGE: microbox-toolchain:ci
@@ -306,7 +308,9 @@ jobs:
       fail-fast: false
       matrix:
         bundle:
+          - node-22
           - python-3.13
+          - rust-1.97
     env:
       BUNDLE: ${{ matrix.bundle }}
       IMAGE: microbox-toolchain:ci

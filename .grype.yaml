@@ -1,0 +1,62 @@
+# The exceptions of the toolchain bundles' vulnerability scan (images/toolchains/scan.sh). Grype
+# reads this file by itself.
+#
+# 2026-12-24, decided by the maintainer in #41: node-tar 7.5.22 inside npm, in the Node bundle.
+#
+# - Why: npm 11.21.3 and the newest npm, 12.2.3, both bundle this version. Nearly all of these
+#   advisories are fixed only in tar 8, which npm 11 does not work with. npm runs as the agent
+#   inside the box, and the box is the boundary (ADR-0001): a hostile package archive that gets
+#   past tar gains nothing the agent does not have already.
+# - Until: npm bundles tar 8. Then raise npm in images/toolchains/node-22/Dockerfile and remove
+#   these entries.
+# - How narrow: this package in this version at this path, for the advisories known on that day. A
+#   new HIGH or CRITICAL one fails the scan again.
+ignore:
+  - vulnerability: GHSA-25mm-r35j-6hgm
+    package: &tar-in-npm
+      name: tar
+      version: 7.5.22
+      type: npm
+      location: "/lib/node_modules/npm/node_modules/tar/package.json"
+  - vulnerability: GHSA-343g-5v7x-x325
+    package: *tar-in-npm
+  - vulnerability: GHSA-3wwj-8j6r-q339
+    package: *tar-in-npm
+  - vulnerability: GHSA-4pf9-5fpx-xmr6
+    package: *tar-in-npm
+  - vulnerability: GHSA-5qxq-cgm8-6j7r
+    package: *tar-in-npm
+  - vulnerability: GHSA-6wwr-g865-f46r
+    package: *tar-in-npm
+  - vulnerability: GHSA-72fp-85cc-g945
+    package: *tar-in-npm
+  - vulnerability: GHSA-7c32-79xj-j3jp
+    package: *tar-in-npm
+  - vulnerability: GHSA-9239-v992-p74f
+    package: *tar-in-npm
+  - vulnerability: GHSA-98v3-7xjr-fg83
+    package: *tar-in-npm
+  - vulnerability: GHSA-9hmx-4f52-v64x
+    package: *tar-in-npm
+  - vulnerability: GHSA-ffhw-4r4q-5cwv
+    package: *tar-in-npm
+  - vulnerability: GHSA-gvrf-jx37-rjv5
+    package: *tar-in-npm
+  - vulnerability: GHSA-hqgx-p3r3-2cfg
+    package: *tar-in-npm
+  - vulnerability: GHSA-jmj2-9c5q-vw73
+    package: *tar-in-npm
+  - vulnerability: GHSA-mhqm-9wj8-w7r4
+    package: *tar-in-npm
+  - vulnerability: GHSA-mpg7-vg3p-wc3m
+    package: *tar-in-npm
+  - vulnerability: GHSA-ph3c-p786-j4rp
+    package: *tar-in-npm
+  - vulnerability: GHSA-qv2w-fc3h-pm27
+    package: *tar-in-npm
+  - vulnerability: GHSA-rgjp-p5j7-w36x
+    package: *tar-in-npm
+  - vulnerability: GHSA-wpwg-r92p-fjjh
+    package: *tar-in-npm
+  - vulnerability: GHSA-xm6h-2993-3ch9
+    package: *tar-in-npm

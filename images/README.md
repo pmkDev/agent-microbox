@@ -23,17 +23,21 @@ A toolchain bundle is one language's tools in one exact version, copied into a b
 
 | Bundle | Image | Content |
 |---|---|---|
+| `toolchains/node-22` | `ghcr.io/pmkdev/microbox-toolchain-node` | Node 22.24.0 from the official `node` image, npm 11.21.3 (not the image's 10.9.9, because of its vulnerabilities) and TypeScript 6.0.3 (`tsc`, `tsserver`). agent-microbox-platform pins Node 22 and this TypeScript. A project's own TypeScript in `node_modules` wins, as always with npm scripts. No corepack, and no headers for native addons. |
 | `toolchains/python-3.13` | `ghcr.io/pmkdev/microbox-toolchain-python` | Python 3.13.18 with pip and venv, from the official `python` image that agent-microbox-platform builds on, and the Debian libraries it needs. No Tk, no C compiler. |
+| `toolchains/rust-1.97` | `ghcr.io/pmkdev/microbox-toolchain-rust` | Rust 1.97.0 (`rustc`, `cargo`, `rustfmt`, `clippy`, `rustdoc`), the version agent-microbox-platform pins, for the target `x86_64-unknown-linux-gnu`. Debian's gcc and binutils with glibc's development files come along, because cargo needs a linker and many crates compile C code. They are on `PATH` as `cc`, `gcc`, `ar` and so on. No C++, no link-time optimisation of C, no `make`, `cmake` or `pkg-config`. There is no `rustup`: a `rust-toolchain.toml` is ignored and `cargo +<version>` does not work. |
 
 What every bundle keeps to:
 
 - `Dockerfile` with `ARG NAME=<name>` and `ARG VERSION=<exact version>`. The build fails if the tools report another version.
 - The image is `FROM scratch` with **one** layer. Its root becomes `/opt/microbox/toolchains/<name>/<version>`; programs are in `bin/`.
-- It needs nothing of the box's image but glibc, and works read-only and offline.
+- It needs nothing of the box's image but glibc, and works read-only and offline. (A program that Rust builds needs `libgcc_s.so.1` and a glibc as new as the bundle's, 2.41, where it runs; `microbox-base` has both.)
 - Libraries from Debian packages come with the package's record in `var/lib/dpkg/status.d/<package>` and `etc/os-release`, so the scanner and the SBOM see them.
+- Everything the build downloads is pinned: images by digest, files by the hash in `ADD --checksum`. `toolchains/debian.sh` holds what the bundles share: it brings the libraries along and fails when a program would still load one from outside.
 - `smoke.sh` shows as the user `agent`, without a network, that the tools work.
+- `project/` is a small project whose `test.sh` builds and tests it offline. `check.sh` runs it in a container, the L2 tests in a box.
 
-`toolchains/build.sh` builds a bundle, `toolchains/check.sh` checks its shape and runs `smoke.sh` in `microbox-base`, `toolchains/scan.sh` scans it with Grype. A HIGH or CRITICAL vulnerability with a fix fails the job; an exception goes into `.grype.yaml` in the repository root with its reason.
+`toolchains/build.sh` builds a bundle, `toolchains/check.sh` checks its shape and runs `smoke.sh` and the project in `microbox-base`, `toolchains/scan.sh` scans it with Grype. A HIGH or CRITICAL vulnerability with a fix fails the job; an exception goes into [`.grype.yaml`](../.grype.yaml) in the repository root with its reason. The scan does not see what is linked into a program ([limits](../docs/limits.md#security-limits)).
 
 ### Adding a bundle or a version
 
