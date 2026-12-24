@@ -268,10 +268,10 @@ Types, in the order a run normally writes them:
 | `run_started` | `policy` (the effective policy, see below), `cli_version`, `pinned_runtime_version` |
 | `image_verified` | `image` (the pinned `<repository>@sha256:<hex>` the box boots), `identity`, `issuer` (the signature identity that was checked) |
 | `image_unverified` | `image` (the `--dev-image` reference, booted without verification) |
+| `packages_rejected` | `reason`: the [packages folder](#prepared-packages) was refused. No box was started |
 | `toolchain_verified` | `toolchain` (`<name>@<version>`), `bundle` (the pinned `<repository>@sha256:<hex>`), `identity`, `issuer`: one per toolchain, before the box starts |
 | `toolchain_rejected` | `toolchain`, `reason`: a version that is not pinned, or a bundle that was refused. No box was started |
 | `toolchain_copied` | `toolchain`, `bytes` (size of the compressed archive), `duration_ms`: one per toolchain, once it is in the box |
-| `packages_rejected` | `reason`: the [packages folder](#prepared-packages) was refused. No box was started |
 | `packages_copied` | `files` (how many), `bytes` (their total size), `duration_ms`: the prepared packages are in the box |
 | `image_rejected` | `image` (as requested: pinned name or dev reference), `reason` |
 | `login_state_found` | `location` (`workspace` or `image`), `paths` (relative paths in the workspace, absolute guest paths in the image; at most 20, then `… and N more`): agent login state found before the agent ran (INV-24, see [Login state](#login-state)) |
@@ -323,7 +323,7 @@ Part of the public interface: numbers never change, new codes are only added. `-
 
 ### Login state
 
-No interactive login or long-lived credential file of an agent or the tools it drives may enter a box (INV-24). Checked in the workspace copy and the image on every run (not in [prepared packages](#prepared-packages), whose content is the caller's responsibility), with the rules of `images/check-no-login-state.sh` (module `login_state`):
+The workspace copy and the image must not hold an interactive login or a long-lived credential file of an agent or the tools it drives (INV-24). Both are checked on every run; [prepared packages](#prepared-packages) are not, so such a file in that folder does reach the box. The rules are those of `images/check-no-login-state.sh` (module `login_state`):
 
 - Files, at any depth: `.claude/.credentials.json`, `.codex/auth.json`, `.config/gh/hosts.yml`, `.git-credentials`, `.netrc`, `.docker/config.json`, `.config/gcloud/credentials.db`, `.config/gcloud/application_default_credentials.json`, `.aws/credentials`, and every file below `.anthropic/` or `.config/anthropic/`. Links with these names count too and are never followed.
 - Configs with account data: `.claude.json` holding `"oauthAccount"`, `"primaryApiKey"`, `"apiKey"` or `"customApiKeyResponses"`; `.npmrc` holding `_authToken`, `_auth` or `_password`.
@@ -438,8 +438,8 @@ Today it pins `python@3.13.18`. How a bundle is added and reviewed: [images/READ
 `--packages <folder>` copies a folder of packages into the box, where the agent installs from it offline (INV-05). Without it the box gets none. Only the caller of a run can name the folder; neither a profile nor a project policy has a key for it.
 
 - **You are responsible for the content.** Check every file against the lockfile before the run, and let nobody else write to the folder from that check until the run has started its box. microbox does not look at what the packages hold, neither for malicious code nor for [login state](#login-state): whatever is in the folder, the agent can read.
-- **What is copied:** regular files and directories, with their names, contents and executable bit. Owners, times and other permissions are not. The folder itself is only read.
-- **What is refused** (`packages_rejected`, exit 12, before a box starts): a symbolic link, also one that stays in the folder, or as the folder itself; a file with more than one hard link; any special file; a path over 4000 bytes; a file that cannot be read or changes its size meanwhile. A cache that shares files through hard links must be copied first, for example with `cp -R`.
+- **What is copied:** regular files and directories, with their names, contents and executable bit. Owners, times and other permissions are not. The folder itself is only read. A mount below it is copied like its own directories.
+- **What is refused** (`packages_rejected`, exit 12, before a box starts): a symbolic link, also one that stays in the folder, or as the folder itself; a file with more than one hard link; any special file; a path over 4000 bytes; a file that cannot be read, or that changes while it is copied. A cache that shares files through hard links must be copied first, for example with `cp -R`.
 - **Size:** at most `packages_bytes` ([Default limits](#default-limits)), measured as the tar archive microbox makes of the folder: each file rounded up to 512 bytes, plus 512 bytes or more per file and directory. The archive takes that space below `--state-dir` until it is in the box. The event `packages_copied` counts the bytes of the files alone.
 - **In the box:** `/opt/microbox/packages`, owned by the agent, which may change its copy. It is outside the workspace, so it never ends up in the patch. The copy counts towards the `setup` limit and the box disk.
 

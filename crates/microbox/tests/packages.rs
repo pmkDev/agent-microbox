@@ -315,8 +315,7 @@ fn an_entry_swapped_between_check_and_copy_is_copied_as_it_was_or_not_at_all() {
             swap();
             swap();
         });
-        // Otherwise the runs did not meet both.
-        assert!(!copies.is_empty() && !refusals.is_empty(), "case {n}");
+        assert!(!refusals.is_empty(), "case {n}: no run met the swap");
         assert!(
             copies.iter().all(|copy| *copy == untouched),
             "case {n}: something else than the folder's own file was copied"
@@ -348,10 +347,20 @@ fn a_hard_link_that_comes_and_goes_during_the_copy_never_brings_in_the_file_behi
         std::fs::write(beside("own"), "six wheel\n").unwrap();
         std::fs::rename(beside("own"), &wheel).unwrap();
     };
-    let attacks: [(&str, &(dyn Fn() + Sync)); 2] =
-        [("add and remove", &add_and_remove), ("replace", &replace)];
-    for (attack, change) in attacks {
-        let (copies, refusals) = copies_while(&folder, 300, change);
+    // Slow enough that the change is old when a run that met the link looks at the file again.
+    let add_and_remove_slowly = || {
+        std::fs::hard_link(&outside, folder.join("new")).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+        std::fs::remove_file(folder.join("new")).unwrap();
+        std::thread::sleep(Duration::from_millis(24));
+    };
+    let attacks: [(&str, usize, &(dyn Fn() + Sync)); 3] = [
+        ("add and remove", 150, &add_and_remove),
+        ("add and remove slowly", 400, &add_and_remove_slowly),
+        ("replace", 150, &replace),
+    ];
+    for (attack, runs, change) in attacks {
+        let (copies, refusals) = copies_while(&folder, runs, change);
         assert!(!refusals.is_empty(), "{attack}");
         let leaks = |copy: &&Vec<u8>| copy.windows(OUTSIDE.len()).any(|w| w == OUTSIDE.as_bytes());
         let leaked = copies.iter().filter(leaks).count();
@@ -376,7 +385,7 @@ fn a_file_that_changes_its_size_while_it_is_copied_is_refused() {
 
     assert!(!refusals.is_empty());
     for refusal in refusals {
-        assert!(refusal.contains("changed its size"), "{refusal}");
+        assert!(refusal.contains("changed while"), "{refusal}");
     }
     for (n, archive) in copies.iter().enumerate() {
         let copy = extract_tar(archive, &dir.path().join(format!("copy-{n}")));

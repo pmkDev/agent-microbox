@@ -161,7 +161,13 @@ pub fn run(mut request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome 
                 "cannot remove what an earlier run fetched: {e}"
             ));
         }
-        let packages = match prepare_packages(&request, limits.packages_bytes, &run_id, &mut log) {
+        let packages = match prepare_packages(
+            &request,
+            limits.packages_bytes,
+            &run_id,
+            &redactor,
+            &mut log,
+        ) {
             Ok(packages) => packages,
             Err(status) => break 'status status,
         };
@@ -262,6 +268,7 @@ fn prepare_packages(
     request: &RunRequest,
     limit_bytes: u64,
     run_id: &RunId,
+    redactor: &Redactor,
     log: &mut EventLog,
 ) -> Result<Option<PreparedPackages>, RunStatus> {
     let Some(folder) = &request.packages else {
@@ -269,7 +276,10 @@ fn prepare_packages(
     };
     match packages::prepare(folder, limit_bytes, &request.state_dir, run_id) {
         Ok(packages) => Ok(Some(packages)),
-        Err(PrepareError::Rejected(rejection)) => Err(record_packages_rejection(log, rejection)),
+        // Redacted here, before the message for the event escapes the names.
+        Err(PrepareError::Rejected(rejection)) => {
+            Err(record_packages_rejection(log, rejection.redacted(redactor)))
+        }
         Err(PrepareError::Host(e)) => Err(RunStatus::InternalError(format!(
             "cannot copy the packages below {}: {e}",
             request.state_dir.display()

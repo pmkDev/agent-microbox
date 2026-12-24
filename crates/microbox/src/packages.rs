@@ -5,15 +5,17 @@
 //! into the box is decided here, and whoever filled the folder may still be changing it. So the
 //! run takes one copy before the box starts and judges only what it holds: every directory and
 //! file is opened relative to the directory it was found in, never through a link, and checked
-//! after it was opened. The copy has no name on the host, so nothing can replace it afterwards.
+//! after it was opened. A file is checked again after it was read ([`ArchiveWriter::file`]). The
+//! copy has no name on the host, so nothing can replace it afterwards.
 
 use std::ffi::{CString, OsStr};
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{self, BufWriter, Read, Seek, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 
@@ -25,12 +27,18 @@ use crate::tar::{BLOCK, Entry, EntryKind, header_for, padding};
 /// the directory the packages are unpacked into.
 const MAX_PATH: usize = 4000;
 
-/// Why the run refused the packages. No box was started.
+/// How old a file's last change must be before the file is read. Local file systems on Linux keep
+/// change times at least as fine as one timer tick, 10 ms at most, so every later change gets
+/// another time.
+const SETTLED: Duration = Duration::from_millis(20);
+
+/// Why the run refused the packages. No box was started. Whoever filled the folder chose the
+/// names in it; a message escapes them.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PackagesRejection {
-    #[error("cannot use `{folder}` as the packages folder: {reason}")]
+    #[error("cannot use `{}` as the packages folder: {reason}", .folder.escape_debug())]
     FolderUnusable { folder: String, reason: String },
-    #[error("`{path}` in the packages folder {reason} (INV-05)")]
+    #[error("`{}` in the packages folder {reason} (INV-05)", .path.escape_debug())]
     EntryRefused { path: String, reason: String },
     #[error(
         "the packages folder is too large: as a tar archive it takes more than {limit_bytes} \
@@ -88,7 +96,7 @@ pub(crate) fn prepare(
     let named: PathBuf = folder.components().collect();
     let root = rustix::fs::open(&named, DIRECTORY, Mode::empty()).map_err(|e| {
         PrepareError::Rejected(PackagesRejection::FolderUnusable {
-            folder: display(folder),
+            folder: folder.to_string_lossy().into_owned(),
             reason: match e {
                 rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP => {
                     "it is a link or not a directory".to_owned()
@@ -98,7 +106,7 @@ pub(crate) fn prepare(
         })
     })?;
     let file = unnamed_file(state_dir, run_id).map_err(PrepareError::Host)?;
-    let mut copy = Copy {
+    let mut copy = ArchiveWriter {
         out: BufWriter::new(file),
         limit: limit_bytes,
         left: limit_bytes,
@@ -146,7 +154,7 @@ struct Level {
 }
 
 /// The archive being written.
-struct Copy {
+struct ArchiveWriter {
     out: BufWriter<File>,
     limit: u64,
     /// How many bytes of the limit nothing has claimed yet.
@@ -155,7 +163,7 @@ struct Copy {
     bytes: u64,
 }
 
-impl Copy {
+impl ArchiveWriter {
     /// Claims `bytes` of the limit, before they are written.
     fn reserve(&mut self, bytes: u64) -> Result<(), PrepareError> {
         self.left = self.left.checked_sub(bytes).ok_or(PrepareError::Rejected(
@@ -209,7 +217,7 @@ impl Copy {
             FileType::RegularFile => {
                 let opened =
                     rustix::fs::openat(dir, name, REGULAR, Mode::empty()).map_err(cannot_open)?;
-                self.file(File::from(opened), rel)?;
+                self.file(File::from(opened), dir, name, rel)?;
                 Ok(None)
             }
             FileType::Symlink => Err(refused(rel, "is a symbolic link")),
@@ -217,14 +225,35 @@ impl Copy {
         }
     }
 
-    fn file(&mut self, file: File, rel: &Path) -> Result<(), PrepareError> {
+    /// Copies the open `file`, found as `name` in `dir`, if that name is the only one it has.
+    ///
+    /// The link count alone does not show that: a hard link to a file outside, removed right after
+    /// it was opened, leaves a count of 1. But the count cannot change without the file's change
+    /// time. So the count is 1 and the change time settled before the file is read; afterwards
+    /// `name` still leads to it, with the same change time. Then it had one name all along, and
+    /// that was `name`.
+    fn file(
+        &mut self,
+        mut file: File,
+        dir: &OwnedFd,
+        name: &CString,
+        rel: &Path,
+    ) -> Result<(), PrepareError> {
         let cannot_read = |e: io::Error| refused(rel, format!("cannot be read: {e}"));
-        let meta = file.metadata().map_err(cannot_read)?;
+        let changed = || refused(rel, "changed while it was copied");
+        let mut meta = file.metadata().map_err(cannot_read)?;
         if !meta.is_file() {
             return Err(refused(rel, "is neither a file nor a directory"));
         }
+        if !is_settled(&meta) {
+            std::thread::sleep(SETTLED);
+            meta = file.metadata().map_err(cannot_read)?;
+            if !is_settled(&meta) {
+                return Err(changed());
+            }
+        }
         // Its other name may belong to a file outside the folder.
-        if meta.nlink() > 1 {
+        if meta.nlink() != 1 {
             return Err(refused(rel, "is a hard link: it has more than one name"));
         }
         let size = meta.len();
@@ -233,8 +262,7 @@ impl Copy {
         let executable = meta.mode() & 0o111 != 0;
         self.header(rel, EntryKind::File { size, executable })?;
 
-        // The header is written, so the content must have exactly this size.
-        let mut content = file.take(size);
+        let mut content = (&mut file).take(size);
         let mut buf = [0u8; 64 * 1024];
         let mut copied = 0;
         loop {
@@ -245,12 +273,10 @@ impl Copy {
             self.write(&buf[..n])?;
             copied += n as u64;
         }
-        let more = content
-            .into_inner()
-            .read(&mut buf[..1])
-            .map_err(cannot_read)?;
-        if copied != size || more != 0 {
-            return Err(refused(rel, "changed its size while it was copied"));
+        // The header with the size is written: with less content, the box would read what follows
+        // as part of this file.
+        if copied != size || !is_still(&file, &meta, dir, name).map_err(cannot_read)? {
+            return Err(changed());
         }
         self.write(&vec![0; padding(size)])?;
         self.files += 1;
@@ -288,20 +314,46 @@ impl Copy {
     }
 }
 
+/// Whether a change from now on gives the file another change time than the one in `meta`.
+fn is_settled(meta: &Metadata) -> bool {
+    let changed = Duration::new(
+        u64::try_from(meta.ctime()).unwrap_or(0),
+        u32::try_from(meta.ctime_nsec()).unwrap_or(0),
+    );
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    now.abs_diff(changed) >= SETTLED
+}
+
+/// Whether `name` in `dir` leads to `file`, and nothing changed `file` since `before`: not its
+/// content, not its link count.
+fn is_still(file: &File, before: &Metadata, dir: &OwnedFd, name: &CString) -> io::Result<bool> {
+    // Listing a directory waits for a removal that is under way in it. Until that is done, the
+    // system still finds the name, although the link count and the change time are already new.
+    if let Some(entry) = Dir::read_from(dir)?.next() {
+        entry?;
+    }
+    let named = match rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(rustix::io::Errno::NOENT) => return Ok(false),
+        named => named?,
+    };
+    let open = rustix::fs::fstat(file)?;
+    let after = file.metadata()?;
+    Ok((named.st_dev, named.st_ino) == (open.st_dev, open.st_ino)
+        && after.nlink() == 1
+        && (after.ctime(), after.ctime_nsec()) == (before.ctime(), before.ctime_nsec()))
+}
+
 fn refused(rel: &Path, reason: impl Into<String>) -> PrepareError {
     PrepareError::Rejected(PackagesRejection::EntryRefused {
         path: if rel.as_os_str().is_empty() {
             ".".to_owned()
         } else {
-            display(rel)
+            rel.to_string_lossy().into_owned()
         },
         reason: reason.into(),
     })
-}
-
-/// A path as it may appear in a message: whoever filled the folder chose the names.
-fn display(path: &Path) -> String {
-    path.to_string_lossy().escape_debug().to_string()
 }
 
 /// A new file only the CLI user could open, already without a name: a killed run leaves no copy

@@ -203,7 +203,8 @@ impl RunStatus {
     /// The status with every known secret value removed from its message (INV-22). Only
     /// internal errors and hook results can carry one: policy and preflight failures happen
     /// before any value is loaded, secret load errors never include a value, and the guest never
-    /// sees a value it could put into a patch path.
+    /// sees a value it could put into a patch path. A packages rejection is redacted when it is
+    /// recorded.
     pub(crate) fn redacted(self, redactor: &Redactor) -> Self {
         match self {
             RunStatus::InternalError(e) => RunStatus::InternalError(redactor.redact(&e)),
@@ -213,7 +214,6 @@ impl RunStatus {
             },
             RunStatus::ImageRejected(r) => RunStatus::ImageRejected(r.redacted(redactor)),
             RunStatus::ToolchainRejected(r) => RunStatus::ToolchainRejected(r.redacted(redactor)),
-            RunStatus::PackagesRejected(r) => RunStatus::PackagesRejected(r.redacted(redactor)),
             RunStatus::HookBlocked { hook, reason } => RunStatus::HookBlocked {
                 hook: hook.redacted(redactor),
                 reason: redactor.redact(&reason),
