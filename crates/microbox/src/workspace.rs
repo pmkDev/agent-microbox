@@ -7,7 +7,7 @@
 //! repository.
 //!
 //! `git worktree` commands in one repository can collide, so runs take turns with them (see
-//! [`lock_worktrees`]). Only the bookkeeping in `.git/worktrees` is done in turn; files are
+//! [`Turn`]). Only the bookkeeping in `.git/worktrees` is done in turn; files are
 //! checked out and deleted outside the lock.
 
 use std::collections::VecDeque;
@@ -236,7 +236,11 @@ fn add_worktree(repo: &Path, base: &CommitId, path: &Path) -> Result<(), Workspa
         std::fs::create_dir_all(parent).map_err(io_err("create worktree parent"))?;
     }
     {
-        let _lock = lock_worktrees(repo)?;
+        let common_dir = common_dir(repo)?;
+        let turn = Turn::wait_for(&common_dir);
+        if turn.has_lock() {
+            remove_half_written_entries(&common_dir.join("worktrees"));
+        }
         let out = git(
             repo,
             &[
@@ -249,7 +253,7 @@ fn add_worktree(repo: &Path, base: &CommitId, path: &Path) -> Result<(), Workspa
                 OsStr::new(base.as_str()),
             ],
         )?;
-        check(out, "worktree add")?;
+        turn.check(out, "worktree add")?;
     }
     // What `git worktree add` runs itself without `--no-checkout`. It can take long in a large
     // repository and touches only this worktree, so other runs need not wait for it.
@@ -277,8 +281,8 @@ fn remove_worktree(repo: &Path, path: &Path) -> Result<(), WorkspaceError> {
     if path.symlink_metadata().is_ok() {
         std::fs::remove_dir_all(path).map_err(io_err("remove worktree directory"))?;
     }
-    let _lock = lock_worktrees(repo)?;
-    git(repo, &["worktree", "prune"]).and_then(|out| check(out, "worktree prune"))
+    let turn = Turn::wait_for(&common_dir(repo)?);
+    git(repo, &["worktree", "prune"]).and_then(|out| turn.check(out, "worktree prune"))
 }
 
 /// The lock file in the repository's git directory. It stays there: removing it would let two
@@ -291,39 +295,83 @@ const WORKTREES_LOCK_WAIT: Duration = Duration::from_secs(10);
 /// How often a waiting run tries again.
 const WORKTREES_LOCK_TICK: Duration = Duration::from_millis(10);
 
-/// Waits until no other run, in this or another process, adds or prunes worktrees of `repo`,
-/// and keeps the others waiting until the returned file is dropped.
+/// One run's turn at the `git worktree` commands of a repository. Other runs, in this or
+/// another process, wait until it is dropped.
 ///
-/// Without it, `add` fails on an entry of `.git/worktrees` that another `add` has half written,
-/// and on the directory itself when another run's last entry, and the directory with it, is
-/// deleted at that moment.
+/// Without turns, `add` fails on an entry of `.git/worktrees` that another `add` has half
+/// written, and on the directory itself when another run's last entry, and the directory with
+/// it, is deleted at that moment.
 ///
-/// The kernel drops the lock when its holder dies. A holder that hangs does not cost this run
-/// its result either: after [`WORKTREES_LOCK_WAIT`] it goes on without the lock (`None`), and at
-/// worst git reports a collision. Git itself does not know the lock and never waits for it.
-fn lock_worktrees(repo: &Path) -> Result<Option<File>, WorkspaceError> {
-    let common_dir = common_dir(repo)?;
-    let file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(common_dir.join(WORKTREES_LOCK))
-        .map_err(io_err("open the lock of the repository's worktrees"))?;
-    let deadline = Instant::now() + WORKTREES_LOCK_WAIT;
+/// The lock only prevents such collisions, so it never costs a run its result: a run that
+/// cannot get it goes on without it, and at worst git reports a collision. The kernel drops the
+/// lock when its holder dies. Git itself does not know the lock and never waits for it.
+struct Turn {
+    /// The locked file, or why this run goes on without the lock.
+    lock: Result<File, String>,
+}
+
+impl Turn {
+    /// Waits at most [`WORKTREES_LOCK_WAIT`] for the lock of the repository with `common_dir`.
+    fn wait_for(common_dir: &Path) -> Self {
+        let path = common_dir.join(WORKTREES_LOCK);
+        Self {
+            lock: lock_within(&path, WORKTREES_LOCK_WAIT)
+                .map_err(|e| format!("without the lock {}: {e}", path.display())),
+        }
+    }
+
+    fn has_lock(&self) -> bool {
+        self.lock.is_ok()
+    }
+
+    /// Like [`check`]; the error also says if this run had to go on without the lock.
+    fn check(&self, out: Output, action: &'static str) -> Result<(), WorkspaceError> {
+        check(out, action).map_err(|e| match (e, &self.lock) {
+            (WorkspaceError::Git { action, message }, Err(reason)) => WorkspaceError::Git {
+                action,
+                message: format!("{message} ({reason})"),
+            },
+            (e, _) => e,
+        })
+    }
+}
+
+fn lock_within(path: &Path, wait: Duration) -> io::Result<File> {
+    let file = open_lock_file(path)?;
+    let deadline = Instant::now() + wait;
     loop {
         match file.try_lock() {
-            Ok(()) => break,
+            Ok(()) => return Ok(file),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(WORKTREES_LOCK_TICK);
             }
-            Err(TryLockError::WouldBlock) => return Ok(None),
-            Err(TryLockError::Error(e)) => {
-                return Err(io_err("lock the repository's worktrees")(e));
+            Err(TryLockError::WouldBlock) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("another run still holds it after {} s", wait.as_secs()),
+                ));
             }
+            Err(TryLockError::Error(e)) => return Err(e),
         }
     }
-    remove_half_written_entries(&common_dir.join("worktrees"))?;
-    Ok(Some(file))
+}
+
+/// Creates the lock file, or opens the one that is there. Opens nothing but a regular file: a
+/// FIFO would block, and a symlink leads elsewhere.
+fn open_lock_file(path: &Path) -> io::Result<File> {
+    match OpenOptions::new().write(true).create_new(true).open(path) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        created => return created,
+    }
+    if !path.symlink_metadata()?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    // Another user's file may be read-only for this one, which is enough for a lock on a local
+    // file system. NFS wants it writable, so that comes first.
+    OpenOptions::new()
+        .write(true)
+        .open(path)
+        .or_else(|_| File::open(path))
 }
 
 /// The git directory all worktrees of `repo` share.
@@ -340,16 +388,12 @@ fn common_dir(repo: &Path) -> Result<PathBuf, WorkspaceError> {
 /// it had filled `commondir`. Every later `add` would fail on such an entry, and `prune` keeps
 /// it, because git marks an unfinished entry as locked. Call with the lock held, so that the
 /// entry of a live run is never half written. Entries not named like a run id are not ours and
-/// stay.
-fn remove_half_written_entries(entries: &Path) -> Result<(), WorkspaceError> {
-    let action = "remove a half-written worktree entry";
-    let entries = match std::fs::read_dir(entries) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(io_err(action)(e)),
+/// stay. An entry that cannot be removed stays too; `add` then names it in its error.
+fn remove_half_written_entries(entries: &Path) {
+    let Ok(entries) = std::fs::read_dir(entries) else {
+        return;
     };
-    for entry in entries {
-        let entry = entry.map_err(io_err(action))?;
+    for entry in entries.flatten() {
         let ours = entry
             .file_name()
             .to_str()
@@ -357,10 +401,9 @@ fn remove_half_written_entries(entries: &Path) -> Result<(), WorkspaceError> {
         let half_written =
             || std::fs::metadata(entry.path().join("commondir")).is_ok_and(|file| file.len() == 0);
         if ours && half_written() {
-            std::fs::remove_dir_all(entry.path()).map_err(io_err(action))?;
+            let _ = std::fs::remove_dir_all(entry.path());
         }
     }
-    Ok(())
 }
 
 /// Variables that would point git at another repository, index or object store.
