@@ -107,6 +107,34 @@ struct Process {
     forked: bool,
     /// How many barriers there were before it became known.
     round: usize,
+    /// When and how it said that it ends. Not final before the process is gone: every thread
+    /// that calls `exit_group` is reported, but the kernel keeps one code, and none of them if
+    /// another thread is starting a program just then.
+    ending: Option<(u64, Outcome)>,
+}
+
+impl Process {
+    /// One that runs `program`, or its maker's; nothing said about its end.
+    fn new(program: Option<u64>, own: bool, round: usize) -> Self {
+        Self {
+            program,
+            own,
+            forked: true,
+            round,
+            ending: None,
+        }
+    }
+
+    fn end(&mut self, time_ms: u64, outcome: Outcome) {
+        let (first_ms, before) = self.ending.unwrap_or((time_ms, outcome));
+        let outcome = match (before, outcome) {
+            (Outcome::Code(a), Outcome::Code(b)) if a != b => Outcome::Unknown,
+            // A crash is certain; the signal is the end of the whole process.
+            (_, Outcome::Signal(_)) => outcome,
+            _ => before,
+        };
+        self.ending = Some((first_ms, outcome));
+    }
 }
 
 /// Which of the kernel's events arrived. The kernel numbers every event it reports, without a
@@ -314,12 +342,7 @@ impl Recording {
 
     /// Tells that the recorder started the process `pid` itself: a root of the tree.
     pub fn begin(&mut self, pid: u32) {
-        let process = Process {
-            program: Some(0),
-            own: false,
-            forked: true,
-            round: self.waiting.round,
-        };
+        let process = Process::new(Some(0), false, self.waiting.round);
         self.processes.insert(pid, process);
     }
 
@@ -451,7 +474,7 @@ impl Recording {
                     .collect();
                 gone.sort_unstable();
                 gone.into_iter()
-                    .filter_map(|pid| self.ended(time_ms, pid, Outcome::Unknown))
+                    .filter_map(|pid| self.gone(time_ms, pid))
                     .collect()
             }
         }
@@ -470,11 +493,10 @@ impl Recording {
                 let before = self.processes.get(&pid).copied();
                 let seq = self.next();
                 self.starts += 1;
+                // Whatever was said about its end, it lives.
                 let process = Process {
-                    program: Some(seq),
-                    own: true,
                     forked: before.is_some_and(|p| p.forked),
-                    round: before.map_or(round, |p| p.round),
+                    ..Process::new(Some(seq), true, before.map_or(round, |p| p.round))
                 };
                 self.processes.insert(pid, process);
                 let (argv, argv_truncated) = capped(argv);
@@ -498,27 +520,32 @@ impl Recording {
                     return None;
                 }
                 // Otherwise an entry under this pid is an older process that vanished.
-                let old = self.ended(time_ms, child, Outcome::Unknown);
+                let old = self.gone(time_ms, child);
                 let program = self.processes.get(&parent).and_then(|p| p.program);
-                let process = Process {
-                    program,
-                    own: false,
-                    forked: true,
-                    round,
-                };
-                self.processes.insert(child, process);
+                self.processes
+                    .insert(child, Process::new(program, false, round));
                 old
             }
             Event::FailedFork { .. } => None,
-            Event::Exit { pid, code } => self.ended(time_ms, pid, Outcome::Code(code)),
-            Event::Crash { pid, signal } => self.ended(time_ms, pid, Outcome::Signal(signal)),
+            Event::Exit { pid, code } => {
+                let process = self.processes.get_mut(&pid)?;
+                process.end(time_ms, Outcome::Code(code));
+                None
+            }
+            Event::Crash { pid, signal } => {
+                let process = self.processes.get_mut(&pid)?;
+                process.end(time_ms, Outcome::Signal(signal));
+                None
+            }
         }
     }
 
-    /// Forgets the process `pid`; an exit record if it ran a program of its own.
-    fn ended(&mut self, time_ms: u64, pid: u32, outcome: Outcome) -> Option<Record> {
+    /// Forgets the process `pid`, which is gone by now; an exit record if it ran a program of
+    /// its own.
+    fn gone(&mut self, now_ms: u64, pid: u32) -> Option<Record> {
         let process = self.processes.remove(&pid)?;
         let start = process.program.filter(|_| process.own)?;
+        let (time_ms, outcome) = process.ending.unwrap_or((now_ms, Outcome::Unknown));
         Some(Record::Exit(Exit {
             seq: self.next(),
             time_ms,

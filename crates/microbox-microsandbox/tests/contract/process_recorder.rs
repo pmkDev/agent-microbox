@@ -331,7 +331,7 @@ fn the_pinned_kernel_runs_no_program_that_uses_the_32_bit_system_calls() {
 #[test]
 fn a_program_lives_until_its_last_thread_ends() {
     // Its main thread ends at once, which makes the process look like a zombie; another thread
-    // works for 3 more seconds. The recorder looks every second.
+    // works for 3 more seconds. The recorder looks ten times a second.
     let boxed = RecordedBox::start(true, &[("leaderless", &programs::leaderless())]);
     let task = "chmod +x leaderless; ./leaderless; echo $? > code";
     assert_eq!(boxed.agent(task).unwrap().exit_code, 0);
@@ -342,6 +342,94 @@ fn a_program_lives_until_its_last_thread_ends() {
     exits.retain(|e| e["start"] == start["seq"]);
     assert_eq!(exits.len(), 1, "{exits:?}");
     assert_eq!(exits[0]["outcome"]["code"], 7, "{exits:?}");
+}
+
+#[test]
+fn an_end_and_its_code_are_true_when_two_threads_race() {
+    // 500 runs each. The true end is what the shell sees.
+    let files: [(&str, &[u8]); 2] = [
+        ("two-exits", &programs::two_exits()),
+        ("exit-or-exec", &programs::exit_or_exec()),
+    ];
+    let boxed = RecordedBox::start(true, &files);
+    let task = "chmod +x two-exits exit-or-exec; for p in two-exits exit-or-exec; do i=0; \
+                while [ $i -lt 500 ]; do ./$p; echo $?; i=$((i+1)); done > $p.status; done";
+    assert_eq!(boxed.agent(task).unwrap().exit_code, 0);
+    let (starts, exits) = (boxed.records("start"), boxed.records("exit"));
+    let outcomes = |start: &Value| -> Vec<Value> {
+        let of_it = exits.iter().filter(|e| e["start"] == start["seq"]);
+        of_it.map(|e| e["outcome"].clone()).collect()
+    };
+    for (name, _) in files {
+        let runs = starts.iter().filter(|s| line(s) == format!("./{name}"));
+        let runs: Vec<&Value> = runs.collect();
+        let status = boxed.root(&format!("cat {name}.status"));
+        let status: Vec<u64> = status.lines().map(|l| l.parse().unwrap()).collect();
+        assert_eq!((runs.len(), status.len()), (500, 500));
+        let mut seen = BTreeSet::new();
+        for (run, &status) in runs.iter().zip(&status) {
+            seen.insert(status);
+            let outcomes = outcomes(run);
+            if status == 0 {
+                // It went on as another program: no end of its own, and that one's parent.
+                assert!(outcomes.is_empty(), "{run} did not end: {outcomes:?}");
+                let next = starts.iter().find(|s| s["parent"] == run["seq"]).unwrap();
+                assert_eq!(
+                    (line(next).as_str(), &next["replaced"]),
+                    ("/bin/true", &true.into())
+                );
+            } else {
+                assert_eq!(outcomes.len(), 1, "{run}");
+                let code = &outcomes[0]["code"];
+                assert!(
+                    outcomes[0] == "unknown" || *code == status,
+                    "{status}: {outcomes:?}"
+                );
+            }
+        }
+        assert_eq!(seen.len(), 2, "{name}: only {seen:?}, no race");
+    }
+    assert_eq!(boxed.end()["lost"], 0);
+}
+
+#[test]
+fn the_agent_cannot_use_up_the_pids_and_hitting_the_limit_hides_nothing() {
+    // It forks until the kernel refuses. The recorder has to look at thousands of processes
+    // ten times a second then, and still record what the agent starts.
+    let fill = br#"my $n = 0; my @children;
+while (defined(my $p = fork)) { if (!$p) { exec './waiting'; exit 1 } push @children, $p; }
+print scalar(@children), " processes, then: $!\n";
+for (1..10) { my $p = pop @children; kill 9, $p; waitpid $p, 0; }
+system('/bin/echo', "full $_") for 1..20;
+kill 9, @children;
+"#;
+    let files: [(&str, &[u8]); 2] = [("fill.pl", fill), ("waiting", &programs::waiting())];
+    let boxed = RecordedBox::start(true, &files);
+    let task = "chmod +x waiting; prlimit --nproc --noheadings --output SOFT,HARD; \
+                prlimit --nproc=8193:8193 true || echo cannot raise it; perl fill.pl; \
+                /bin/echo after";
+    let result = boxed.agent(&format!("({task}) > results 2>&1"));
+    assert_eq!(result.unwrap().exit_code, 0);
+    let results = boxed.root("cat results");
+    let limits = results.lines().next().unwrap().split_whitespace();
+    assert_eq!(limits.collect::<Vec<_>>(), ["8192", "8192"]);
+    assert!(results.contains("cannot raise it"));
+    let count = results
+        .lines()
+        .find_map(|l| l.split_once(" processes, then: "));
+    let (count, why) = count.unwrap();
+    assert_eq!(why, "Resource temporarily unavailable");
+    let count: u32 = count.parse().unwrap();
+    assert!((8_000..8_192).contains(&count), "{count}");
+
+    let end = boxed.end();
+    println!("{count} processes, {end}");
+    let lines: Vec<String> = boxed.records("start").iter().map(line).collect();
+    let while_full = lines.iter().filter(|l| l.starts_with("/bin/echo full"));
+    assert_eq!(while_full.count(), 20);
+    assert!(lines.iter().any(|l| l == "/bin/echo after"));
+    assert_eq!((&end["lost"], &end["left_running"]), (&0.into(), &0.into()));
+    boxed.assert_gapless();
 }
 
 #[test]

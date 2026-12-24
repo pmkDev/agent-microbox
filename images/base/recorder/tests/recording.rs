@@ -25,6 +25,13 @@ fn barrier(recording: &mut Recording, serial: u32, alive: &[u32], counted: u64) 
     recording.barrier(u64::from(serial) * 1000, text.as_bytes(), alive, counted)
 }
 
+/// What is recorded once nobody is alive any more, from the serial number `serial` on.
+fn all_gone(recording: &mut Recording, serial: u32) -> Vec<Record> {
+    (serial..serial + 3)
+        .flat_map(|serial| barrier(recording, serial, &[], 0))
+        .collect()
+}
+
 /// The processes of the fixture that were started by what recorded it.
 const FIXTURE: [u32; 2] = [20324, 20332];
 
@@ -90,7 +97,8 @@ fn fork(serial: u32, parent: u32, child: u32) -> String {
 #[test]
 fn a_script_with_nested_commands_yields_exactly_its_starts_with_parents_and_exits() {
     let mut recording = recording_of(&FIXTURE);
-    let records = feed(&mut recording, include_str!("fixtures/nested-script.audit"));
+    let mut records = feed(&mut recording, include_str!("fixtures/nested-script.audit"));
+    records.extend(all_gone(&mut recording, 72));
     let started = starts(&records);
     let seq_of = |first: &str, nth: usize| {
         started
@@ -237,8 +245,9 @@ fn a_parent_that_is_never_reported_is_unknown_not_guessed() {
     // Should the report come after all, the process is still the same one.
     let late = fork(24, 200, 201).replace("1.000", "23.000");
     assert_eq!(feed(&mut recording, &late), []);
-    let ended = feed(&mut recording, &exit(25, 201, 3));
-    assert_eq!(exits(&ended), [(2, Outcome::Code(3))]);
+    feed(&mut recording, &exit(25, 201, 3));
+    let ended = all_gone(&mut recording, 26);
+    assert!(exits(&ended).contains(&(2, Outcome::Code(3))), "{ended:?}");
 }
 
 #[test]
@@ -281,6 +290,52 @@ fn a_report_from_before_a_barrier_counts_even_if_it_had_to_wait() {
 }
 
 #[test]
+fn a_process_ends_only_when_it_is_gone() {
+    // One thread calls exit_group while another is in execve: only the first one ends, and the
+    // process goes on with the new program. Seen in the pinned kernel.
+    let mut recording = recording_of(&[200]);
+    let log = [
+        exec(1, RECORDER, 200, "two-threads"),
+        exit(2, 200, 7),
+        exec(3, 200, 200, "next"),
+        exit(4, 200, 0),
+    ]
+    .concat();
+    let mut records = feed(&mut recording, &log);
+    records.extend(all_gone(&mut recording, 5));
+    assert_eq!(starts(&records)[1], (2, Some(1), true, argv(&["next"])));
+    assert_eq!(exits(&records), [(2, Outcome::Code(0))]);
+    let Some(Record::Exit(ended)) = records.last() else {
+        panic!("{records:?}");
+    };
+    assert_eq!(
+        ended.time_ms, 1000,
+        "when it ended, not when that was certain"
+    );
+}
+
+#[test]
+fn an_exit_code_two_threads_disagree_about_is_unknown() {
+    // The kernel keeps the code of one of them, but reports both, in either order.
+    for (codes, outcome) in [
+        ([7, 9], Outcome::Unknown),
+        ([9, 7], Outcome::Unknown),
+        ([7, 7], Outcome::Code(7)),
+    ] {
+        let mut recording = recording_of(&[200]);
+        let log = [
+            exec(1, RECORDER, 200, "two-threads"),
+            exit(2, 200, codes[0]),
+            exit(3, 200, codes[1]),
+        ]
+        .concat();
+        let mut records = feed(&mut recording, &log);
+        records.extend(all_gone(&mut recording, 4));
+        assert_eq!(exits(&records), [(1, outcome)]);
+    }
+}
+
+#[test]
 fn a_killed_process_is_not_confused_with_the_next_one_that_has_its_pid() {
     // 201 is killed, which nobody reports. Its pid comes round again, and the new process
     // reports its start before its fork is reported.
@@ -303,6 +358,8 @@ fn a_killed_process_is_not_confused_with_the_next_one_that_has_its_pid() {
     ]
     .concat();
     records.extend(feed(&mut recording, &log));
+    records.extend(barrier(&mut recording, 11, &[200, 202], 0));
+    records.extend(barrier(&mut recording, 12, &[200, 202], 0));
     assert_eq!(starts(&records), [(5, Some(3), false, argv(&["next"]))]);
     assert_eq!(
         exits(&records),
