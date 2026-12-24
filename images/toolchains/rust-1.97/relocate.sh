@@ -3,7 +3,7 @@
 # and linker cargo needs to link a program and to build crates that hold C code. They need nothing
 # of the box's image but glibc. Runs in the build stage of the Dockerfile.
 #
-# Usage: relocate.sh <directory in the box>
+# Usage: relocate.sh <directory in the box> <component archive of the Rust release>...
 #
 # The C part is Debian's gcc and binutils under gcc/, laid out like a root filesystem: gcc finds
 # its own parts relative to itself, and headers, start files and libraries to link against below
@@ -16,6 +16,11 @@ home="$1"
 rust="$(rustc --print sysroot)"
 mkdir -p "$home"
 cp -a "$rust/bin" "$rust/lib" "$rust/share" "$home/"
+# An archive holds <archive>/<component>/, laid out like the toolchain, and an installer.
+for archive in "${@:2}"; do
+    tar -xzf "$archive" -C "$home" --strip-components=2 --no-same-owner --wildcards \
+        '*/*/bin/*' '*/*/share/*'
+done
 # They need a debugger, which the bundle has not.
 rm -f "$home"/bin/rust-gdb "$home"/bin/rust-gdbgui "$home"/bin/rust-lldb
 bring_libraries "$home" "$home/lib" "$home/bin" "$home/lib"
