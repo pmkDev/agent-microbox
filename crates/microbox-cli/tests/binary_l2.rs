@@ -1,6 +1,7 @@
 //! L2 smoke tests of the real `microbox` process on a host with KVM, the microsandbox runtime
 //! and `cosign`: one run per documented exit code that a run can end with there, each checked
-//! through its `--json` summary and event file. Fails without KVM (INV-01).
+//! through its `--json` summary and event file. Fails without KVM (INV-01). The recorded
+//! run also needs `sudo` without a password and a free port 8443.
 //!
 //! Exit codes covered elsewhere: 1 (`internal_error`), 2 (`usage`) and 3 (`preflight_failed`,
 //! impossible on a KVM host with the pinned runtime) by the L1 binary tests in `tests/cli.rs`;

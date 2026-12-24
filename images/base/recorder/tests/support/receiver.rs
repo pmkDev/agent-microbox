@@ -1,6 +1,6 @@
 //! A stand-in for the receiving side of `docs/process-recorder.md`: a TLS server on the
-//! loopback with its own test CA. Shared by the recorder's L1 tests and the L2 test of the
-//! microsandbox adapter.
+//! loopback with its own test CA. Shared by the recorder's L1 tests and the L2 tests of the
+//! microsandbox adapter (`contract`), of `run()` (`run_l2`) and of the CLI (`binary_l2`).
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
