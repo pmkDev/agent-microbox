@@ -96,6 +96,17 @@ unset dir
 EOF
 "#;
 
+/// Packages copy-in, run as root with the tar archive on stdin (INV-05). The host wrote the
+/// archive: only files and directories, no set-id bits, no paths that lead elsewhere. The agent
+/// owns the result and may change it; it is a copy. It lies outside the workspace, so that it never
+/// ends up in the patch.
+const COPY_IN_PACKAGES_SCRIPT: &str = "set -eu
+umask 022
+mkdir -p /opt/microbox/packages
+tar -x -o -f - -C /opt/microbox/packages
+if id agent >/dev/null 2>&1; then chown -R -h agent:agent /opt/microbox/packages; fi
+";
+
 /// The directory of `toolchain` in the box.
 pub fn toolchain_dir(toolchain: &Toolchain) -> String {
     format!("{TOOLCHAINS}/{}/{}", toolchain.name(), toolchain.version())
@@ -143,6 +154,7 @@ pub fn copy_in_command(what: CopyIn<'_>) -> GuestCommand {
                 .extend(["sh".to_owned(), toolchain_dir(toolchain)]);
             command
         }
+        CopyIn::Packages => shell(COPY_IN_PACKAGES_SCRIPT),
     }
 }
 

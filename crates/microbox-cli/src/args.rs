@@ -13,7 +13,7 @@ Usage:
   microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>]
                [--keepassxc-db <file>] [--secret-source <NAME>=<source>]...
                [--state-dir <dir>] [--image <name> | --dev-image <reference>]
-               [--toolchain <name>@<version>]... [--json]
+               [--toolchain <name>@<version>]... [--packages <folder>] [--json]
   microbox stop --all [--state-dir <dir>] [--json]
   microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
   microbox --help
@@ -24,6 +24,8 @@ amp-forwarder.
 --image picks a pinned, signature-verified image (default microbox-claude); --dev-image boots
 an unverified local image, warns, tags every event and is refused when CI is set.
 --toolchain copies a pinned, signature-verified toolchain into the box (e.g. python@3.13.18).
+--packages copies a folder of packages, which you have downloaded and checked, into the box as
+/opt/microbox/packages.
 --secret-source reads a policy secret from another source on this host (env:<VAR>,
 keepassxc:<entry>); --keepassxc-db names the database for keepassxc sources.
 Exit codes: docs/configuration.md.
@@ -137,6 +139,16 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
                     return Err(format!("`--toolchain` names `{}` twice", toolchain.name()));
                 }
                 policy.toolchains.push(toolchain);
+            }
+            "--packages" => {
+                if policy.packages.is_some() {
+                    return Err("give `--packages` at most once".to_owned());
+                }
+                let folder = value("--packages")?;
+                if folder.is_empty() {
+                    return Err("`--packages` needs a folder".to_owned());
+                }
+                policy.packages = Some(PathBuf::from(folder));
             }
             "--task" => task = Some(AgentCommand::new(value("--task")?)),
             "--profile" => {

@@ -35,6 +35,7 @@ pub enum ExecMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupHang {
     CopyInToolchain,
+    CopyInPackages,
     LoginState,
     CopyIn,
 }
@@ -98,6 +99,8 @@ pub enum Call {
     CopyIn,
     /// A toolchain bundle, `<name>@<version>`, with the bytes of its archive.
     CopyInToolchain(String, Vec<u8>),
+    /// The prepared packages, with the bytes of their archive.
+    CopyInPackages(Vec<u8>),
     Exec(AgentCommand),
     CollectPatch {
         limit_bytes: u64,
@@ -114,6 +117,7 @@ impl Call {
             Self::LoginState => "login_state".to_owned(),
             Self::CopyIn => "copy_in".to_owned(),
             Self::CopyInToolchain(toolchain, _) => format!("copy_in {toolchain}"),
+            Self::CopyInPackages(_) => "copy_in packages".to_owned(),
             Self::Exec(_) => "exec".to_owned(),
             Self::CollectPatch { .. } => "collect_patch".to_owned(),
             Self::RuntimeLog => "runtime_log".to_owned(),
@@ -319,6 +323,16 @@ impl SandboxRuntime for FakeRuntime {
             archive.read_to_end(&mut bytes).unwrap();
             self.record(Call::CopyInToolchain(toolchain.to_string(), bytes));
             if self.script.setup_hang == Some(SetupHang::CopyInToolchain) {
+                self.hang_until_destroyed(id);
+                return Err(RuntimeError::new("box destroyed during copy-in"));
+            }
+            return Ok(());
+        }
+        if what == CopyIn::Packages {
+            let mut bytes = Vec::new();
+            archive.read_to_end(&mut bytes).unwrap();
+            self.record(Call::CopyInPackages(bytes));
+            if self.script.setup_hang == Some(SetupHang::CopyInPackages) {
                 self.hang_until_destroyed(id);
                 return Err(RuntimeError::new("box destroyed during copy-in"));
             }

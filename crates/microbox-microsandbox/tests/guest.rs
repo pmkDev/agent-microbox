@@ -103,6 +103,23 @@ fn a_toolchain_is_unpacked_into_a_root_owned_directory_of_its_own() {
 }
 
 #[test]
+fn packages_are_unpacked_outside_the_workspace_for_the_agent() {
+    let cmd = copy_in_command(CopyIn::Packages);
+    assert_eq!(cmd.program, "/bin/sh");
+    assert_eq!(cmd.args.len(), 2, "{:?}", cmd.args);
+    let script = &cmd.args[1];
+    assert!(script.starts_with("set -eu\n"), "{script}");
+    for step in [
+        "tar -x -o -f - -C /opt/microbox/packages",
+        "chown -R -h agent:agent /opt/microbox/packages",
+    ] {
+        assert!(script.contains(step), "{step} missing: {script}");
+    }
+    // What is in the workspace would end up in the patch.
+    assert!(!script.contains("/workspace"), "{script}");
+}
+
+#[test]
 fn a_task_in_a_box_with_toolchains_still_is_one_argument_behind_the_entrypoint() {
     let task = AgentCommand::new("echo 'hi' && $(id)");
     let cmd = agent_command_with_toolchains(&task, None);

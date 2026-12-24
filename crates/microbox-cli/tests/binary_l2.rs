@@ -185,6 +185,25 @@ fn exit_11_toolchain_rejected_for_a_version_that_is_not_pinned() {
 }
 
 #[test]
+fn exit_12_packages_rejected_for_a_link_in_the_packages_folder() {
+    let dir = Dir::new("exit-12");
+    let packages = dir.0.join("packages");
+    std::fs::create_dir(&packages).unwrap();
+    std::os::unix::fs::symlink("/etc/hostname", packages.join("link")).unwrap();
+    let repo = repo(&dir, &[]);
+    let args = ["--task", "true", "--packages", packages.to_str().unwrap()];
+    let output = microbox_run(&dir, &repo, IMAGE, &args, &[]);
+    let summary = summary(&output, (12, "packages_rejected"));
+    let events = events(&summary);
+    let rejected = of_type(&events, "packages_rejected");
+    assert_eq!(rejected.len(), 1, "{events:?}");
+    let reason = rejected[0]["reason"].as_str().unwrap();
+    assert!(reason.contains("`link`"), "{reason}");
+    assert!(of_type(&events, "packages_copied").is_empty());
+    assert!(box_records(&dir).is_empty());
+}
+
+#[test]
 fn exit_5_limit_reached_when_a_silent_agent_passes_the_narrowed_idle_limit() {
     // INV-40: the idle limit counts from the last agent output; `sleep` prints nothing.
     let dir = Dir::new("idle");

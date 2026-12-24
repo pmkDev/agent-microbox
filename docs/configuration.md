@@ -233,6 +233,7 @@ Each limit is a key under `[limits]` in a profile or the project policy. Plain v
 | `idle` | duration | `5m` | host |
 | `egress_bytes_per_sec` | bytes per second | 10485760 (10 MiB/s) | runtime (rate limiter) |
 | `patch_bytes` | bytes | 1048576 (1 MiB) | host (patch validation) |
+| `packages_bytes` | bytes | 1073741824 (1 GiB) | host ([Prepared packages](#prepared-packages)) |
 | (no key) parallel boxes per host | count | 2 | host; no key, no flag |
 
 The defaults are the typed `Limits` struct, handed to the runtime with every box after the profiles' and project policy's `[limits]` are applied (see [Merging](#merging)). Raising a value above the one in force needs a non-empty `reason`; narrowing needs none. A value the runtime cannot express (more than 255 vCPUs, memory or disk beyond `u32` MiB) fails the box start with `internal_error`; it is never truncated.
@@ -270,6 +271,8 @@ Types, in the order a run normally writes them:
 | `toolchain_verified` | `toolchain` (`<name>@<version>`), `bundle` (the pinned `<repository>@sha256:<hex>`), `identity`, `issuer`: one per toolchain, before the box starts |
 | `toolchain_rejected` | `toolchain`, `reason`: a version that is not pinned, or a bundle that was refused. No box was started |
 | `toolchain_copied` | `toolchain`, `bytes` (size of the compressed archive), `duration_ms`: one per toolchain, once it is in the box |
+| `packages_rejected` | `reason`: the [packages folder](#prepared-packages) was refused. No box was started |
+| `packages_copied` | `files` (how many), `bytes` (their total size), `duration_ms`: the prepared packages are in the box |
 | `image_rejected` | `image` (as requested: pinned name or dev reference), `reason` |
 | `login_state_found` | `location` (`workspace` or `image`), `paths` (relative paths in the workspace, absolute guest paths in the image; at most 20, then `… and N more`): agent login state found before the agent ran (INV-24, see [Login state](#login-state)) |
 | `hook_result` | `hook` (`pre-start` or `on-violation`), `command` (argv), `origin` (`profile:<name>` or `project`), `trigger` (type of the event on stdin), `result` (`continue`, `block`, `failed` or `timeout`), `exit_code` (only when the hook exited normally), `reason` (stderr for `block`, a description otherwise; absent for `continue`), `duration_ms` |
@@ -291,7 +294,7 @@ Types, in the order a run normally writes them:
 
 `policy` holds `profiles` (merged profile names), `project_policy` (`{"commit": "<sha>"}` or `null`), `egress_allow` (list of `{host, reason, origin}`; `origin` is `profile:<name>` or `project`), only when a profile opens one `host_service` (`{port, upstream_ca, reason, origin}`, [Host service](#host-service)), `tls_interception` (bool), `secrets` (list of `{name, source, hosts, headers, reason, origin}`; references only, see [Secrets](#secrets); `[]` when none), and, only when set, `toolchains` (list of `{name, version, reason, origin}`; `origin` is `project`, or `caller` without a `reason`), `hooks` (`{"pre_start": [...], "on_violation": [...]}`, each a list of `{command, origin}`) and `limits` (see [Merging](#merging)).
 
-The event file is created before the policy is loaded; a run whose event file cannot be created or written starts no box and exits `internal_error`. A rejected policy is recorded as `run_finished` with status `policy_rejected` (there is no `run_started`, because there is no effective policy). A `--dev-image` in CI is refused before the policy is loaded, so that run has `image_rejected` and `run_finished` only. Preflight failures, rejected secrets, images and toolchains happen after `run_started` and are recorded as `run_finished` with their status.
+The event file is created before the policy is loaded; a run whose event file cannot be created or written starts no box and exits `internal_error`. A rejected policy is recorded as `run_finished` with status `policy_rejected` (there is no `run_started`, because there is no effective policy). A `--dev-image` in CI is refused before the policy is loaded, so that run has `image_rejected` and `run_finished` only. Preflight failures, rejected secrets, images, toolchains and packages happen after `run_started` and are recorded as `run_finished` with their status.
 
 ```json
 {"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:00.123Z","type":"run_started","policy":{"profiles":["offline"],"project_policy":null,"egress_allow":[],"tls_interception":false,"secrets":[]},"cli_version":"0.1.0","pinned_runtime_version":"0.8.4"}
@@ -316,10 +319,11 @@ Part of the public interface: numbers never change, new codes are only added. `-
 | 9 | `image_rejected` | The image was refused (INV-02): the name has no pinned digest in this build, its cosign signature identity is not this repository's `images.yml` on `main` (unsigned, wrongly signed, `cosign` missing or failing), or `--dev-image` was given while `CI` is set. An `image_rejected` event names the image and the reason. No box was started. |
 | 10 | `login_state_found` | Agent login state was found (INV-24): in the workspace copy (no box was started) or in the image (the box was destroyed before the workspace was copied in and before the agent ran). A `login_state_found` event names location and paths. |
 | 11 | `toolchain_rejected` | A toolchain was refused (INV-04): its version has no pinned bundle in this build (the error lists the available ones), or its bundle has a wrong signature identity or digest, or cannot be fetched. A `toolchain_rejected` event names the toolchain and the reason. No box was started. |
+| 12 | `packages_rejected` | The [packages folder](#prepared-packages) was refused (INV-05): it is missing or not a directory, it holds a link or a special file, it changed while it was copied, or it is larger than `packages_bytes`. A `packages_rejected` event names the entry and the reason. No box was started. |
 
 ### Login state
 
-No interactive login or long-lived credential file of an agent or the tools it drives may enter a box (INV-24). Checked on every run, with the rules of `images/check-no-login-state.sh` (module `login_state`):
+No interactive login or long-lived credential file of an agent or the tools it drives may enter a box (INV-24). Checked in the workspace copy and the image on every run (not in [prepared packages](#prepared-packages), whose content is the caller's responsibility), with the rules of `images/check-no-login-state.sh` (module `login_state`):
 
 - Files, at any depth: `.claude/.credentials.json`, `.codex/auth.json`, `.config/gh/hosts.yml`, `.git-credentials`, `.netrc`, `.docker/config.json`, `.config/gcloud/credentials.db`, `.config/gcloud/application_default_credentials.json`, `.aws/credentials`, and every file below `.anthropic/` or `.config/anthropic/`. Links with these names count too and are never followed.
 - Configs with account data: `.claude.json` holding `"oauthAccount"`, `"primaryApiKey"`, `"apiKey"` or `"customApiKeyResponses"`; `.npmrc` holding `_authToken`, `_auth` or `_password`.
@@ -332,7 +336,7 @@ The **workspace copy** (the clean worktree of the base commit; its top-level `.g
 microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>]
              [--keepassxc-db <file>] [--secret-source <NAME>=<source>]... [--state-dir <dir>]
              [--image <name> | --dev-image <reference>]
-             [--toolchain <name>@<version>]... [--json]
+             [--toolchain <name>@<version>]... [--packages <folder>] [--json]
 microbox stop --all [--state-dir <dir>] [--json]
 microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
 microbox --help
@@ -354,6 +358,7 @@ microbox --help
 | `--image <name>` | The pinned image to boot (default `microbox-claude`); see [Images](#images). The name must not be empty or start with `-`. |
 | `--dev-image <reference>` | Boot a local, unverified image instead (any reference, a tag is fine; same value rules). Mutually exclusive with `--image`. Prints a loud warning on stderr, tags every event of the run with `"dev_image": true`, and is refused with `image_rejected` (exit 9) whenever the `CI` environment variable is set, whatever its value (empty included). |
 | `--toolchain <name>@<version>` | Copy this toolchain into the box; repeatable, once per name. See [Toolchains](#toolchains). |
+| `--packages <folder>` | Copy this folder of packages, which you have downloaded and checked, into the box; at most once. See [Prepared packages](#prepared-packages). |
 | `--json` | Print a one-line JSON summary on stdout instead of the human output (a few lines on stderr: the result, the event file, the patch file). |
 
 The `--json` summary:
@@ -362,7 +367,7 @@ The `--json` summary:
 {"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","status":"preflight_failed","exit_code":3,"events_file":".microbox-runs/20261201T221500Z-3f9a0c1d2e4b5a69.jsonl","patch_file":null,"error":"KVM is not available: ..."}
 ```
 
-`status` is one of `succeeded`, `policy_rejected`, `preflight_failed`, `hook_blocked`, `agent_failed`, `limit_reached`, `patch_rejected`, `image_rejected`, `login_state_found`, `toolchain_rejected`, `internal_error`. `error` is `null` on success. `events_file` is `null` only when no event file could be created. `patch_file` is the validated patch, or `null` for an empty diff (a successful, empty result) and for every unsuccessful run. The patch is validated against the effective `patch_bytes` limit (default 1 MiB, narrowable or raisable with a `reason` in `[limits]`). The CLI only writes the patch file; it never applies it.
+`status` is one of `succeeded`, `policy_rejected`, `preflight_failed`, `hook_blocked`, `agent_failed`, `limit_reached`, `patch_rejected`, `image_rejected`, `login_state_found`, `toolchain_rejected`, `packages_rejected`, `internal_error`. `error` is `null` on success. `events_file` is `null` only when no event file could be created. `patch_file` is the validated patch, or `null` for an empty diff (a successful, empty result) and for every unsuccessful run. The patch is validated against the effective `patch_bytes` limit (default 1 MiB, narrowable or raisable with a `reason` in `[limits]`). The CLI only writes the patch file; it never applies it.
 
 Before a run starts its box it destroys leftovers of earlier runs (INV-23, INV-42): boxes whose run ended without destroying them (crash, kill, failed destroy), and boxes the runtime still holds host-side state for although no live process owns them (a CLI killed after the box started but before it was recorded; with microsandbox: a box runtime home `<microsandbox home>/mb/<id>` whose lock file `mb/<id>.lock` nobody holds). A leftover that cannot be destroyed, or a runtime that cannot list its leftovers, fails the run with `internal_error` before any box starts. The run's workspace worktree is removed on every exit path in the process (success, agent failure, limit, error, panic); a run holds the lock file `<worktrees dir>/<run_id>.lock` while its worktree exists, and the next run removes worktrees named like a run id whose lock nobody holds (a killed CLI) and unregisters them from the repository. Toolchain bundles a killed run was fetching (`<state-dir>/toolchains/<run_id>`) are removed the same way.
 
@@ -427,6 +432,23 @@ A run can ask for language toolchains by name and **exact** version (INV-04, [AD
 ```
 
 Today it pins `python@3.13.18`. How a bundle is added and reviewed: [images/README.md](../images/README.md#toolchain-bundles).
+
+## Prepared packages
+
+`--packages <folder>` copies a folder of packages into the box, where the agent installs from it offline (INV-05). Without it the box gets none. Only the caller of a run can name the folder; neither a profile nor a project policy has a key for it.
+
+- **You are responsible for the content.** Check every file against the lockfile before the run, and let nobody else write to the folder from that check until the run has started its box. microbox does not look at what the packages hold, neither for malicious code nor for [login state](#login-state): whatever is in the folder, the agent can read.
+- **What is copied:** regular files and directories, with their names, contents and executable bit. Owners, times and other permissions are not. The folder itself is only read.
+- **What is refused** (`packages_rejected`, exit 12, before a box starts): a symbolic link, also one that stays in the folder, or as the folder itself; a file with more than one hard link; any special file; a path over 4000 bytes; a file that cannot be read or changes its size meanwhile. A cache that shares files through hard links must be copied first, for example with `cp -R`.
+- **Size:** at most `packages_bytes` ([Default limits](#default-limits)), measured as the tar archive microbox makes of the folder: each file rounded up to 512 bytes, plus 512 bytes or more per file and directory. The archive takes that space below `--state-dir` until it is in the box. The event `packages_copied` counts the bytes of the files alone.
+- **In the box:** `/opt/microbox/packages`, owned by the agent, which may change its copy. It is outside the workspace, so it never ends up in the patch. The copy counts towards the `setup` limit and the box disk.
+
+No tool looks there by itself. The task or the repository's own configuration names the folder:
+
+```sh
+microbox run --toolchain python@3.13.18 --packages ./wheels \
+  --task "python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --no-index --find-links /opt/microbox/packages -r requirements.txt && ..."
+```
 
 ## Patch rules
 

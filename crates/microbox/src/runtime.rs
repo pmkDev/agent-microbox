@@ -91,6 +91,9 @@ pub enum CopyIn<'a> {
     /// owned by root and not writable by the agent, whose `bin` is on the agent's `PATH`
     /// (INV-04, ADR-0013).
     Toolchain(&'a Toolchain),
+    /// Prepared packages, a tar archive of regular files and directories: unpacked into a
+    /// directory outside the workspace, owned by the agent (INV-05).
+    Packages,
 }
 
 /// Result of running the agent command inside the box.

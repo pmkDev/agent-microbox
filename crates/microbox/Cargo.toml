@@ -8,6 +8,10 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Opens a prepared packages folder without following links (INV-05); the standard library cannot
+# open a file relative to an open directory. Already in the tree through the microsandbox SDK,
+# same version: no new crate.
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # Checks a fetched toolchain bundle against its pinned digest (ADR-0013). Already in the tree

@@ -8,8 +8,9 @@ use std::time::Duration;
 ///
 /// Resource limits (vCPU, memory, disk, egress bandwidth) are handed to the runtime in
 /// [`crate::BoxSpec`]. Setup, wall-clock and idle limits are enforced by the host: hitting any
-/// of them destroys the box and the run yields no patch. `patch_bytes` bounds the patch, and
-/// `parallel_boxes` bounds the boxes running on this host at once (further runs wait).
+/// of them destroys the box and the run yields no patch. `patch_bytes` bounds the patch,
+/// `packages_bytes` the prepared packages, and `parallel_boxes` the boxes running on this host at
+/// once (further runs wait).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// Virtual CPUs of the box.
@@ -29,6 +30,8 @@ pub struct Limits {
     pub egress_bytes_per_sec: u64,
     /// Largest patch accepted, in bytes.
     pub patch_bytes: u64,
+    /// Largest folder of prepared packages accepted, in bytes of the tar archive made of it.
+    pub packages_bytes: u64,
     /// Boxes that may run on this host at once. Zero is treated as one.
     pub parallel_boxes: u32,
 }
@@ -37,8 +40,8 @@ const MIB: u64 = 1024 * 1024;
 
 impl Default for Limits {
     /// The spec defaults: 2 vCPU, 4 GB RAM, 5 GB box disk, 10 min setup, 30 min wall clock,
-    /// 5 min idle, 10 MB/s egress, 1 MB patch, 2 parallel boxes per host. "MB" and "GB" are
-    /// binary here.
+    /// 5 min idle, 10 MB/s egress, 1 MB patch, 2 parallel boxes per host; and 1 GB of prepared
+    /// packages. "MB" and "GB" are binary here.
     fn default() -> Self {
         Self {
             vcpus: 2,
@@ -49,6 +52,7 @@ impl Default for Limits {
             idle: Duration::from_secs(5 * 60),
             egress_bytes_per_sec: 10 * MIB,
             patch_bytes: MIB,
+            packages_bytes: 1024 * MIB,
             parallel_boxes: 2,
         }
     }

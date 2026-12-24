@@ -13,6 +13,7 @@ mod limits;
 mod login_state;
 mod outcome;
 mod owner_lock;
+mod packages;
 mod patch;
 mod policy;
 mod preflight;
@@ -42,6 +43,7 @@ pub use login_state::{
 };
 pub use outcome::{ExitCode, RunOutcome, RunStatus};
 pub use owner_lock::OwnerLock;
+pub use packages::PackagesRejection;
 pub use patch::{
     DEFAULT_PATCH_LIMIT_BYTES, PatchRejection, RejectReason, UntrustedPatch, ValidatedPatch,
     Violation, validate_patch,

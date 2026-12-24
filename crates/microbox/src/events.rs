@@ -104,6 +104,15 @@ pub(crate) enum Event {
         bytes: u64,
         duration_ms: u64,
     },
+    /// The packages folder was refused; no box was started (INV-05).
+    PackagesRejected { reason: String },
+    /// The prepared packages were copied into the box.
+    PackagesCopied {
+        files: u64,
+        /// Total size of the files.
+        bytes: u64,
+        duration_ms: u64,
+    },
     /// The patch from the box broke a patch rule; names every reason and path (INV-32).
     PatchRejected { violations: Vec<Violation> },
     /// A request the runtime refused, parsed from its log (INV-50).
@@ -184,6 +193,8 @@ impl Event {
             Event::ToolchainVerified { .. } => "toolchain_verified",
             Event::ToolchainRejected { .. } => "toolchain_rejected",
             Event::ToolchainCopied { .. } => "toolchain_copied",
+            Event::PackagesRejected { .. } => "packages_rejected",
+            Event::PackagesCopied { .. } => "packages_copied",
             Event::Denial(_) => "denial",
             Event::EgressAllowed(_) => "egress_allowed",
             Event::SecretViolation(_) => "secret_violation",
