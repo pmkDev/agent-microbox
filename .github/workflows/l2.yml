@@ -109,7 +109,7 @@ jobs:
 
   run-l2:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 150
     # pull-requests: write only to post the failure tail as a PR comment (same-repo PRs).
     # The orchestrating agent cannot read Actions logs. No secrets are used in this workflow.
     permissions:
@@ -168,7 +168,24 @@ jobs:
           MICROBOX_L2_EVENTS_OUT: ${{ runner.temp }}/l2-events
         run: |
           set -o pipefail
-          cargo test --locked -p microbox-microsandbox --features l2 --test run_l2 -- --nocapture --test-threads=1 2>&1 | tee -a "$RUNNER_TEMP/l2.log"
+          cargo test --locked -p microbox-microsandbox --features l2 --test run_l2 -- --nocapture --test-threads=1 --skip measure_ 2>&1 | tee -a "$RUNNER_TEMP/l2.log"
+
+      # Temporary: numbers for docs/limits.md (#41).
+      - name: Measure two large Rust builds
+        if: success() || failure()
+        env:
+          MICROBOX_L2_TOOLCHAINS: ${{ runner.temp }}/l2-toolchains
+        run: |
+          set -euo pipefail
+          df -h /
+          mkdir "$RUNNER_TEMP/measure" && cd "$RUNNER_TEMP/measure"
+          git clone --quiet --depth 1 https://github.com/pmkDev/agent-microbox-platform
+          git clone --quiet --depth 1 "file://$GITHUB_WORKSPACE" agent-microbox
+          for repo in agent-microbox-platform agent-microbox; do
+            (cd "$repo" && rm -rf .git .cargo && mkdir .cargo && RUSTUP_TOOLCHAIN=stable cargo vendor --locked vendor > .cargo/config.toml 2> vendor.log
+             git init -q && git add -A -f && git -c user.name=t -c user.email=t@invalid commit -q -m base)
+            (cd "$GITHUB_WORKSPACE" && MICROBOX_MEASURE="$RUNNER_TEMP/measure/$repo" cargo test --locked -p microbox-microsandbox --features l2 --test run_l2 -- --nocapture --exact measure_a_large_rust_build) || true
+          done
 
       # INV-22: the event files are summarised and uploaded only when no dummy secret value
       # is in any of them.

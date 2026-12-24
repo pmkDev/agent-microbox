@@ -858,3 +858,45 @@ fn cosign_fetches_a_published_image_by_its_digest() {
         blob(layer["digest"].as_str().unwrap());
     }
 }
+
+/// Temporary, for the numbers in docs/limits.md (#41): builds the repository `MICROBOX_MEASURE`,
+/// its crates vendored, and prints what the box needed.
+#[test]
+fn measure_a_large_rust_build() {
+    let (toolchains, supply) = local_bundles();
+    let rust = toolchains.into_iter().find(|t| t.name() == "rust").unwrap();
+    let repo = PathBuf::from(std::env::var_os("MICROBOX_MEASURE").unwrap());
+    let dir = Dir::new("measure");
+    let task = r#"
+        exec 2>&1
+        used() { df -m / | awk 'NR == 2 { print $3 }'; }
+        start=$(used); echo "$start" > /tmp/disk; : > /tmp/mem
+        ( while sleep 1; do
+            awk '/^MemTotal/ { t = $2 } /^MemAvailable/ { print int((t - $2) / 1024) }' /proc/meminfo >> /tmp/mem
+            used >> /tmp/disk
+        done ) &
+        sampler=$!
+        step() {
+            name=$1; shift; : > /tmp/mem; from=$(date +%s)
+            "$@"; code=$?
+            echo "$name: exit $code, $(( $(date +%s) - from )) s, peak memory $(sort -n /tmp/mem | tail -1) MiB," \
+                "disk $(( $(used) - start )) MiB more, target $(du -sm target | cut -f1) MiB" >> measured.txt
+        }
+        df -m / >> measured.txt; free -m >> measured.txt; du -sm /opt/microbox vendor >> measured.txt
+        step build cargo test --offline --locked --workspace --no-run
+        step clippy cargo clippy --offline --locked --workspace --all-targets
+        kill $sampler
+        echo "highest disk use $(sort -n /tmp/disk | tail -1) MiB, before the build $start MiB" >> measured.txt
+        dmesg 2>/dev/null | grep -i 'out of memory' >> measured.txt
+        exit 0"#;
+    let mut request = request_in(&dir.0, &repo, task, &[]);
+    request.toolchains = supply;
+    request.policy.toolchains = vec![rust];
+    request.limits.disk_mib = 20 * 1024;
+    request.limits.wall_clock = std::time::Duration::from_secs(45 * 60);
+    let outcome = run_l2(request);
+    println!("MEASURED {}", repo.display());
+    for line in added_lines(&outcome, "measured.txt") {
+        println!("MEASURED {line}");
+    }
+}
