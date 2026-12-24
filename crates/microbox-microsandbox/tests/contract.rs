@@ -15,6 +15,8 @@
 
 #[path = "contract/process_recorder.rs"]
 mod process_recorder;
+#[path = "contract/toolchain_bundle.rs"]
+mod toolchain_bundle;
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, TcpListener, UdpSocket};
