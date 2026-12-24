@@ -6,119 +6,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-const CHANGES_SCRIPT: &str = ".github/scripts/image-changes.sh";
+mod workflow_support;
+use workflow_support::{
+    Repo, block, field, read, run_script, workflows_that_report_as, workspace_root,
+};
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-/// A git repository in a temporary directory, removed on drop.
-struct Repo(PathBuf);
-
-impl Drop for Repo {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-impl Repo {
-    /// A repository on `main` whose first commit holds `files`.
-    fn new(files: &[&str]) -> Repo {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("microbox-images-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("work")).unwrap();
-        let repo = Repo(dir);
-        repo.git(&["init", "--quiet", "--initial-branch=main"]);
-        for file in files {
-            repo.write(file, "base\n");
-        }
-        repo.commit("base");
-        repo
-    }
-
-    fn work(&self) -> PathBuf {
-        self.0.join("work")
-    }
-
-    fn git(&self, args: &[&str]) {
-        self.git_in(&self.work(), args);
-    }
-
-    fn git_in(&self, dir: &Path, args: &[&str]) {
-        let status = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args([
-                "-c",
-                "user.name=test",
-                "-c",
-                "user.email=test@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "-c",
-                "core.hooksPath=/dev/null",
-            ])
-            .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .status()
-            .unwrap();
-        assert!(status.success(), "git {args:?} failed");
-    }
-
-    fn write(&self, file: &str, content: &str) {
-        let path = self.work().join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
-
-    fn commit(&self, message: &str) {
-        self.git(&["add", "--all"]);
-        self.git(&["commit", "--quiet", "--allow-empty", "-m", message]);
-    }
-
-    /// What `actions/checkout` gives a pull request: the merge of the branch, changed by
-    /// `change`, into `main`.
-    fn pull_request(&self, change: impl FnOnce(&Repo)) {
-        self.git(&["checkout", "--quiet", "-b", "change"]);
-        change(self);
-        self.commit("change");
-        self.git(&["checkout", "--quiet", "main"]);
-        self.git(&["merge", "--quiet", "--no-ff", "-m", "merge", "change"]);
-    }
-
-    /// The script's `images` output for this checkout.
-    fn images(&self, event: &str, base: &str) -> String {
-        let output = self.0.join("output");
-        let _ = fs::remove_file(&output);
-        let done = Command::new("sh")
-            .arg(workspace_root().join(CHANGES_SCRIPT))
-            .current_dir(self.work())
-            .env("GITHUB_EVENT_NAME", event)
-            .env("GITHUB_BASE_REF", base)
-            .env("GITHUB_OUTPUT", &output)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .unwrap();
-        assert!(
-            done.status.success(),
-            "{CHANGES_SCRIPT}: {}",
-            String::from_utf8_lossy(&done.stderr)
-        );
-        let written = fs::read_to_string(output).unwrap();
-        written
-            .trim_end()
-            .strip_prefix("images=")
-            .unwrap_or_else(|| panic!("unexpected output: {written:?}"))
-            .to_string()
-    }
+/// The `images` output of the look at the changed files, for this checkout.
+fn images(repo: &Repo, event: &str, base: &str) -> String {
+    repo.output(".github/scripts/image-changes.sh", "images", event, base)
 }
 
 const FILES: &[&str] = &[
@@ -136,7 +33,7 @@ fn a_pull_request_that_touches_no_image_file_builds_nothing() {
         r.write("README.md", "changed\n");
         r.write("crates/microbox/src/lib.rs", "changed\n");
     });
-    assert_eq!(repo.images("pull_request", "main"), "false");
+    assert_eq!(images(&repo, "pull_request", "main"), "false");
 }
 
 #[test]
@@ -158,7 +55,7 @@ fn a_pull_request_that_touches_an_image_file_builds() {
             r.write(file, "changed\n");
             r.write("README.md", "changed\n");
         });
-        assert_eq!(repo.images("pull_request", "main"), "true", "{file}");
+        assert_eq!(images(&repo, "pull_request", "main"), "true", "{file}");
     }
 }
 
@@ -166,11 +63,11 @@ fn a_pull_request_that_touches_an_image_file_builds() {
 fn a_file_moved_out_of_or_deleted_from_the_images_builds() {
     let repo = Repo::new(FILES);
     repo.pull_request(|r| r.git(&["mv", "images/base/Dockerfile", "Dockerfile"]));
-    assert_eq!(repo.images("pull_request", "main"), "true", "moved");
+    assert_eq!(images(&repo, "pull_request", "main"), "true", "moved");
 
     let repo = Repo::new(FILES);
     repo.pull_request(|r| r.git(&["rm", "--quiet", "images/base/Dockerfile"]));
-    assert_eq!(repo.images("pull_request", "main"), "true", "deleted");
+    assert_eq!(images(&repo, "pull_request", "main"), "true", "deleted");
 }
 
 #[test]
@@ -185,7 +82,11 @@ fn every_event_but_a_pull_request_into_main_builds() {
         ("pull_request", "change"),
         ("pull_request", ""),
     ] {
-        assert_eq!(repo.images(event, base), "true", "{event:?} into {base:?}");
+        assert_eq!(
+            images(&repo, event, base),
+            "true",
+            "{event:?} into {base:?}"
+        );
     }
 }
 
@@ -195,73 +96,34 @@ fn a_checkout_that_does_not_show_the_change_builds() {
     let repo = Repo::new(FILES);
     repo.write("README.md", "changed\n");
     repo.commit("on top");
-    assert_eq!(repo.images("pull_request", "main"), "true", "no merge");
+    assert_eq!(images(&repo, "pull_request", "main"), "true", "no merge");
 
     // A merge that changes no file at all.
     let repo = Repo::new(FILES);
     repo.pull_request(|_| {});
-    assert_eq!(repo.images("pull_request", "main"), "true", "empty");
+    assert_eq!(images(&repo, "pull_request", "main"), "true", "empty");
 
     // A shallow checkout without the merge's parents.
     let repo = Repo::new(FILES);
     repo.pull_request(|r| r.write("README.md", "changed\n"));
-    let shallow = Repo(repo.0.join("shallow"));
-    fs::create_dir_all(&shallow.0).unwrap();
-    let url = format!("file://{}", repo.work().canonicalize().unwrap().display());
-    shallow.git_in(&shallow.0, &["clone", "--quiet", "--depth=1", &url, "work"]);
-    assert_eq!(shallow.images("pull_request", "main"), "true", "shallow");
+    assert_eq!(
+        images(&repo.shallow(), "pull_request", "main"),
+        "true",
+        "shallow"
+    );
 }
 
 const WORKFLOW: &str = ".github/workflows/images.yml";
 
-fn read(relative: &str) -> String {
-    fs::read_to_string(workspace_root().join(relative))
-        .unwrap_or_else(|e| panic!("cannot read {relative}: {e}"))
-}
-
-fn indent(line: &str) -> usize {
-    line.len() - line.trim_start().len()
-}
-
-/// The lines nested below the line `header` (given with its indentation), without comments
-/// and blank lines.
-fn block<'a>(lines: &[&'a str], header: &str) -> Vec<&'a str> {
-    let start = lines
-        .iter()
-        .position(|l| *l == header)
-        .unwrap_or_else(|| panic!("no line {header:?}"));
-    lines[start + 1..]
-        .iter()
-        .copied()
-        .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
-        .take_while(|l| indent(l) > indent(header))
-        .collect()
-}
-
 fn job(id: &str) -> Vec<String> {
-    let workflow = read(WORKFLOW);
-    let lines: Vec<&str> = workflow.lines().collect();
-    block(&lines, &format!("  {id}:"))
-        .into_iter()
-        .map(str::to_string)
-        .collect()
-}
-
-/// The job's own `key: value` line.
-fn field(job: &[String], key: &str) -> Option<String> {
-    job.iter()
-        .find_map(|l| l.strip_prefix(&format!("    {key}: ")))
-        .map(str::to_string)
+    workflow_support::job(WORKFLOW, id)
 }
 
 #[test]
 fn the_check_passes_only_for_built_images_or_a_justified_skip() {
     let gate = job("images");
     let lines: Vec<&str> = gate.iter().map(String::as_str).collect();
-    let script = block(&lines, "        run: |")
-        .iter()
-        .map(|l| format!("{}\n", l.trim_start()))
-        .collect::<String>();
+    let script = run_script(&gate);
     let env: Vec<&str> = block(&lines, "        env:")
         .iter()
         .map(|l| l.trim())
@@ -496,19 +358,5 @@ fn a_job_that_runs_on_pull_requests_can_only_read_and_cannot_hide_a_failure() {
 
 #[test]
 fn no_other_job_reports_under_the_name_of_the_check() {
-    let mut found = Vec::new();
-    for entry in fs::read_dir(workspace_root().join(".github/workflows")).unwrap() {
-        let path = entry.unwrap().path();
-        let file = path.file_name().unwrap().to_string_lossy().to_string();
-        let text = fs::read_to_string(&path).unwrap();
-        let jobs = text.lines().skip_while(|l| *l != "jobs:").skip(1);
-        for line in jobs {
-            let id = indent(line) == 2 && line.trim() == "images:";
-            let name = indent(line) == 4 && line.trim() == "name: images";
-            if id || name {
-                found.push(file.clone());
-            }
-        }
-    }
-    assert_eq!(found, ["images.yml"]);
+    assert_eq!(workflows_that_report_as("images"), ["images.yml"]);
 }

@@ -19,7 +19,13 @@
 # a short summary of each run to the job summary and upload the files, after
 # checking that no dummy secret value is in them (.github/scripts/l2-events.sh).
 #
-# pull-requests: write (each job): only to post the tail of a failed job's log as
+# The jobs named contract, run-l2 and binary-l2 are the required checks (ticket #45). Each
+# judges its box run, the job <name>-boxes, instead of being it, because GitHub counts a
+# skipped required check as passed: it passes for a good run, and for a skipped one only when
+# the pull request changes nothing but text and images (.github/scripts/box-changes.sh,
+# AGENTS.md). main always runs the boxes.
+#
+# pull-requests: write (each -boxes job): only to post the tail of a failed job's log as
 # a PR comment (.github/scripts/pr-failure-comment.sh), because the orchestrating
 # agent cannot read Actions logs. Kept by owner decision: L2 uses no secrets
 # (dummy values only), the step runs only on failure and only for same-repository
@@ -43,7 +49,30 @@ env:
   MSB_VERSION: "0.8.4"
 
 jobs:
-  contract:
+  # Whether this run needs the boxes: `false` only for a pull request into main that changes
+  # nothing but text and images.
+  l2-changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      boxes: ${{ steps.changes.outputs.boxes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge commit of a pull request and its base.
+          fetch-depth: 2
+
+      - name: What changed
+        id: changes
+        run: sh .github/scripts/box-changes.sh
+
+  # `!cancelled()`: when the look at the changes fails, this runs.
+  contract-boxes:
+    needs: l2-changes
+    if: "!cancelled() && needs.l2-changes.outputs.boxes != 'false'"
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # pull-requests: write only to post the failure tail as a PR comment (same-repo PRs).
@@ -107,7 +136,9 @@ jobs:
             exit 1
           fi
 
-  run-l2:
+  run-l2-boxes:
+    needs: l2-changes
+    if: "!cancelled() && needs.l2-changes.outputs.boxes != 'false'"
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # pull-requests: write only to post the failure tail as a PR comment (same-repo PRs).
@@ -205,7 +236,9 @@ jobs:
             exit 1
           fi
 
-  binary-l2:
+  binary-l2-boxes:
+    needs: l2-changes
+    if: "!cancelled() && needs.l2-changes.outputs.boxes != 'false'"
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # pull-requests: write only to post the failure tail as a PR comment (same-repo PRs).
@@ -300,3 +333,52 @@ jobs:
             echo "::error::a microbox sandbox directory survived the binary L2 tests (INV-23)"
             exit 1
           fi
+
+  # The required checks.
+  contract:
+    needs: [l2-changes, contract-boxes]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The boxes ran and passed, or were not needed
+        env:
+          CHANGES: ${{ needs.l2-changes.result }}
+          BOXES: ${{ needs.l2-changes.outputs.boxes }}
+          RUN: ${{ needs.contract-boxes.result }}
+        run: |
+          echo "changes: $CHANGES, boxes needed: $BOXES, box run: $RUN"
+          [ "$RUN" = success ] || [ "$CHANGES $BOXES $RUN" = "success false skipped" ]
+
+  run-l2:
+    needs: [l2-changes, run-l2-boxes]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The boxes ran and passed, or were not needed
+        env:
+          CHANGES: ${{ needs.l2-changes.result }}
+          BOXES: ${{ needs.l2-changes.outputs.boxes }}
+          RUN: ${{ needs.run-l2-boxes.result }}
+        run: |
+          echo "changes: $CHANGES, boxes needed: $BOXES, box run: $RUN"
+          [ "$RUN" = success ] || [ "$CHANGES $BOXES $RUN" = "success false skipped" ]
+
+  binary-l2:
+    needs: [l2-changes, binary-l2-boxes]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The boxes ran and passed, or were not needed
+        env:
+          CHANGES: ${{ needs.l2-changes.result }}
+          BOXES: ${{ needs.l2-changes.outputs.boxes }}
+          RUN: ${{ needs.binary-l2-boxes.result }}
+        run: |
+          echo "changes: $CHANGES, boxes needed: $BOXES, box run: $RUN"
+          [ "$RUN" = success ] || [ "$CHANGES $BOXES $RUN" = "success false skipped" ]
