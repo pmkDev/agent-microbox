@@ -426,7 +426,7 @@ A run can ask for language toolchains by name and **exact** version (INV-04, [AD
 {"commit": "<sha>", "toolchains": {"python": {"3.13.18": "ghcr.io/pmkdev/microbox-toolchain-python@sha256:<64 hex>"}}}
 ```
 
-The file pins nothing until `images.yml` has published the first bundle on `main`. How a bundle is added and reviewed: [images/README.md](../images/README.md#toolchain-bundles).
+Today it pins `python@3.13.18`. How a bundle is added and reviewed: [images/README.md](../images/README.md#toolchain-bundles).
 
 ## Patch rules
 

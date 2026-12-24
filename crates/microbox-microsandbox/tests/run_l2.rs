@@ -743,8 +743,8 @@ fn a_bundle_that_only_lacks_our_signature_is_refused_by_the_real_signature_check
 
 #[test]
 fn cosign_fetches_a_published_image_by_its_digest() {
-    // The fetch every bundle takes, against the registry, with the published microbox-base
-    // until a bundle is published: the blob under the pinned digest is the manifest, and every
+    // The fetch every bundle takes, against the registry, with the published microbox-base, an
+    // image of several layers: the blob under the pinned digest is the manifest, and every
     // layer it names is there under its own digest.
     let image = pinned().get(IMAGE).unwrap().clone();
     let dir = Dir::new("fetch");

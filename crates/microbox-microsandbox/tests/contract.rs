@@ -5,16 +5,20 @@
 //! without them (ADR-0007). Run: `cargo test -p microbox-microsandbox --features l2 --test
 //! contract -- --nocapture`.
 //!
-//! It boots a plain public image (alpine, pinned by digest) rather than a microbox image, so it
-//! does not depend on the image release: the probes run as root without the microbox
-//! entrypoint through [`MicrosandboxRuntime::probe`], and busybox provides `nslookup`, `wget`
-//! and `nc`. Each provocation asserts its event or, for non-DNS UDP, that nothing got through.
+//! The tests in this file boot a plain public image (alpine, pinned by digest) rather than a
+//! microbox image, so they do not depend on the image release: the probes run as root without
+//! the microbox entrypoint through [`MicrosandboxRuntime::probe`], and busybox provides
+//! `nslookup`, `wget` and `nc`. The modules do depend on it: `process_recorder` boots the
+//! published `microbox-base`, and `toolchain_bundle` calls `run()` with the published images and
+//! toolchain bundle and checks their signatures with cosign, so it needs GHCR and Sigstore. Each provocation asserts its event or, for non-DNS UDP, that nothing got through.
 //! The policy-related runtime-log lines are printed so that they can be recorded as fixtures.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "contract/process_recorder.rs"]
 mod process_recorder;
+#[path = "contract/toolchain_bundle.rs"]
+mod toolchain_bundle;
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, TcpListener, UdpSocket};
