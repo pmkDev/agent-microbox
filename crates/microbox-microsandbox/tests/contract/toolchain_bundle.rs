@@ -17,39 +17,8 @@ use microbox::{
 use microbox_microsandbox::MicrosandboxRuntime;
 use serde_json::Value;
 
+use super::published::{PUBLISHED, Published};
 use super::{git, one_box_at_a_time, require_kvm, temp_dir};
-
-/// A pinned toolchain and what proves it in a box.
-struct Published {
-    name: &'static str,
-    version: &'static str,
-    /// Below `images/toolchains/`. `images.yml` runs its `smoke.sh` before it publishes the bundle.
-    directory: &'static str,
-    /// One of the toolchain's programs.
-    program: &'static str,
-}
-
-/// The pinned toolchains, in the order a run checks and copies them.
-const PUBLISHED: [Published; 3] = [
-    Published {
-        name: "node",
-        version: "22.24.0",
-        directory: "node-22",
-        program: "tsc",
-    },
-    Published {
-        name: "python",
-        version: "3.13.18",
-        directory: "python-3.13",
-        program: "python3",
-    },
-    Published {
-        name: "rust",
-        version: "1.97.0",
-        directory: "rust-1.97",
-        program: "cargo",
-    },
-];
 
 /// The root of this repository.
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
