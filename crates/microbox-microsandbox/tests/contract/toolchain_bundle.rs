@@ -31,17 +31,16 @@ const RELEASE_IDENTITY: SignatureIdentity = SignatureIdentity::new(
     "https://token.actions.githubusercontent.com",
 );
 
-// renovate: datasource=github-releases depName=sigstore/cosign
+/// Version and SHA-256 of `cosign-linux-amd64`, the ones the `cosign-installer` action of the
+/// other L2 jobs installs. Raise them by hand together with that action.
 const COSIGN_VERSION: &str = "v3.1.5";
-/// SHA-256 of `cosign-linux-amd64`; a bump updates it by hand. Version and hash are the ones the
-/// `cosign-installer` action of the other L2 jobs checks.
 const COSIGN_SHA256: &str = "912502def4baf810eaf36b210a4f51e1da214f9f6d664e2a9a2154cfc67ee0d6";
 
 /// Downloads cosign to `$1` and writes `$1/anonymous`, which runs it in an empty home. A shell
 /// does all the writing: a test thread that forks while this process still has a program open
 /// for writing would make starting that program fail.
 const FETCH_COSIGN: &str = r#"
-cd "$1" && mkdir home
+rm -rf "$1" && mkdir -p "$1/home" && cd "$1"
 curl --fail --silent --show-error --location --retry 3 --output cosign \
     "https://github.com/sigstore/cosign/releases/download/$2/cosign-linux-amd64"
 echo "$3  cosign" | sha256sum --check --strict
@@ -54,7 +53,8 @@ chmod +x cosign anonymous
 fn cosign() -> &'static Path {
     static COSIGN: OnceLock<PathBuf> = OnceLock::new();
     COSIGN.get_or_init(|| {
-        let dir = temp_dir("cosign");
+        // One place below `target/`, so that repeated runs leave one copy.
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cosign");
         let fetched = Command::new("sh")
             .args(["-euc", FETCH_COSIGN, "sh"])
             .arg(&dir)
@@ -82,9 +82,19 @@ fn pinned_python() -> ImageRef {
     ImageRef::parse(reference).unwrap()
 }
 
+/// How a run ended.
+struct PythonRun {
+    status: RunStatus,
+    /// Empty without one.
+    patch: String,
+    events: Vec<Value>,
+    /// The state directory gets its `boxes` when the first box is recorded, and keeps it.
+    started_a_box: bool,
+}
+
 /// Runs the Python bundle's smoke test as the agent of an offline box, with `<name>@3.13.18` from
-/// `pinned`. Returns how the run ended, its patch (empty without one) and its events.
-fn run_python(name: &str, pinned: PinnedToolchains) -> (RunStatus, String, Vec<Value>) {
+/// `pinned`.
+fn run_python(name: &str, pinned: PinnedToolchains) -> PythonRun {
     require_kvm();
     let supply = ToolchainSupply {
         pinned,
@@ -151,12 +161,18 @@ PY
         .patch_file
         .map(|file| std::fs::read_to_string(file).unwrap())
         .unwrap_or_default();
+    let started_a_box = dir.join("state/boxes").exists();
     std::fs::remove_dir_all(&dir).unwrap();
     let events = events
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    (outcome.status, patch, events)
+    PythonRun {
+        status: outcome.status,
+        patch,
+        events,
+        started_a_box,
+    }
 }
 
 fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
@@ -166,9 +182,15 @@ fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
 #[test]
 fn the_pinned_published_python_bundle_runs_offline_in_a_box() {
     let pinned = pinned_python();
-    let (status, patch, events) = run_python("python", PinnedToolchains::builtin().unwrap());
+    let PythonRun {
+        status,
+        patch,
+        events,
+        started_a_box,
+    } = run_python("python", PinnedToolchains::builtin().unwrap());
 
     assert_eq!(status, RunStatus::Succeeded);
+    assert!(started_a_box);
     for line in [
         "+/opt/microbox/toolchains/python/3.13.18/bin/python3",
         "+3.13.18",
@@ -209,7 +231,12 @@ fn a_wrong_pin_or_a_bundle_that_is_not_public_ends_the_run_before_a_box_starts()
                 "ghcr.io/pmkdev/microbox-toolchain-{name}@{digest}"}}}}}}"#
         ))
         .unwrap();
-        let (status, _, events) = run_python(name, pins);
+        let PythonRun {
+            status,
+            events,
+            started_a_box,
+            ..
+        } = run_python(name, pins);
         assert!(
             matches!(
                 &status,
@@ -222,7 +249,7 @@ fn a_wrong_pin_or_a_bundle_that_is_not_public_ends_the_run_before_a_box_starts()
         );
         assert_eq!(of_type(&events, "toolchain_rejected").len(), 1);
         assert!(of_type(&events, "toolchain_verified").is_empty());
-        assert!(of_type(&events, "toolchain_copied").is_empty());
+        assert!(!started_a_box, "{name}@{digest} started a box");
     }
 }
 
