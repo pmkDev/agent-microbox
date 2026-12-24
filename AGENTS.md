@@ -13,6 +13,7 @@ agent-microbox is a Rust CLI that runs vendor-neutral coding agents inside micro
 ## Working rules
 
 - Work on a branch, open a PR against `main`. Never push to `main` directly.
+- Commits made in the maintainer's agent sessions have the author `Philipp Koulen <4198905+pmkDev@users.noreply.github.com>` (outside contributors keep their own). Set only the author, e.g. with `git commit --author=...`: leave the preconfigured committer and signing settings alone, because the ruleset needs them. Keep the `Co-Authored-By` and `Claude-Session` trailers.
 - Tests first at agreed seams (`/tdd`). Security behaviour is proven by a test, never by a comment.
 - A test that needs KVM fails when KVM is missing. Never skip it, never mark it ignored to get green.
 - Keep the trusted computing base small: no new dependency without a reason in the PR description.
