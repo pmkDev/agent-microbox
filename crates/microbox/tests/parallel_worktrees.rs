@@ -12,9 +12,10 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use microbox::Workspace;
-use support::{TempDir, fixture_repo, worktree_count, write_executable};
+use support::{TempDir, fixture_repo, git, worktree_count, write_executable};
 
 /// Set in a worker process: the directory of the test that started it.
 const WORKER_DIR: &str = "MICROBOX_TEST_WORKER_DIR";
@@ -154,4 +155,103 @@ fn an_entry_a_killed_run_left_half_written_does_not_block_later_runs() {
     create(dir.path(), 0).remove().unwrap();
 
     assert!(!half.exists());
+}
+
+/// Starts a run on the repository in `dir` and waits until it has created `<dir>/stuck`.
+fn run_until_stuck(name: &str, dir: &TempDir) -> Child {
+    let run = spawn_worker(name, dir);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !dir.path().join("stuck").exists() {
+        assert!(Instant::now() < deadline, "the run never got stuck");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    run
+}
+
+/// The same for a run that is stuck in `git worktree add`.
+fn run_until_stuck_in_worktree_add(name: &str, dir: &TempDir) -> Child {
+    delay_worktree_add(
+        dir,
+        &format!(
+            "  : > '{}'\n  exec sleep 60",
+            dir.path().join("stuck").display()
+        ),
+    );
+    run_until_stuck(name, dir)
+}
+
+fn kill(mut run: Child) {
+    assert!(run.try_wait().unwrap().is_none(), "the run is not stuck");
+    run.kill().unwrap();
+    run.wait().unwrap();
+}
+
+#[test]
+fn a_killed_run_does_not_make_later_runs_wait() {
+    if let Some(dir) = worker_dir() {
+        create(&dir, 0);
+        return;
+    }
+    let dir = TempDir::new("pw-killed");
+    fixture_repo(&dir);
+    kill(run_until_stuck_in_worktree_add(
+        "a_killed_run_does_not_make_later_runs_wait",
+        &dir,
+    ));
+
+    let started = Instant::now();
+    create(dir.path(), 0).remove().unwrap();
+
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn a_run_that_hangs_does_not_cost_another_run_its_workspace() {
+    if let Some(dir) = worker_dir() {
+        create(&dir, 0);
+        return;
+    }
+    let dir = TempDir::new("pw-hung");
+    fixture_repo(&dir);
+    let hung = run_until_stuck_in_worktree_add(
+        "a_run_that_hangs_does_not_cost_another_run_its_workspace",
+        &dir,
+    );
+
+    let workspace = create(dir.path(), 0);
+
+    kill(hung);
+    workspace.remove().unwrap();
+}
+
+/// Checking out a large repository takes long. Another run waits neither for that nor for
+/// anything a run does once its worktree exists.
+#[test]
+fn runs_do_not_wait_for_each_others_checkout() {
+    if let Some(dir) = worker_dir() {
+        create(&dir, 0);
+        return;
+    }
+    let dir = TempDir::new("pw-checkout");
+    let repo = fixture_repo(&dir);
+    std::fs::write(repo.join(".gitattributes"), "* filter=slow\n").unwrap();
+    git(&repo, &["add", ".gitattributes"]);
+    git(&repo, &["commit", "-q", "-m", "slow checkout"]);
+    // Only the first checkout is slow.
+    let filter = format!(
+        "if mkdir '{}' 2>/dev/null; then exec sleep 60; else cat; fi",
+        dir.path().join("stuck").display()
+    );
+    git(&repo, &["config", "filter.slow.smudge", &filter]);
+    let slow = run_until_stuck("runs_do_not_wait_for_each_others_checkout", &dir);
+
+    let started = Instant::now();
+    let workspace = create(dir.path(), 0);
+
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join("README.md")).unwrap(),
+        "base readme\n"
+    );
+    kill(slow);
 }

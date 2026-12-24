@@ -88,6 +88,8 @@ Only for boxes with a host service ([ADR-0014](adr/0014-process-recorder.md)).
 - **Copy-in costs time and disk.** The workspace is copied into the box on every run (M0: 150k files / 1.8 GB in about 40 s) and counts against the box disk limit. A zero-copy overlay workspace is a later optimization. ([ADR-0009](adr/0009-copy-in-workspace.md))
 - **Toolchain bundles are downloaded and copied on every run.** Copying Python 3.13.18 (24 MB compressed, 61 MiB unpacked) into a box took 1.0 s (985 ms and 1026 ms, two runs on a GitHub-hosted runner, debug build, 2026-12-23). Every run records its own time as `toolchain_copied`. The download before the box starts comes on top and depends on the network; there is no cache on the host yet. ([ADR-0013](adr/0013-toolchain-bundles.md))
 - **Toolchain bundles are x86_64 only**, like the published CLI.
+- **A `git worktree` command of your own can collide with a run (accepted).** Runs on one repository take turns with `git worktree`, but git does not know their lock ([architecture](architecture.md#host-state-and-cleanup)). A `git worktree add`, `remove` or `prune` that you, another tool, or a git left over from a killed CLI runs in the same repository at the very moment a run starts or ends can fail, or make the run end with `internal_error`; repeat whichever failed. In return, a run never blocks your own git commands. Measured with plain git 2.43.0: 1 of 800 for two `add` at the same time, 6 of 300 for an `add` beside a `remove` and `prune`.
+- **The repository's file system must support file locks (`flock`).** On one that does not, a run ends with `internal_error` before its box starts.
 
 ## Resource limits
 
