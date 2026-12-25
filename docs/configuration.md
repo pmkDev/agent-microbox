@@ -297,7 +297,7 @@ Types, in the order a run normally writes them:
 The event file is created before the policy is loaded; a run whose event file cannot be created or written starts no box and exits `internal_error`. A rejected policy is recorded as `run_finished` with status `policy_rejected` (there is no `run_started`, because there is no effective policy). A `--dev-image` in CI is refused before the policy is loaded, so that run has `image_rejected` and `run_finished` only. Preflight failures, rejected secrets, images, toolchains and packages happen after `run_started` and are recorded as `run_finished` with their status.
 
 ```json
-{"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:00.123Z","type":"run_started","policy":{"profiles":["offline"],"project_policy":null,"egress_allow":[],"tls_interception":false,"secrets":[]},"cli_version":"0.1.0","pinned_runtime_version":"0.8.4"}
+{"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:00.123Z","type":"run_started","policy":{"profiles":["offline"],"project_policy":null,"egress_allow":[],"tls_interception":false,"secrets":[]},"cli_version":"0.2.0","pinned_runtime_version":"0.8.4"}
 {"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:00.125Z","type":"run_finished","status":"preflight_failed","exit_code":3,"error":"KVM is not available: ...","duration_ms":2,"denials":{"dns":0,"tcp":0,"secret_violation":0}}
 ```
 

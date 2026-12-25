@@ -60,7 +60,9 @@ fn the_manifest_repeats_the_workspaces_settings() {
         ("[workspace.lints.rust]", "[lints.rust]"),
         ("[workspace.lints.clippy]", "[lints.clippy]"),
     ] {
-        let shared = table(&workspace, shared);
+        let mut shared = table(&workspace, shared);
+        // The recorder is released with the base image, not with the CLI: its version is its own.
+        shared.retain(|l| !l.starts_with("version = "));
         assert!(!shared.is_empty());
         let missing: Vec<_> = shared.difference(&table(&own, repeated)).cloned().collect();
         assert!(missing.is_empty(), "{repeated} lacks {missing:?}");
