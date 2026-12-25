@@ -433,7 +433,9 @@ A run can ask for language toolchains by name and **exact** version (INV-04, [AD
 {"commit": "<sha>", "toolchains": {"python": {"3.13.18": "ghcr.io/pmkdev/microbox-toolchain-python@sha256:<64 hex>"}}}
 ```
 
-Today it pins `python@3.13.18`. `node@22.24.0` and `rust@1.97.0` are built and follow once they are published ([#57](https://github.com/pmkDev/agent-microbox/issues/57), [content](../images/README.md#toolchain-bundles)). How a bundle is added and reviewed: [images/README.md](../images/README.md#toolchain-bundles).
+`commit` is the `main` commit whose publish run gave the digests added last; a digest pinned before that stays as it is.
+
+Today it pins `node@22.24.0`, `python@3.13.18` and `rust@1.97.0` ([content](../images/README.md#toolchain-bundles)). How a bundle is added and reviewed: [images/README.md](../images/README.md#toolchain-bundles).
 
 ## Prepared packages
 

@@ -19,6 +19,8 @@
 mod packages;
 #[path = "contract/process_recorder.rs"]
 mod process_recorder;
+#[path = "support/published.rs"]
+mod published;
 #[path = "contract/toolchain_bundle.rs"]
 mod toolchain_bundle;
 

@@ -17,11 +17,13 @@ use microbox::{
 use microbox_microsandbox::MicrosandboxRuntime;
 use serde_json::Value;
 
+use super::published::{PUBLISHED, Published};
 use super::{git, one_box_at_a_time, require_kvm, temp_dir};
 
-const PYTHON_VERSION: &str = "3.13.18";
-/// What `images.yml` runs against the bundle before it publishes it.
-const PYTHON_SMOKE: &str = include_str!("../../../../images/toolchains/python-3.13/smoke.sh");
+/// The root of this repository.
+const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+/// A project whose `test.sh` builds and tests it with Node, Python and Rust.
+const PROJECT: &str = "crates/microbox-microsandbox/tests/fixtures/three-toolchains";
 
 /// The CLI image of release v0.1.0 (digest from its release notes): signed by this repository's
 /// `release.yml`, so by a real identity that is not [`SIGNATURE_IDENTITY`].
@@ -70,20 +72,28 @@ fn verifier() -> CosignVerifier {
     CosignVerifier::with_program(cosign())
 }
 
-/// The reference this repository pins for the Python bundle.
-fn pinned_python() -> ImageRef {
-    let pins: Value =
-        serde_json::from_str(include_str!("../../../../images/toolchain-digests.json")).unwrap();
-    let reference = pins["toolchains"]["python"][PYTHON_VERSION]
-        .as_str()
-        .unwrap_or_else(|| {
-            panic!("images/toolchain-digests.json pins no python {PYTHON_VERSION} yet")
-        });
-    ImageRef::parse(reference).unwrap()
+impl Published {
+    fn toolchain(&self) -> Toolchain {
+        Toolchain::new(self.name, self.version).unwrap()
+    }
+
+    /// The reference this repository pins for the bundle.
+    fn pin(&self) -> ImageRef {
+        let Self { name, version, .. } = self;
+        let pins: Value =
+            serde_json::from_str(include_str!("../../../../images/toolchain-digests.json"))
+                .unwrap();
+        let reference = pins["toolchains"][name][version]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("images/toolchain-digests.json pins no {name} {version} yet")
+            });
+        ImageRef::parse(reference).unwrap()
+    }
 }
 
 /// How a run ended.
-struct PythonRun {
+struct Finished {
     status: RunStatus,
     /// Empty without one.
     patch: String,
@@ -92,44 +102,40 @@ struct PythonRun {
     started_a_box: bool,
 }
 
-/// Runs the Python bundle's smoke test as the agent of an offline box, with `<name>@3.13.18` from
-/// `pinned`.
-fn run_python(name: &str, pinned: PinnedToolchains) -> PythonRun {
+/// Runs `task` as the agent of an offline box with `toolchains` from `pinned`. Its workspace is
+/// [`PROJECT`] with every bundle's smoke test as `smoke/<name>.sh`.
+fn run_with(toolchains: Vec<Toolchain>, pinned: PinnedToolchains, task: &str) -> Finished {
     require_kvm();
     let supply = ToolchainSupply {
         pinned,
         verifier: Arc::new(verifier()),
         fetcher: Arc::new(CosignFetcher::with_program(cosign())),
     };
-    let task = format!(
-        "set -- {PYTHON_VERSION}\n{PYTHON_SMOKE}
-command -v python3 > python.txt
-python3 -c 'import platform; print(platform.python_version())' >> python.txt
-python3 - <<'PY'
-import urllib.request
-try:
-    urllib.request.urlopen('https://example.org/', timeout=10)
-except OSError:
-    pass
-else:
-    raise SystemExit('the box is not offline')
-PY
-"
-    );
     let _one_box = one_box_at_a_time();
     let dir = temp_dir("published-bundle");
     let repo = dir.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    std::fs::write(repo.join("README.md"), "base readme\n").unwrap();
+    let copied = Command::new("cp")
+        .arg("-R")
+        .args([&Path::new(ROOT).join(PROJECT), &repo])
+        .status();
+    assert!(copied.unwrap().success(), "cannot copy {PROJECT}");
+    std::fs::create_dir(repo.join("smoke")).unwrap();
+    for Published {
+        name, directory, ..
+    } in PUBLISHED
+    {
+        let smoke = Path::new(ROOT).join(format!("images/toolchains/{directory}/smoke.sh"));
+        std::fs::copy(smoke, repo.join(format!("smoke/{name}.sh"))).unwrap();
+    }
     git(&repo, &["init", "-q"]);
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-q", "-m", "base"]);
 
     let outcome = run(
         RunRequest {
-            task: AgentCommand::new(&task),
+            task: AgentCommand::new(task),
             policy: PolicyRequest {
-                toolchains: vec![Toolchain::new(name, PYTHON_VERSION).unwrap()],
+                toolchains,
                 ..PolicyRequest::default()
             },
             events_dir: dir.join("events"),
@@ -168,7 +174,7 @@ PY
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    PythonRun {
+    Finished {
         status: outcome.status,
         patch,
         events,
@@ -181,63 +187,101 @@ fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
 }
 
 #[test]
-fn the_pinned_published_python_bundle_runs_offline_in_a_box() {
-    let pinned = pinned_python();
-    let PythonRun {
+fn the_pinned_published_bundles_build_and_test_offline_together_in_one_box() {
+    let pins = PUBLISHED.map(|bundle| bundle.pin().to_string());
+    let smokes: String = PUBLISHED
+        .iter()
+        .map(|b| format!("sh smoke/{}.sh {}\n", b.name, b.version))
+        .collect();
+    let programs = PUBLISHED.map(|b| b.program).join(" ");
+    // The output of a failed build becomes part of the patch, so the assertion prints it. The
+    // request at the end shows that the box is offline.
+    let task = format!(
+        "sh -euc '{smokes}./test.sh' > /tmp/output 2>&1 && echo built > result.txt || cp /tmp/output result.txt
+for program in {programs}; do command -v $program; done > programs.txt
+python3 - <<'PY'
+import urllib.request
+try:
+    urllib.request.urlopen('https://example.org/', timeout=10)
+except OSError:
+    pass
+else:
+    raise SystemExit('the box is not offline')
+PY
+"
+    );
+    let Finished {
         status,
         patch,
         events,
         started_a_box,
-    } = run_python("python", PinnedToolchains::builtin().unwrap());
+    } = run_with(
+        PUBLISHED.iter().map(Published::toolchain).collect(),
+        PinnedToolchains::builtin().unwrap(),
+        &task,
+    );
 
     assert_eq!(status, RunStatus::Succeeded);
     assert!(started_a_box);
-    for line in [
-        "+/opt/microbox/toolchains/python/3.13.18/bin/python3",
-        "+3.13.18",
-    ] {
+    let programs = PUBLISHED.map(|b| {
+        let Published {
+            name,
+            version,
+            program,
+            ..
+        } = b;
+        format!("+/opt/microbox/toolchains/{name}/{version}/bin/{program}")
+    });
+    for line in programs.iter().map(String::as_str).chain(["+built"]) {
         assert!(patch.lines().any(|l| l == line), "{line} is not in {patch}");
     }
     let verified = of_type(&events, "toolchain_verified");
-    assert_eq!(verified.len(), 1);
-    assert_eq!(verified[0]["bundle"], pinned.to_string());
-    assert_eq!(verified[0]["identity"], SIGNATURE_IDENTITY.identity());
-    assert_eq!(of_type(&events, "toolchain_copied").len(), 1);
-    // The box was offline: the one request the task made is a denial.
-    assert!(
-        of_type(&events, "denial")
-            .iter()
-            .any(|e| e["kind"] == "dns" && e["destination"] == "example.org"),
-        "no DNS denial for example.org"
-    );
+    let bundles: Vec<_> = verified.iter().map(|e| e["bundle"].clone()).collect();
+    assert_eq!(bundles, pins);
+    for event in verified {
+        assert_eq!(event["identity"], SIGNATURE_IDENTITY.identity());
+    }
+    assert_eq!(of_type(&events, "toolchain_copied").len(), PUBLISHED.len());
+    // The box was offline: the one request the task made is a denial, and the builds made none.
+    let denials = of_type(&events, "denial");
+    assert!(!denials.is_empty(), "no DNS denial for example.org");
+    for denial in denials {
+        assert_eq!(denial["kind"], "dns", "{denial}");
+        assert_eq!(denial["destination"], "example.org", "{denial}");
+    }
 }
 
-/// What makes the test above fail: the same run, with a pin nobody published and with a package
-/// the registry denies to a reader without a login.
+/// What makes the test above fail: a run with a pin nobody published, and one with a package the
+/// registry denies to a reader without a login.
 #[test]
 fn a_wrong_pin_or_a_bundle_that_is_not_public_ends_the_run_before_a_box_starts() {
-    let pinned = pinned_python();
-    // Registry, network and cosign work, so what follows is about the reference alone.
-    verifier().verify(&pinned, &SIGNATURE_IDENTITY).unwrap();
+    let mut refused = Vec::new();
+    for bundle in &PUBLISHED {
+        let pin = bundle.pin();
+        // Registry, network and cosign work, so what follows is about the reference alone.
+        verifier().verify(&pin, &SIGNATURE_IDENTITY).unwrap();
+        let digest = pin.digest();
+        let (start, last) = digest.split_at(digest.len() - 1);
+        let wrong = format!("{start}{}", if last == "0" { "1" } else { "0" });
+        refused.push((bundle.toolchain(), wrong, "no signatures found"));
+    }
+    let not_public = Toolchain::new("not-public", "1.0.0").unwrap();
+    let digest = PUBLISHED[0].pin().digest().to_owned();
+    refused.push((not_public, digest, "DENIED"));
 
-    let digest = pinned.digest();
-    let (start, last) = digest.split_at(digest.len() - 1);
-    let wrong = format!("{start}{}", if last == "0" { "1" } else { "0" });
-    for (name, digest, reason) in [
-        ("python", wrong.as_str(), "no signatures found"),
-        ("not-public", digest, "DENIED"),
-    ] {
+    for (toolchain, digest, reason) in refused {
+        let (name, version) = (toolchain.name(), toolchain.version());
         let pins = PinnedToolchains::from_json(&format!(
-            r#"{{"toolchains": {{"{name}": {{"{PYTHON_VERSION}":
+            r#"{{"toolchains": {{"{name}": {{"{version}":
                 "ghcr.io/pmkdev/microbox-toolchain-{name}@{digest}"}}}}}}"#
         ))
         .unwrap();
-        let PythonRun {
+        let Finished {
             status,
             events,
             started_a_box,
             ..
-        } = run_python(name, pins);
+        } = run_with(vec![toolchain.clone()], pins, "true");
         assert!(
             matches!(
                 &status,
@@ -246,19 +290,18 @@ fn a_wrong_pin_or_a_bundle_that_is_not_public_ends_the_run_before_a_box_starts()
                     ..
                 }) if found.contains(reason)
             ),
-            "{name}@{digest}: {status:?}"
+            "{toolchain} with {digest}: {status:?}"
         );
         assert_eq!(of_type(&events, "toolchain_rejected").len(), 1);
         assert!(of_type(&events, "toolchain_verified").is_empty());
-        assert!(!started_a_box, "{name}@{digest} started a box");
+        assert!(!started_a_box, "{toolchain} with {digest} started a box");
     }
 }
 
-/// INV-04, from both sides: the pinned bundle under an identity that did not sign it, and an
+/// INV-04, from both sides: each pinned bundle under an identity that did not sign it, and an
 /// artefact another workflow of this repository did sign under the identity every run insists on.
 #[test]
 fn a_bundle_signed_by_another_identity_is_refused_by_the_real_signature_check() {
-    let bundle = pinned_python();
     let cosign = verifier();
     let refused = |image: &ImageRef, identity: &SignatureIdentity| {
         let refusal = cosign.verify(image, identity).unwrap_err().to_string();
@@ -269,17 +312,20 @@ fn a_bundle_signed_by_another_identity_is_refused_by_the_real_signature_check() 
         );
     };
 
-    cosign.verify(&bundle, &SIGNATURE_IDENTITY).unwrap();
     let issuer = SIGNATURE_IDENTITY.issuer();
-    for other in [
+    let others = [
         RELEASE_IDENTITY,
         SignatureIdentity::new(
             "https://github.com/pmkDev/agent-microbox/.github/workflows/images.yml@refs/heads/not-main",
             issuer,
         ),
         SignatureIdentity::new(SIGNATURE_IDENTITY.identity(), "https://accounts.google.com"),
-    ] {
-        refused(&bundle, &other);
+    ];
+    for bundle in PUBLISHED.map(|bundle| bundle.pin()) {
+        cosign.verify(&bundle, &SIGNATURE_IDENTITY).unwrap();
+        for other in &others {
+            refused(&bundle, other);
+        }
     }
 
     let release = ImageRef::parse(SIGNED_BY_THE_RELEASE).unwrap();
