@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Renovate for agent-microbox (issue 36; how each update arrives: images/README.md, Updating versions). Every update waits 3 days, except a fix for a known vulnerability. Nothing automerges.",
+  "description": "Renovate for agent-microbox (issue 36; how each update arrives: images/README.md, Updating versions). Every update waits 3 days, except a fix for a known vulnerability. Minor and patch updates automerge with green CI, except crates, Rust and the microsandbox runtime; vulnerability fixes and everything else are reviewed.",
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "labels": ["dependencies"],
   "minimumReleaseAge": "3 days",
@@ -38,6 +38,11 @@
     }
   ],
   "packageRules": [
+    {
+      "description": "Minor and patch updates automerge once CI is green (maintainer decision, 2026-12-26). The exceptions are in the last two rules.",
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true
+    },
     {
       "description": "Pin container images by digest.",
       "matchDatasources": ["docker"],
@@ -77,6 +82,16 @@
       "description": "release.yml pins its runner on purpose: the runner's glibc is the oldest one the released binary needs.",
       "matchDatasources": ["github-runners"],
       "enabled": false
+    },
+    {
+      "description": "Never automerged: crates and Rust, which make up the binaries that run on the host and record in the box, and the microsandbox runtime (INV-03, ADR-0002).",
+      "matchPackageNames": ["microsandbox", "docker.io/library/rust"],
+      "automerge": false
+    },
+    {
+      "description": "Never automerged: crates, see above.",
+      "matchManagers": ["cargo"],
+      "automerge": false
     }
   ]
 }
