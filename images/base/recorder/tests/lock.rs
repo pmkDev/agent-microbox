@@ -39,6 +39,22 @@ fn the_images_lock_file_agrees_with_the_workspaces() {
     );
 }
 
+/// Cargo writes the lock file of the workspace a crate belongs to. Only as a workspace of its own
+/// does the recorder get the update when `cargo update` runs on its manifest, as Renovate does.
+#[test]
+fn an_update_of_the_recorder_reaches_the_images_lock_file() {
+    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let out = std::process::Command::new(env!("CARGO"))
+        .args(["locate-project", "--workspace", "--message-format", "plain"])
+        .arg("--manifest-path")
+        .arg(&own)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let root = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(Path::new(root.trim()), own);
+}
+
 #[test]
 fn the_manifest_repeats_the_workspaces_settings() {
     let read = |path: &str| {
