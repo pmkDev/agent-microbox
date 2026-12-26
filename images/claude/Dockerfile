@@ -11,6 +11,7 @@ FROM docker.io/library/node:24.23.0-trixie-slim@sha256:83079001d4ca6bf276035aa1c
 FROM ${BASE_IMAGE}
 
 # Exact Claude Code version. Updates arrive as dependency PRs, never in the box.
+# renovate: datasource=npm depName=@anthropic-ai/claude-code
 ARG CLAUDE_CODE_VERSION=2.1.331
 
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
