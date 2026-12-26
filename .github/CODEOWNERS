@@ -4,3 +4,4 @@
 /SECURITY_INVARIANTS.md  @pmkDev
 /docs/adr/               @pmkDev
 /.github/                @pmkDev
+/renovate.json           @pmkDev

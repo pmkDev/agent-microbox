@@ -1,0 +1,82 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Renovate for agent-microbox (issue 36; how each update arrives: images/README.md, Updating versions). Every update waits 3 days, except a fix for a known vulnerability. Nothing automerges.",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "labels": ["dependencies"],
+  "minimumReleaseAge": "3 days",
+  "internalChecksFilter": "strict",
+  "automerge": false,
+  "vulnerabilityAlerts": {
+    "description": "A fix for a known vulnerability waits for no minimum release age, and is always reviewed.",
+    "minimumReleaseAge": null,
+    "automerge": false
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Plain-text pins (Claude Code, Grype). The line above a pin is `# renovate: datasource=<datasource> depName=<name>`, optionally followed by ` versioning=<versioning>`; the pin is `NAME=value` or `ARG NAME=value`, value optionally in double quotes.",
+      "managerFilePatterns": ["/\\.sh$/", "/(^|/)Dockerfile$/"],
+      "matchStrings": [
+        "#\\s*renovate:\\s*datasource=(?<datasource>\\S+)\\s+depName=(?<depName>\\S+)(?:\\s+versioning=(?<versioning>\\S+))?\\s*\\n[^\\n]*?=\\s*\"?(?<currentValue>[^\"\\s]+)\"?"
+      ],
+      "versioningTemplate": "{{#if versioning}}{{{versioning}}}{{else}}semver-coerced{{/if}}"
+    },
+    {
+      "customType": "regex",
+      "description": "The microsandbox runtime version outside Cargo (INV-03: one version everywhere). It is the version of the microsandbox crate.",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/",
+        "/^crates/microbox/src/preflight\\.rs$/"
+      ],
+      "matchStrings": [
+        "MSB_VERSION: \"(?<currentValue>[^\"]+)\"",
+        "PINNED_RUNTIME_VERSION: &str = \"(?<currentValue>[^\"]+)\""
+      ],
+      "depNameTemplate": "microsandbox",
+      "datasourceTemplate": "crate",
+      "versioningTemplate": "semver"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Pin container images by digest.",
+      "matchDatasources": ["docker"],
+      "pinDigests": true
+    },
+    {
+      "description": "Debian's snapshot tags (trixie-20261123-slim) carry a date, which the docker versioning does not read. A new Debian release is a decision, not an update.",
+      "matchPackageNames": ["docker.io/library/debian"],
+      "versioning": "regex:^(?<compatibility>trixie)-(?<major>\\d{4})(?<minor>\\d{2})(?<patch>\\d{2})-slim$"
+    },
+    {
+      "description": "The microsandbox runtime moves as one, never together with anything else: the crate, the workflows' MSB_VERSION and PINNED_RUNTIME_VERSION (INV-03, ADR-0002). A person finishes the pull request: fixtures, docs and the ADR-0011 review.",
+      "matchPackageNames": ["microsandbox"],
+      "groupName": "microsandbox runtime"
+    },
+    {
+      "description": "A toolchain bundle is one exact version in its own directory (images/README.md, Adding a bundle or a version): a new version is a ticket, only the digest behind the same version moves here.",
+      "matchFileNames": ["images/toolchains/**"],
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "enabled": false
+    },
+    {
+      "description": "The Rust bundle's second image only supplies Debian packages, not the bundle's Rust, so its version may move.",
+      "matchFileNames": ["images/toolchains/rust-1.97/Dockerfile"],
+      "matchPackageNames": ["docker.io/library/rust"],
+      "matchCurrentValue": "!/^1\\.97\\./",
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "enabled": true
+    },
+    {
+      "description": "The projects that test the bundles are fixtures, with the versions their bundle has.",
+      "matchFileNames": ["images/toolchains/*/project/**"],
+      "enabled": false
+    },
+    {
+      "description": "release.yml pins its runner on purpose: the runner's glibc is the oldest one the released binary needs.",
+      "matchDatasources": ["github-runners"],
+      "enabled": false
+    }
+  ]
+}

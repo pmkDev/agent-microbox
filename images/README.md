@@ -106,7 +106,19 @@ The L1 test `crates/microbox-cli/tests/release_artefact.rs` checks that every Do
 
 ## Updating versions
 
-Change the pinned Debian, Rust or Node digest (`FROM` lines) or `CLAUDE_CODE_VERSION` in a PR; CI rebuilds and checks the images. The Claude Code build fails if the installed version differs from the pin.
+Renovate ([`renovate.json`](../renovate.json)) proposes updates as pull requests, once a release is 3 days old; a fix for a known vulnerability does not wait. Nothing merges by itself. CI rebuilds and checks the images. A pull request by hand works the same way.
+
+| Pin | What arrives | What a person does |
+|---|---|---|
+| Debian, Rust and Node images (`FROM` lines of `base/` and `claude/`) | Tag and digest | Review. A new Debian release (after trixie) is never proposed. |
+| `CLAUDE_CODE_VERSION` | The new version | Review. The build fails if the installed version differs from the pin. |
+| Images of a toolchain bundle | Only a new digest behind the same version, and new versions of the Rust bundle's second image, which only supplies Debian packages | Review. A new toolchain version is a ticket: [Adding a bundle or a version](#adding-a-bundle-or-a-version). |
+| Files checked with `ADD --checksum` (patchelf, npm, TypeScript, rustfmt, clippy) | Nothing | Raise version and hash by hand. |
+| Grype in `toolchains/scan.sh` | The new version | Update `grype_sha256`, or the scan fails. |
+| Crates | `Cargo.toml` and `Cargo.lock` | For a crate the process recorder also uses, check that `base/recorder/Cargo.lock` moved too; its test fails otherwise and says how to repair it. |
+| microsandbox runtime | One pull request with the crate, `MSB_VERSION` in the workflows and `PINNED_RUNTIME_VERSION` (INV-03) | Finish it: the version in the tests, the runtime-log fixtures, the docs and the review of [ADR-0011](../docs/adr/0011-runtime-channel-msb.md). |
+
+After the merge of an image change, `images.yml` publishes new digests on `main`. `image-digests.json` and `toolchain-digests.json` are not Renovate's: a person copies the digests from the job summary in a second pull request ([Release](#release)).
 
 ## Local build
 
