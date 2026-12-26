@@ -1,5 +1,5 @@
-//! L1: the image is built with the same dependencies that CI tests, and held to the same rules
-//! as the rest of the workspace.
+//! L1: the recorder is built with the same dependency versions as the repository's workspace, and
+//! held to the same rules.
 
 #![allow(clippy::unwrap_used)]
 
@@ -34,8 +34,8 @@ fn the_images_lock_file_agrees_with_the_workspaces() {
     let other: Vec<_> = image.difference(&workspace).collect();
     assert!(
         other.is_empty(),
-        "not in the workspace's Cargo.lock: {other:#?}\nTo repair: copy images/base/recorder \
-         elsewhere, put the workspace's Cargo.lock into it and run `cargo metadata` there"
+        "not in the workspace's Cargo.lock: {other:#?}\nTo repair: run `cargo update \
+         --package <name> --precise <version>` in the one that is behind"
     );
 }
 

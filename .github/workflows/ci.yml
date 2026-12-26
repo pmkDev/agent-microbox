@@ -40,3 +40,11 @@ jobs:
 
       - name: L1 tests
         run: cargo test --locked
+
+      # A workspace of its own (images/base/recorder/Cargo.toml), so the steps above miss it.
+      - name: Process recorder
+        working-directory: images/base/recorder
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
