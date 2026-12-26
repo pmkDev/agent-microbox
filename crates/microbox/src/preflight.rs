@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 /// The microsandbox version this CLI is built and tested against (ADR-0002).
-pub const PINNED_RUNTIME_VERSION: &str = "0.8.4";
+pub const PINNED_RUNTIME_VERSION: &str = "0.8.7";
 
 /// Where the KVM check looks. The CLI always uses [`KvmProbe::default`] (`/dev/kvm`); other paths
 /// exist only so L1 tests can simulate hosts with and without KVM.

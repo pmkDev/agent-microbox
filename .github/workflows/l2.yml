@@ -46,7 +46,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  MSB_VERSION: "0.8.4"
+  MSB_VERSION: "0.8.7"
 
 jobs:
   # Whether this run needs the boxes: `false` only for a pull request into main that changes

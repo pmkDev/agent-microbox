@@ -20,7 +20,7 @@ l2 = []
 microbox = { path = "../microbox" }
 # Pinned exactly (ADR-0002). Only `local` (the local runtime) and `net` (network policy, TLS
 # interception, secrets): no cloud backend, no keyring, no runtime download at build time.
-microsandbox = { version = "=0.8.4", default-features = false, features = ["local", "net"] }
+microsandbox = { version = "=0.8.7", default-features = false, features = ["local", "net"] }
 # The SDK is async; the adapter drives it from the synchronous `SandboxRuntime` interface.
 # Already in the tree through the SDK.
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "sync", "macros", "time"] }
