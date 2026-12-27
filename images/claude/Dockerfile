@@ -30,7 +30,7 @@ RUN set -eux; \
     test "$(claude --version | cut -d' ' -f1)" = "${CLAUDE_CODE_VERSION}"; \
     rm -rf /root/.claude /root/.claude.json /root/.cache
 
-# Claude Code configuration, root-owned so the agent cannot change it:
+# Claude Code configuration, root-owned so the agent can read but not change it:
 # /etc/claude-code/managed-settings.json is the managed (highest precedence)
 # settings file on Linux. It sets
 #   permissions.defaultMode = bypassPermissions  -> no permission prompts; the box
@@ -40,6 +40,9 @@ RUN set -eux; \
 #   sandbox.enabled = false                      -> Claude Code's own sandbox off;
 #                                                   it would duplicate the box
 #   env.DISABLE_AUTOUPDATER = 1                   -> no self-update (ADR-0008)
+# The folder first: COPY would create it with the file's mode, and without the
+# execute bit the agent could not enter it.
+RUN install -d -m 0755 /etc/claude-code
 COPY --chmod=0644 managed-settings.json /etc/claude-code/managed-settings.json
 
 # Also set as image environment, so they hold even before settings are read:

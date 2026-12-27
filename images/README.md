@@ -55,7 +55,7 @@ A new version of a toolchain with a pinned one keeps the old directory until no 
 |---|---|
 | `check-no-login-state.sh <image>` | INV-24: no agent login or credential files (e.g. `~/.claude/.credentials.json`, `~/.codex/auth.json`) in the image; scans the exported filesystem from the host |
 | `check-cli-image.sh <image> <sha256>` | The CLI image holds only `usr/local/bin/microbox`, executable, with the sha256 of the binary the release build produced |
-| `check-ca-trust.sh <image>` | INV-15 (image side): with a test CA at `/.msb/tls/ca.pem`, curl, git (and node) trust it as `agent`; without it they reject the certificate; an unprivileged start with an untrusted CA is refused. INV-60 (image side): the image holds the process recorder, for root only, and a command that cannot be recorded does not start |
+| `check-ca-trust.sh <image>` | INV-15 (image side): with a test CA at `/.msb/tls/ca.pem`, curl, git (and node) trust it as `agent`; without it they reject the certificate; an unprivileged start with an untrusted CA is refused. INV-60 (image side): the image holds the process recorder, for root only, and a command that cannot be recorded does not start. In an image with Claude Code: `agent` can read the managed settings and cannot change them |
 
 The `runtime-ca` job in `.github/workflows/images.yml` checks INV-15 against real microsandbox (KVM): allowed HTTPS succeeds, not-allowed HTTPS fails.
 
