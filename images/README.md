@@ -112,7 +112,7 @@ Few pull requests are open at a time: a new one that waits for a review opens on
 
 | Pin | What arrives | What a person does |
 |---|---|---|
-| Debian, Rust and Node images (`FROM` lines of `base/` and `claude/`) | Tag and digest | Review Rust and major versions. A new Debian release (after trixie) is never proposed. |
+| Debian, Rust and Node images (`FROM` lines of `base/` and `claude/`) | Tag and digest | Review Rust and major versions. A new Rust for `base/` needs its toolchain bundle first ([why](../docs/amp.md#versions)). A new Debian release (after trixie) is never proposed. |
 | `CLAUDE_CODE_VERSION` | The new version | Nothing for a minor or patch version. The build fails if the installed version differs from the pin. |
 | Images of a toolchain bundle | Only a new digest behind the same version, and new versions of the Rust bundle's second image, which only supplies Debian packages | Review. A new toolchain version is a ticket: [Adding a bundle or a version](#adding-a-bundle-or-a-version). |
 | Files checked with `ADD --checksum` (patchelf, npm, TypeScript, rustfmt, clippy) | Nothing | Raise version and hash by hand. |

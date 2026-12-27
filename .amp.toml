@@ -1,0 +1,27 @@
+# What a box of AMP (agent-microbox-platform) needs to work on this repository: docs/amp.md.
+
+# The last two belong to projects that test the Rust bundle and name no package.
+lockfiles = [
+    "Cargo.lock",
+    "images/base/recorder/Cargo.lock",
+    "crates/microbox-microsandbox/tests/fixtures/three-toolchains/engine/Cargo.lock",
+    "images/toolchains/rust-1.97/project/Cargo.lock",
+]
+
+# No Renovate line: a version needs a released toolchain bundle, and has to be the one that the
+# process recorder is built with (images/base/Dockerfile).
+[toolchains]
+rust = "1.97.0"
+
+# The commands of .github/workflows/ci.yml. They run without a model and without a network. The
+# quick ones come first: all of them share one time limit.
+[checks]
+format = "cargo fmt --all --check"
+recorder-format = "cd images/base/recorder && cargo fmt --all --check"
+recorder-lint = "cd images/base/recorder && cargo clippy --locked --all-targets -- -D warnings"
+recorder-tests = "cd images/base/recorder && cargo test --locked"
+lint = "cargo clippy --locked --all-targets -- -D warnings"
+tests = "cargo test --locked"
+
+[limits]
+disk_mib = { value = 12288, reason = "the builds of both workspaces, the toolchain and the packages take about 9 GiB" }

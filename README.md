@@ -17,6 +17,7 @@ agent-microbox is a Rust CLI on top of [microsandbox](https://github.com/superra
 
 - [Architecture](docs/architecture.md), [configuration](docs/configuration.md) and [limits](docs/limits.md)
 - [Security invariants](SECURITY_INVARIANTS.md) and [decision records](docs/adr/)
+- [AMP on this repository](docs/amp.md): what `.amp.toml` checks and what it cannot
 - [Proof-of-concept spec](docs/spec/poc.md)
 
 ## Build and test
