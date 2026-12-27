@@ -5,8 +5,8 @@
 # microbox-base image it just built, so the layering is pinned, never "latest".
 ARG BASE_IMAGE
 
-# node:24.23.0-trixie-slim (multi-arch index digest); only the runtime is copied.
-FROM docker.io/library/node:24.24.0-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS node
+# node:26.15.1-trixie-slim (multi-arch index digest); only the runtime is copied.
+FROM docker.io/library/node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS node
 
 FROM ${BASE_IMAGE}
 
@@ -16,6 +16,15 @@ ARG CLAUDE_CODE_VERSION=2.1.358
 
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+
+# The node binary needs libatomic since Node 26, and the base image does not have it. As a
+# Debian package, so that a scanner sees it. Caches are removed as in the base image.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends libatomic1; \
+    apt-get clean; \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/cache/debconf/*-old /var/log/apt/* /var/log/dpkg.log; \
+    node --version
 
 # npm verifies every tarball against the registry integrity hash. npm does not
 # run the package's postinstall script by default; the native binary comes from

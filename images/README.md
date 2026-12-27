@@ -5,7 +5,7 @@ Layered, signed OCI images for boxes ([ADR-0008](../docs/adr/0008-signed-layered
 | Image | Content |
 |---|---|
 | `ghcr.io/pmkdev/microbox-base` | Debian trixie slim (pinned by digest), `git`, `curl`, `ca-certificates`, user `agent` (uid 1000), `/workspace`, entrypoint, process recorder |
-| `ghcr.io/pmkdev/microbox-claude` | base + Node.js 24 (pinned) + Claude Code (exact version), auto-update off, permission prompts bypassed, own sandbox off |
+| `ghcr.io/pmkdev/microbox-claude` | base + Node.js 26 (pinned) + Claude Code (exact version), auto-update off, permission prompts bypassed, own sandbox off |
 
 The CLI image `ghcr.io/pmkdev/microbox-cli` (`images/cli/`) is not an agent image: it carries the `microbox` binary for consumers, see [CLI image](#cli-image).
 
