@@ -94,10 +94,11 @@
       "enabled": false
     },
     {
-      "description": "The Rust that builds the process recorder is the one in .amp.toml, which needs a released toolchain bundle (docs/amp.md, Versions). So Renovate opens a new version only when somebody ticks it in the dependency dashboard; a new digest behind the same version arrives as usual.",
+      "description": "The Rust that builds the process recorder is the one in .amp.toml, which needs a released toolchain bundle (docs/amp.md, Versions). So Renovate opens a new version only when somebody ticks it in the dependency dashboard; a new digest behind the same version arrives as usual. The group gives it a branch of its own: approval holds for a whole branch, and the Rust bundle's second image must not wait for it.",
       "matchFileNames": ["images/base/Dockerfile"],
       "matchPackageNames": ["docker.io/library/rust"],
       "matchUpdateTypes": ["major", "minor", "patch"],
+      "groupName": "Rust of the process recorder",
       "dependencyDashboardApproval": true
     },
     {
