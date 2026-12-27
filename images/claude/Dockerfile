@@ -12,7 +12,7 @@ FROM ${BASE_IMAGE}
 
 # Exact Claude Code version. Updates arrive as dependency PRs, never in the box.
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.357
+ARG CLAUDE_CODE_VERSION=2.1.358
 
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
