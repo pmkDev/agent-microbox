@@ -139,7 +139,7 @@ if docker run --rm --entrypoint sh "$image" -c 'command -v claude' >/dev/null 2>
     check "the agent cannot change Claude Code's managed settings" ok \
         run "$image" sh -c 'test "$(id -un)" = agent &&
             etc="$(find /etc -maxdepth 0 \( ! -user root -o -writable \))" &&
-            settings="$(find /etc/claude-code \( ! -user root -o -writable \))" &&
+            settings="$(find -L /etc/claude-code \( ! -user root -o -writable \))" &&
             echo "not only root can change: $etc $settings" && test -z "$etc$settings"'
 fi
 
