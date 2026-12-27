@@ -24,7 +24,7 @@ Tests that need KVM still [fail without it](../SECURITY_INVARIANTS.md): they are
 
 A toolchain in `.amp.toml` has to be a bundle that agent-microbox has released, in the release that AMP pins. A run with another version ends before its box starts. [Tests](../crates/microbox-cli/tests/amp_config.rs) fail when a lockfile is not named, when the checks are not the commands of `ci.yml`, when a toolchain has no pinned bundle in [`toolchain-digests.json`](../images/toolchain-digests.json), or when its Rust is not the one that [`images/base/Dockerfile`](../images/base/Dockerfile) builds the process recorder with. They cannot tell whether AMP already pins a release with that bundle.
 
-So a new Rust version for the recorder's image needs its [bundle](../images/README.md#adding-a-bundle-or-a-version) first, and Renovate's pull request for that image stays red until then. The rest of CI and the release use the Rust that GitHub's runner has, which is usually newer: its Clippy can report what the check `lint` does not.
+So a new Rust version for the recorder's image needs its [bundle](../images/README.md#adding-a-bundle-or-a-version) first, and Renovate proposes that image only after a tick in the [dependency dashboard](https://github.com/pmkDev/agent-microbox/issues/69). Without the bundle, its pull request is red. The rest of CI and the release use the Rust that GitHub's runner has, which is usually newer: its Clippy can report what the check `lint` does not.
 
 ## What has been tried, and what has not
 

@@ -94,6 +94,13 @@
       "enabled": false
     },
     {
+      "description": "The Rust that builds the process recorder is the one in .amp.toml, which needs a released toolchain bundle (docs/amp.md, Versions). So Renovate opens a new version only when somebody ticks it in the dependency dashboard; a new digest behind the same version arrives as usual.",
+      "matchFileNames": ["images/base/Dockerfile"],
+      "matchPackageNames": ["docker.io/library/rust"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "dependencyDashboardApproval": true
+    },
+    {
       "description": "Never automerged: crates and Rust, which make up the binaries that run on the host and record in the box, and the microsandbox runtime (INV-03, ADR-0002).",
       "matchPackageNames": ["microsandbox", "docker.io/library/rust"],
       "automerge": false,
