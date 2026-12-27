@@ -158,7 +158,9 @@ pub trait SandboxRuntime: Sync {
     fn version(&self) -> Result<String, RuntimeError>;
 
     /// Boots a box for `spec`. The run's setup limit counts from this call; it is not
-    /// interrupted, but a box returned after the limit ran out is destroyed at once.
+    /// interrupted, but a box returned after the limit ran out is destroyed at once. An
+    /// implementation may try more than once within that limit. After an error nothing of a box
+    /// may remain: the run has no id to destroy it by.
     fn start(&self, spec: &BoxSpec) -> Result<BoxId, RuntimeError>;
 
     /// Copies `archive` into the box, onto the VM disk, as `what` says. This is the only way host

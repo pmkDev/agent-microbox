@@ -2645,7 +2645,10 @@ version = "0.2.0"
 dependencies = [
  "microbox",
  "microsandbox",
+ "microsandbox-image",
+ "oci-client",
  "rcgen",
+ "reqwest",
  "rustls",
  "serde_json",
  "tokio",

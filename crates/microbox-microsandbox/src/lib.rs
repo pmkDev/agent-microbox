@@ -4,10 +4,12 @@
 //! Only [`sdk`] uses SDK types; everything else here is plain data that L1 tests check without
 //! KVM: the translation of a `BoxSpec` ([`BoxPlan`]), the fixed commands run inside the box
 //! ([`agent_command`], [`copy_in_command`], [`collect_patch_command`]), box names and log paths,
-//! and the parser for secret violations in the runtime log.
+//! the rule when a box start is tried again, and the parser for secret violations in the runtime
+//! log.
 
 mod guest;
 mod plan;
+mod retry;
 mod sdk;
 mod secret_log;
 

@@ -63,8 +63,8 @@
       "versioning": "regex:^(?<compatibility>trixie)-(?<major>\\d{4})(?<minor>\\d{2})(?<patch>\\d{2})-slim$"
     },
     {
-      "description": "The microsandbox runtime moves as one, never together with anything else: the crate, the workflows' MSB_VERSION and PINNED_RUNTIME_VERSION (INV-03, ADR-0002). A person finishes the pull request: fixtures, docs and the ADR-0011 review. So Renovate opens it only when somebody ticks it in the dependency dashboard.",
-      "matchPackageNames": ["microsandbox"],
+      "description": "The microsandbox runtime moves as one, never together with anything else: the crates (oci-client and reqwest are the versions the SDK uses), the workflows' MSB_VERSION and PINNED_RUNTIME_VERSION (INV-03, ADR-0002). A person finishes the pull request: fixtures, docs and the ADR-0011 review. So Renovate opens it only when somebody ticks it in the dependency dashboard.",
+      "matchPackageNames": ["microsandbox", "microsandbox-image", "oci-client", "reqwest"],
       "groupName": "microsandbox runtime",
       "dependencyDashboardApproval": true
     },
@@ -103,7 +103,7 @@
     },
     {
       "description": "Never automerged: crates and Rust, which make up the binaries that run on the host and record in the box, and the microsandbox runtime (INV-03, ADR-0002).",
-      "matchPackageNames": ["microsandbox", "docker.io/library/rust"],
+      "matchPackageNames": ["microsandbox", "microsandbox-image", "docker.io/library/rust"],
       "automerge": false,
       "prConcurrentLimit": 2
     },
