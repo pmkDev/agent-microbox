@@ -6,9 +6,11 @@
   "minimumReleaseAge": "3 days",
   "internalChecksFilter": "strict",
   "automerge": false,
+  "prConcurrentLimit": 2,
   "vulnerabilityAlerts": {
-    "description": "A fix for a known vulnerability waits for no minimum release age, and is always reviewed.",
+    "description": "A fix for a known vulnerability waits for no minimum release age and no free place, and is always reviewed.",
     "minimumReleaseAge": null,
+    "prConcurrentLimit": 0,
     "automerge": false
   },
   "customManagers": [
@@ -39,9 +41,16 @@
   ],
   "packageRules": [
     {
-      "description": "Minor and patch updates automerge once CI is green (maintainer decision, 2026-12-26). The exceptions are in the last two rules.",
+      "description": "Minor and patch updates automerge once CI is green (maintainer decision, 2026-12-26). The exceptions are in the last two rules. Renovate compares a limit with all open pull requests, so one more than the global limit keeps a place for these when reviewed ones wait.",
       "matchUpdateTypes": ["minor", "patch"],
-      "automerge": true
+      "automerge": true,
+      "prConcurrentLimit": 3
+    },
+    {
+      "description": "Crates come in one pull request: their lines in Cargo.lock are neighbours, so separate ones conflict after each merge, and each boots boxes.",
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "Rust crates"
     },
     {
       "description": "Pin container images by digest.",
@@ -54,9 +63,10 @@
       "versioning": "regex:^(?<compatibility>trixie)-(?<major>\\d{4})(?<minor>\\d{2})(?<patch>\\d{2})-slim$"
     },
     {
-      "description": "The microsandbox runtime moves as one, never together with anything else: the crate, the workflows' MSB_VERSION and PINNED_RUNTIME_VERSION (INV-03, ADR-0002). A person finishes the pull request: fixtures, docs and the ADR-0011 review.",
+      "description": "The microsandbox runtime moves as one, never together with anything else: the crate, the workflows' MSB_VERSION and PINNED_RUNTIME_VERSION (INV-03, ADR-0002). A person finishes the pull request: fixtures, docs and the ADR-0011 review. So Renovate opens it only when somebody ticks it in the dependency dashboard.",
       "matchPackageNames": ["microsandbox"],
-      "groupName": "microsandbox runtime"
+      "groupName": "microsandbox runtime",
+      "dependencyDashboardApproval": true
     },
     {
       "description": "A toolchain bundle is one exact version in its own directory (images/README.md, Adding a bundle or a version): a new version is a ticket, only the digest behind the same version moves here.",
@@ -86,12 +96,14 @@
     {
       "description": "Never automerged: crates and Rust, which make up the binaries that run on the host and record in the box, and the microsandbox runtime (INV-03, ADR-0002).",
       "matchPackageNames": ["microsandbox", "docker.io/library/rust"],
-      "automerge": false
+      "automerge": false,
+      "prConcurrentLimit": 2
     },
     {
       "description": "Never automerged: crates, see above.",
       "matchManagers": ["cargo"],
-      "automerge": false
+      "automerge": false,
+      "prConcurrentLimit": 2
     }
   ]
 }
