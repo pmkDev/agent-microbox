@@ -63,7 +63,7 @@
       "versioning": "regex:^(?<compatibility>trixie)-(?<major>\\d{4})(?<minor>\\d{2})(?<patch>\\d{2})-slim$"
     },
     {
-      "description": "The microsandbox runtime moves as one, never together with anything else: the crates (oci-client and reqwest are the versions the SDK uses), the workflows' MSB_VERSION and PINNED_RUNTIME_VERSION (INV-03, ADR-0002). A person finishes the pull request: fixtures, docs and the ADR-0011 review. So Renovate opens it only when somebody ticks it in the dependency dashboard.",
+      "description": "The microsandbox runtime moves as one, never together with anything else: the crates (a person sets oci-client and reqwest to the versions the SDK uses), the workflows' MSB_VERSION and PINNED_RUNTIME_VERSION (INV-03, ADR-0002). A person finishes the pull request: fixtures, docs and the ADR-0011 review. So Renovate opens it only when somebody ticks it in the dependency dashboard.",
       "matchPackageNames": ["microsandbox", "microsandbox-image", "oci-client", "reqwest"],
       "groupName": "microsandbox runtime",
       "dependencyDashboardApproval": true
