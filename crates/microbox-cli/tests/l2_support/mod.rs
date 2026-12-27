@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 /// The pinned image the L2 runs of the binary boot (smaller than the default
-/// `microbox-claude`; the CLI path is the same). Only the recorded run boots the default.
+/// `microbox-claude`; the CLI path is the same). Only the recorded run and the one that reads
+/// Claude Code's managed settings boot the default.
 pub const IMAGE: &str = "microbox-base";
 
 /// Fails (never skips) without a usable `/dev/kvm` (INV-01, ADR-0007).
