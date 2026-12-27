@@ -628,7 +628,7 @@ fn a_credential_directory_as_the_folder_ends_the_run_before_a_box_starts() {
         // Ordinary names alone would not say why.
         let error = outcome.status.error().unwrap();
         assert_eq!(
-            error.contains("its path leads through `.anthropic`"),
+            error.contains("folder leads through `.anthropic`"),
             expected.len() == 2,
             "{error}"
         );

@@ -7,7 +7,7 @@
 
 mod support;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use microbox::{ExitCode, RunOutcome, RunStatus, run};
 use serde_json::Value;
@@ -23,6 +23,13 @@ fn commit(dir: &TempDir, files: &[(&str, &str)]) {
         git(&repo, &["add", "-f", "--", path]);
     }
     git(&repo, &["commit", "-q", "-m", "with files"]);
+}
+
+/// Adds a linked worktree of `repo` at `path`.
+fn linked_worktree(repo: &Path, path: &Path) -> PathBuf {
+    let to = path.to_str().unwrap();
+    git(repo, &["worktree", "add", "-q", "--detach", to]);
+    path.to_path_buf()
 }
 
 fn run_with(dir: &TempDir, script: Script) -> (RunOutcome, FakeRuntime) {
@@ -158,6 +165,102 @@ fn a_credential_directory_as_the_repository_refuses_the_run() {
 }
 
 #[test]
+fn a_credential_directory_named_by_its_git_directory_or_a_linked_worktree_refuses_the_run() {
+    let dir = TempDir::new("ls-common-dir");
+    commit(&dir, &[("credentials", "dummy-secret-0000\n")]);
+    let mut req = request(&dir, kvm_present(&dir));
+    let repo = dir.path().join(".aws");
+    std::fs::rename(&req.workspace.base.repo, &repo).unwrap();
+    let linked = linked_worktree(&repo, &dir.path().join("linked"));
+    std::os::unix::fs::symlink(repo.join(".git"), dir.path().join("link")).unwrap();
+    for named in [
+        repo.join(".git"),
+        repo.join(".git/objects"),
+        dir.path().join("link"),
+        linked.clone(),
+        linked.join("src"),
+    ] {
+        req.workspace.base.repo = named;
+        let runtime = FakeRuntime::new(Script::default());
+        let outcome = run(req.clone(), &runtime);
+        assert_refused(&dir, &outcome, &runtime, &["credentials"]);
+    }
+}
+
+#[test]
+fn a_submodule_that_is_a_credential_directory_refuses_the_run_from_its_linked_worktree() {
+    // The submodule has another name than its directory, so only its git configuration says where
+    // its files belong.
+    let dir = TempDir::new("ls-submodule");
+    commit(&dir, &[("credentials", "dummy-secret-0000\n")]);
+    let mut req = request(&dir, kvm_present(&dir));
+    let outer = dir.path().join("outer");
+    let source = req.workspace.base.repo.to_str().unwrap();
+    git(dir.path(), &["init", "-q", outer.to_str().unwrap()]);
+    let allow = "protocol.file.allow=always";
+    git(
+        &outer,
+        &[
+            "-c",
+            allow,
+            "submodule",
+            "--quiet",
+            "add",
+            "--name",
+            "plain",
+            source,
+            ".aws",
+        ],
+    );
+    req.workspace.base.repo = linked_worktree(&outer.join(".aws"), &dir.path().join("linked"));
+    let runtime = FakeRuntime::new(Script::default());
+    let outcome = run(req, &runtime);
+    assert_refused(&dir, &outcome, &runtime, &["credentials"]);
+}
+
+#[test]
+fn a_linked_worktree_that_is_a_credential_directory_refuses_the_run() {
+    // Nothing in the path of the repository it belongs to says so.
+    let dir = TempDir::new("ls-linked");
+    commit(&dir, &[("credentials", "dummy-secret-0000\n")]);
+    let mut req = request(&dir, kvm_present(&dir));
+    req.workspace.base.repo =
+        linked_worktree(&req.workspace.base.repo, &dir.path().join("home/.aws"));
+    let runtime = FakeRuntime::new(Script::default());
+    let outcome = run(req, &runtime);
+    assert_refused(&dir, &outcome, &runtime, &["credentials"]);
+}
+
+#[test]
+fn an_ordinary_repository_runs_whichever_way_it_is_named() {
+    // `credentials` is login state only in a directory `.aws`.
+    let dir = TempDir::new("ls-ordinary");
+    commit(&dir, &[("credentials", "how to log in\n")]);
+    let mut req = request(&dir, kvm_present(&dir));
+    let repo = req.workspace.base.repo.clone();
+    let bare = dir.path().join("bare.git");
+    let (from, to) = (repo.to_str().unwrap(), bare.to_str().unwrap());
+    git(dir.path(), &["clone", "-q", "--bare", from, to]);
+    for named in [
+        repo.clone(),
+        repo.join(".git"),
+        linked_worktree(&repo, &dir.path().join("linked")),
+        linked_worktree(&bare, &dir.path().join("linked-to-bare")),
+        bare,
+    ] {
+        req.workspace.base.repo = named.clone();
+        let outcome = run(req.clone(), &FakeRuntime::new(Script::default()));
+        assert_eq!(
+            outcome.status,
+            RunStatus::Succeeded,
+            "{}: {:?}",
+            named.display(),
+            outcome.status
+        );
+    }
+}
+
+#[test]
 fn a_repository_below_a_directory_of_login_state_is_told_which_one() {
     // Every file is refused there, whatever it is called. Without the directory, a list of
     // ordinary source files says nothing about the reason.
@@ -166,16 +269,18 @@ fn a_repository_below_a_directory_of_login_state_is_told_which_one() {
     let repo = dir.path().join(".config/anthropic/work");
     std::fs::create_dir_all(repo.parent().unwrap()).unwrap();
     std::fs::rename(&req.workspace.base.repo, &repo).unwrap();
-    req.workspace.base.repo = repo;
+    let linked = linked_worktree(&repo, &dir.path().join("linked"));
+    for named in [repo, linked] {
+        req.workspace.base.repo = named;
+        let outcome = run(req.clone(), &FakeRuntime::new(Script::default()));
 
-    let outcome = run(req, &FakeRuntime::new(Script::default()));
-
-    assert_eq!(outcome.exit_code(), ExitCode::LoginStateFound);
-    let error = outcome.status.error().unwrap();
-    assert!(
-        error.contains("its path leads through `.config/anthropic`"),
-        "{error}"
-    );
+        assert_eq!(outcome.exit_code(), ExitCode::LoginStateFound);
+        let error = outcome.status.error().unwrap();
+        assert!(
+            error.contains("leads through `.config/anthropic`"),
+            "{error}"
+        );
+    }
 }
 
 #[test]
