@@ -146,9 +146,9 @@ impl FileScan {
     }
 }
 
-/// Login state in the directory tree `root`, a checkout of the repository whose files
-/// belong to `repo_roots`, as sorted relative paths. Links are reported by their name and never followed; a `.git` entry at
-/// the top is skipped (it is not copied in).
+/// Login state in the directory tree `root`, a checkout of the repository whose files belong to
+/// `repo_roots`, as sorted relative paths. Links are reported by their name and never followed; a
+/// `.git` entry at the top is skipped (it is not copied in).
 pub(crate) fn scan_checkout(root: &Path, repo_roots: &[PathBuf]) -> io::Result<Vec<String>> {
     let mut found = Vec::new();
     let mut stack = vec![(root.to_path_buf(), String::new())];

@@ -188,6 +188,37 @@ fn a_credential_directory_named_by_its_git_directory_or_a_linked_worktree_refuse
 }
 
 #[test]
+fn a_submodule_that_is_a_credential_directory_refuses_the_run_from_its_linked_worktree() {
+    // The submodule has another name than its directory, so only its git configuration says where
+    // its files belong.
+    let dir = TempDir::new("ls-submodule");
+    commit(&dir, &[("credentials", "dummy-secret-0000\n")]);
+    let mut req = request(&dir, kvm_present(&dir));
+    let outer = dir.path().join("outer");
+    let source = req.workspace.base.repo.to_str().unwrap();
+    git(dir.path(), &["init", "-q", outer.to_str().unwrap()]);
+    let allow = "protocol.file.allow=always";
+    git(
+        &outer,
+        &[
+            "-c",
+            allow,
+            "submodule",
+            "--quiet",
+            "add",
+            "--name",
+            "plain",
+            source,
+            ".aws",
+        ],
+    );
+    req.workspace.base.repo = linked_worktree(&outer.join(".aws"), &dir.path().join("linked"));
+    let runtime = FakeRuntime::new(Script::default());
+    let outcome = run(req, &runtime);
+    assert_refused(&dir, &outcome, &runtime, &["credentials"]);
+}
+
+#[test]
 fn a_linked_worktree_that_is_a_credential_directory_refuses_the_run() {
     // Nothing in the path of the repository it belongs to says so.
     let dir = TempDir::new("ls-linked");

@@ -90,31 +90,14 @@ impl Workspace {
     }
 
     /// The directories the repository's files belong to, without links in their paths. The worktree
-    /// has another name, but what a file is can depend on these (INV-24). There are two, because
-    /// the repository may be named by a linked worktree: that one, and the directory that holds the
-    /// git directory all worktrees share. In an ordinary repository both are the same.
-    pub(crate) fn repo_roots(&self) -> Result<Vec<PathBuf>, WorkspaceError> {
-        let resolve = |path: &Path| {
-            path.canonicalize()
-                .map_err(io_err("resolve the repository's path"))
-        };
-        let out = git(&self.repo, &["rev-parse", "--show-toplevel"])?;
-        let named = if out.status.success() {
-            let path = out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout);
-            PathBuf::from(OsStr::from_bytes(path))
-        } else {
-            // Named by a git directory or a bare repository, which have no such directory.
-            resolve(&self.repo)?
-        };
-        let mut shared = resolve(&common_dir(&self.repo)?)?;
-        if shared.ends_with(".git") {
-            shared.pop();
-        }
-        let mut roots = vec![named];
-        if !roots.contains(&shared) {
-            roots.push(shared);
-        }
-        Ok(roots)
+    /// has another name, but what a file is can depend on these (INV-24). There are two: the one of
+    /// the checkout the repository is named by, which may be a linked worktree, and the one of the
+    /// git directory that all worktrees share. In an ordinary repository both are the same.
+    pub(crate) fn repo_roots(&self) -> Result<[PathBuf; 2], WorkspaceError> {
+        Ok([
+            files_root(&self.repo)?,
+            files_root(&common_dir(&self.repo)?)?,
+        ])
     }
 
     /// A tar stream of the worktree without its `.git` link: regular files, directories and
@@ -401,6 +384,25 @@ fn open_lock_file(path: &Path) -> io::Result<File> {
         .write(true)
         .open(path)
         .or_else(|_| File::open(path))
+}
+
+/// The directory whose files are tracked by the repository at `path`, a checkout or a git
+/// directory, without links in its path.
+fn files_root(path: &Path) -> Result<PathBuf, WorkspaceError> {
+    let out = git(path, &["rev-parse", "--show-toplevel"])?;
+    if out.status.success() {
+        let root = out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout);
+        return Ok(PathBuf::from(OsStr::from_bytes(root)));
+    }
+    // A git directory that does not record its checkout, as a submodule's does: that is the
+    // directory around `.git`. A bare repository has none and stands for itself.
+    let mut root = path
+        .canonicalize()
+        .map_err(io_err("resolve the repository's path"))?;
+    if root.ends_with(".git") {
+        root.pop();
+    }
+    Ok(root)
 }
 
 /// The git directory all worktrees of `repo` share.
