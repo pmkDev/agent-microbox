@@ -238,16 +238,18 @@ fn a_repository_below_a_directory_of_login_state_is_told_which_one() {
     let repo = dir.path().join(".config/anthropic/work");
     std::fs::create_dir_all(repo.parent().unwrap()).unwrap();
     std::fs::rename(&req.workspace.base.repo, &repo).unwrap();
-    req.workspace.base.repo = repo;
+    let linked = linked_worktree(&repo, &dir.path().join("linked"));
+    for named in [repo, linked] {
+        req.workspace.base.repo = named;
+        let outcome = run(req.clone(), &FakeRuntime::new(Script::default()));
 
-    let outcome = run(req, &FakeRuntime::new(Script::default()));
-
-    assert_eq!(outcome.exit_code(), ExitCode::LoginStateFound);
-    let error = outcome.status.error().unwrap();
-    assert!(
-        error.contains("its path leads through `.config/anthropic`"),
-        "{error}"
-    );
+        assert_eq!(outcome.exit_code(), ExitCode::LoginStateFound);
+        let error = outcome.status.error().unwrap();
+        assert!(
+            error.contains("leads through `.config/anthropic`"),
+            "{error}"
+        );
+    }
 }
 
 #[test]

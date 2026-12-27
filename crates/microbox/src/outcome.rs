@@ -261,7 +261,7 @@ impl RunStatus {
                 location.as_str(),
                 paths.join(", "),
                 below
-                    .map(|dir| format!("; its path leads through `{dir}`, where every file counts"))
+                    .map(|dir| format!("; the path of the repository or folder leads through `{dir}`, where every file counts"))
                     .unwrap_or_default()
             )),
             RunStatus::InternalError(e) => Some(e.clone()),

@@ -89,18 +89,32 @@ impl Workspace {
         &self.path
     }
 
-    /// The directory whose files the repository tracks, without links in its path. The worktree has
-    /// another name, but what a file is can depend on this one (INV-24).
-    pub(crate) fn repo_root(&self) -> Result<PathBuf, WorkspaceError> {
+    /// The directories the repository's files belong to, without links in their paths. The worktree
+    /// has another name, but what a file is can depend on these (INV-24). There are two, because
+    /// the repository may be named by a linked worktree: that one, and the directory that holds the
+    /// git directory all worktrees share. In an ordinary repository both are the same.
+    pub(crate) fn repo_roots(&self) -> Result<Vec<PathBuf>, WorkspaceError> {
+        let resolve = |path: &Path| {
+            path.canonicalize()
+                .map_err(io_err("resolve the repository's path"))
+        };
         let out = git(&self.repo, &["rev-parse", "--show-toplevel"])?;
-        if out.status.success() {
+        let named = if out.status.success() {
             let path = out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout);
-            return Ok(PathBuf::from(OsStr::from_bytes(path)));
+            PathBuf::from(OsStr::from_bytes(path))
+        } else {
+            // Named by a git directory or a bare repository, which have no such directory.
+            resolve(&self.repo)?
+        };
+        let mut shared = resolve(&common_dir(&self.repo)?)?;
+        if shared.ends_with(".git") {
+            shared.pop();
         }
-        // A bare repository has no such directory.
-        self.repo
-            .canonicalize()
-            .map_err(io_err("resolve the repository's path"))
+        let mut roots = vec![named];
+        if !roots.contains(&shared) {
+            roots.push(shared);
+        }
+        Ok(roots)
     }
 
     /// A tar stream of the worktree without its `.git` link: regular files, directories and

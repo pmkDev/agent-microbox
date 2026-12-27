@@ -279,7 +279,7 @@ impl ArchiveWriter {
         self.header(rel, EntryKind::File { size, executable })?;
 
         let path = rel.to_string_lossy();
-        let mut scan = FileScan::new(&self.location, &path);
+        let mut scan = FileScan::new(std::slice::from_ref(&self.location), &path);
         let mut content = (&mut file).take(size);
         let mut buf = [0u8; 64 * 1024];
         let mut copied = 0;

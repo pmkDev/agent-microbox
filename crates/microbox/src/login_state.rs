@@ -4,7 +4,7 @@
 //! time by `images/check-no-login-state.sh`; the L1 test `login_state` keeps both in step.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Files that are login state wherever they are: path suffixes, matched on whole path
 /// components.
@@ -115,10 +115,13 @@ pub(crate) struct FileScan {
 }
 
 impl FileScan {
-    /// The file at `rel` below the directory `root`. The rules look at the whole path: in `~/.aws`,
-    /// `credentials` is login state. So `root` is where the directory really is, not a link to it.
-    pub(crate) fn new(root: &Path, rel: &str) -> Self {
-        let found = is_login_state_path(&format!("{}/{rel}", root.to_string_lossy()));
+    /// The file at `rel` below each of the directories `roots`; one where it is login state is
+    /// enough. The rules look at the whole path: in `~/.aws`, `credentials` is login state. So a
+    /// root is where the directory really is, not a link to it.
+    pub(crate) fn new(roots: &[PathBuf], rel: &str) -> Self {
+        let found = roots
+            .iter()
+            .any(|root| is_login_state_path(&format!("{}/{rel}", root.to_string_lossy())));
         Self {
             found,
             markers: if found { &[] } else { account_markers(rel) },
@@ -143,10 +146,10 @@ impl FileScan {
     }
 }
 
-/// Login state in the directory tree `root`, a checkout of the repository at `repo_root`, as
-/// sorted relative paths. Links are reported by their name and never followed; a `.git` entry at
+/// Login state in the directory tree `root`, a checkout of the repository whose files
+/// belong to `repo_roots`, as sorted relative paths. Links are reported by their name and never followed; a `.git` entry at
 /// the top is skipped (it is not copied in).
-pub(crate) fn scan_checkout(root: &Path, repo_root: &Path) -> io::Result<Vec<String>> {
+pub(crate) fn scan_checkout(root: &Path, repo_roots: &[PathBuf]) -> io::Result<Vec<String>> {
     let mut found = Vec::new();
     let mut stack = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, rel)) = stack.pop() {
@@ -167,7 +170,7 @@ pub(crate) fn scan_checkout(root: &Path, repo_root: &Path) -> io::Result<Vec<Str
                 stack.push((entry.path(), rel_path));
                 continue;
             }
-            let mut scan = FileScan::new(repo_root, &rel_path);
+            let mut scan = FileScan::new(repo_roots, &rel_path);
             if file_type.is_file() && !scan.markers.is_empty() {
                 scan.feed(&std::fs::read(entry.path())?);
             }
