@@ -108,6 +108,8 @@ The L1 test `crates/microbox-cli/tests/release_artefact.rs` checks that every Do
 
 Renovate ([`renovate.json`](../renovate.json)) proposes updates as pull requests, once a release is 3 days old; a fix for a known vulnerability does not wait. Minor and patch updates merge by themselves once CI is green. The exceptions wait for a review: crates, Rust images, the microsandbox runtime, major versions, new digests behind the same version and fixes for known vulnerabilities. CI rebuilds and checks the images. A pull request by hand works the same way.
 
+Few pull requests are open at a time: a new one that waits for a review opens only while fewer than two are open, a new one that merges by itself while fewer than three are. Fixes for known vulnerabilities have no limit. The [dependency dashboard](https://github.com/pmkDev/agent-microbox/issues/69) lists the rest; a tick there opens one at once.
+
 | Pin | What arrives | What a person does |
 |---|---|---|
 | Debian, Rust and Node images (`FROM` lines of `base/` and `claude/`) | Tag and digest | Review Rust and major versions. A new Debian release (after trixie) is never proposed. |
@@ -115,8 +117,8 @@ Renovate ([`renovate.json`](../renovate.json)) proposes updates as pull requests
 | Images of a toolchain bundle | Only a new digest behind the same version, and new versions of the Rust bundle's second image, which only supplies Debian packages | Review. A new toolchain version is a ticket: [Adding a bundle or a version](#adding-a-bundle-or-a-version). |
 | Files checked with `ADD --checksum` (patchelf, npm, TypeScript, rustfmt, clippy) | Nothing | Raise version and hash by hand. |
 | Grype in `toolchains/scan.sh` | The new version | Update `grype_sha256`, or the scan fails. |
-| Crates | `Cargo.toml` and `Cargo.lock`, for a crate the process recorder also uses in both workspaces | Review. A test fails when the two lock files disagree and says how to repair it. |
-| microsandbox runtime | One pull request with the crate, `MSB_VERSION` in the workflows and `PINNED_RUNTIME_VERSION` (INV-03) | Finish it: the version in the tests, the runtime-log fixtures, the docs and the review of [ADR-0011](../docs/adr/0011-runtime-channel-msb.md). |
+| Crates | One pull request for all minor and patch versions: `Cargo.toml` and `Cargo.lock`, for a crate the process recorder also uses in both workspaces | Review. A test fails when the two lock files disagree and says how to repair it. |
+| microsandbox runtime | After a tick in the dependency dashboard, one pull request with the crate, `MSB_VERSION` in the workflows and `PINNED_RUNTIME_VERSION` (INV-03) | Finish it: the version in the tests, the runtime-log fixtures, the docs and the review of [ADR-0011](../docs/adr/0011-runtime-channel-msb.md). |
 
 After the merge of an image change, `images.yml` publishes new digests on `main`. `image-digests.json` and `toolchain-digests.json` are not Renovate's: a person copies the digests from the job summary in a second pull request ([Release](#release)).
 
