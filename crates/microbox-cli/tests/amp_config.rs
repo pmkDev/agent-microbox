@@ -16,6 +16,7 @@ use serde::Deserialize;
 struct Config {
     lockfiles: Vec<String>,
     toolchains: BTreeMap<String, String>,
+    checks: BTreeMap<String, String>,
 }
 
 fn root() -> PathBuf {
@@ -38,8 +39,9 @@ fn lockfiles(dir: &Path, found: &mut Vec<String>) {
         let (path, name) = (entry.path(), entry.file_name());
         let name = name.to_str().unwrap();
         if entry.file_type().unwrap().is_dir() {
-            // What git, a build or an installation put there.
-            if ![".git", "target", "node_modules", ".venv"].contains(&name) {
+            // What git, a build or an installation put there, or another worktree.
+            let not_own = [".git", "target", "node_modules", ".venv"].contains(&name);
+            if !not_own && !path.join(".git").exists() {
                 lockfiles(&path, found);
             }
         } else if ["Cargo.lock", "package-lock.json", "uv.lock"].contains(&name) {
@@ -57,6 +59,25 @@ fn every_lockfile_is_named() {
     lockfiles(&root(), &mut found);
     found.sort();
     assert_eq!(named, found);
+}
+
+#[test]
+fn the_checks_are_the_commands_of_ci() {
+    let workflow = read(".github/workflows/ci.yml");
+    // The process recorder's commands are the same ones, in its own directory.
+    let mut ci: Vec<&str> = workflow
+        .lines()
+        .map(|line| line.trim_start().trim_start_matches("run: "))
+        .filter(|line| line.starts_with("cargo ") && *line != "cargo --version")
+        .collect();
+    let checks = config().checks;
+    let mut checks: Vec<&str> = checks
+        .values()
+        .map(|check| check.trim_start_matches("cd images/base/recorder && "))
+        .collect();
+    ci.sort_unstable();
+    checks.sort_unstable();
+    assert_eq!(checks, ci);
 }
 
 #[test]

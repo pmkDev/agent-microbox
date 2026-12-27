@@ -8,11 +8,11 @@ They are the commands of [`ci.yml`](../.github/workflows/ci.yml), without a mode
 
 ## What a box cannot run
 
-**A patch to a part in this list is not proven by the checks.** CI runs everything on the pull request except L3, which runs on `main` and by hand.
+**A patch to a part in this list is not proven by the checks.** CI runs L2 and the image and bundle builds on the pull request. L3 runs only on `main` and by hand, the release build only for a tag and by hand.
 
 | Not run | Because |
 |---|---|
-| L2: `contract`, `run-l2`, `binary-l2` | They boot boxes, and a box has no KVM. They also need the runtime, cosign, the published images and, for `contract`, Docker. |
+| L2: `contract`, `run-l2`, `binary-l2` | They boot boxes, and a box has no KVM. They also need the runtime, cosign, the published images and, for `contract` and `run-l2`, Docker. |
 | L3 | KVM and a model credential |
 | Code behind the features `l2` and `l3` | Neither feature is on, so the checks do not even compile it, like `ci.yml`. A patch that breaks an L2 test's build passes. |
 | The image, toolchain bundle and release builds, and their scans | Docker, a network, Grype |
@@ -22,7 +22,7 @@ Tests that need KVM still [fail without it](../SECURITY_INVARIANTS.md): they are
 
 ## Versions
 
-A toolchain in `.amp.toml` has to be a bundle that agent-microbox has released, in the release that AMP pins. A run with another version ends before its box starts. [Tests](../crates/microbox-cli/tests/amp_config.rs) fail when a lockfile is not named, when a toolchain has no pinned bundle in [`toolchain-digests.json`](../images/toolchain-digests.json), or when its Rust is not the one that [`images/base/Dockerfile`](../images/base/Dockerfile) builds the process recorder with. They cannot tell whether AMP already pins a release with that bundle.
+A toolchain in `.amp.toml` has to be a bundle that agent-microbox has released, in the release that AMP pins. A run with another version ends before its box starts. [Tests](../crates/microbox-cli/tests/amp_config.rs) fail when a lockfile is not named, when the checks are not the commands of `ci.yml`, when a toolchain has no pinned bundle in [`toolchain-digests.json`](../images/toolchain-digests.json), or when its Rust is not the one that [`images/base/Dockerfile`](../images/base/Dockerfile) builds the process recorder with. They cannot tell whether AMP already pins a release with that bundle.
 
 So a new Rust version for the recorder's image needs its [bundle](../images/README.md#adding-a-bundle-or-a-version) first, and Renovate's pull request for that image stays red until then. The rest of CI and the release use the Rust that GitHub's runner has, which is usually newer: its Clippy can report what the check `lint` does not.
 
