@@ -9,8 +9,9 @@
 //! `.github/workflows/l2.yml`.
 //!
 //! Also here, as they need the real process: the idle limit (INV-40), the project policy from
-//! the base commit after the agent edited it (INV-11), `stop --all` of a running box (INV-41)
-//! and a run recorded by the process recorder (INV-60).
+//! the base commit after the agent edited it (INV-11), `stop --all` of a running box (INV-41),
+//! a run recorded by the process recorder (INV-60) and what the agent may do with Claude Code's
+//! managed settings.
 //! Run: `cargo test -p microbox-cli --features l2 --test binary_l2 -- --test-threads=1`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -405,4 +406,25 @@ fn a_run_with_a_host_service_reports_every_program_the_task_started() {
         "{events:?}"
     );
     forwarder.assert_recorded_the_task();
+}
+
+#[test]
+fn the_agent_reads_claude_codes_managed_settings_and_cannot_change_them() {
+    // Claude Code ignores settings it cannot read, and then denies itself every edit.
+    let dir = Dir::new("managed-settings");
+    let repo = repo(&dir, &[]);
+    let task = "cat /etc/claude-code/managed-settings.json > settings.json; \
+                touch /etc/claude-code/managed-settings.json && exit 41; \
+                touch /etc/claude-code/new && exit 42; \
+                true";
+
+    let output = microbox_run(&dir, &repo, "microbox-claude", &["--task", task], &[]);
+
+    let summary = summary(&output, (0, "succeeded"));
+    let patch = std::fs::read_to_string(summary["patch_file"].as_str().unwrap()).unwrap();
+    // Not the whole file: this checkout's can be newer than the pinned image's.
+    assert!(
+        patch.contains(r#"+    "defaultMode": "bypassPermissions""#),
+        "the agent cannot read the settings: {patch}"
+    );
 }
