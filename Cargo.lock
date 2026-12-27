@@ -2616,7 +2616,7 @@ dependencies = [
 
 [[package]]
 name = "microbox"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rustix",
  "serde",
@@ -2628,7 +2628,7 @@ dependencies = [
 
 [[package]]
 name = "microbox-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "microbox",
  "microbox-microsandbox",
@@ -2641,7 +2641,7 @@ dependencies = [
 
 [[package]]
 name = "microbox-microsandbox"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "microbox",
  "microsandbox",
