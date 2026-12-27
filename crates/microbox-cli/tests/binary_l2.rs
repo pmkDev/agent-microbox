@@ -10,8 +10,8 @@
 //!
 //! Also here, as they need the real process: the idle limit (INV-40), the project policy from
 //! the base commit after the agent edited it (INV-11), `stop --all` of a running box (INV-41),
-//! a run recorded by the process recorder (INV-60) and what the agent may do with Claude Code's
-//! managed settings.
+//! a run recorded by the process recorder (INV-60), what the agent may do with Claude Code's
+//! managed settings, and an image download that breaks off.
 //! Run: `cargo test -p microbox-cli --features l2 --test binary_l2 -- --test-threads=1`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -20,14 +20,16 @@
 mod l2_support;
 #[path = "../../microbox-microsandbox/tests/support/recorded_run.rs"]
 mod recorded_run;
+#[path = "l2_support/registry.rs"]
+mod registry;
 
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use l2_support::{
     Dir, IMAGE, box_records, events, git, microbox_command, microbox_run, msb_home, of_type, repo,
-    report, summary, worktree_of,
+    report, require_kvm, summary, worktree_of,
 };
 
 /// A run in a fixture repository with `files` committed; `with_base` makes the run read the
@@ -427,4 +429,62 @@ fn the_agent_reads_claude_codes_managed_settings_and_cannot_change_them() {
         patch.contains(r#"+    "defaultMode": "bypassPermissions""#),
         "the agent cannot read the settings: {patch}"
     );
+}
+
+/// A run whose image, [`IMAGE`], comes from `registry` instead of GHCR.
+fn run_from(dir: &Dir, registry: &registry::Registry) -> Output {
+    require_kvm();
+    let repo = repo(dir, &[]);
+    let image = registry.image();
+    let args = ["--dev-image", &image, "--task", "echo changed > README.md"];
+    let output = Command::new(env!("CARGO_BIN_EXE_microbox"))
+        .current_dir(&repo)
+        .args(["run", "--json"])
+        .args(["--events-dir".as_ref(), dir.events().as_os_str()])
+        .args(["--state-dir".as_ref(), dir.state().as_os_str()])
+        .args(args)
+        .env("MSB_CONFIG_PATH", registry.runtime_config(&dir.0))
+        // An image of this test's own registry is a dev image, which CI refuses (INV-02).
+        .env_remove("CI")
+        .output()
+        .unwrap();
+    report(&args, output)
+}
+
+fn published(image: &str) -> String {
+    let pinned = microbox::PinnedImages::builtin().unwrap();
+    pinned.get(image).unwrap().to_string()
+}
+
+#[test]
+fn a_run_survives_an_image_download_that_breaks_off_once() {
+    let dir = Dir::new("download-once");
+    let registry = registry::Registry::start(&published(IMAGE), 1);
+    let homes_before = box_homes();
+
+    let output = run_from(&dir, &registry);
+
+    assert_eq!(registry.broken().len(), 1);
+    let summary = summary(&output, (0, "succeeded"));
+    let patch = std::fs::read_to_string(summary["patch_file"].as_str().unwrap()).unwrap();
+    assert!(patch.contains("+changed"), "{patch}");
+    assert_eq!(box_homes(), homes_before, "a box home is left behind");
+}
+
+#[test]
+fn a_run_ends_after_three_image_downloads_that_broke_off() {
+    let dir = Dir::new("download-never");
+    let registry = registry::Registry::start(&published(IMAGE), usize::MAX);
+    let homes_before = box_homes();
+
+    let output = run_from(&dir, &registry);
+
+    let summary = summary(&output, (1, "internal_error"));
+    let error = summary["error"].as_str().unwrap();
+    assert!(error.contains("3 attempts"), "{error}");
+    // Layers load side by side, so one attempt can break off more than one.
+    let broken = registry.broken();
+    assert!(broken.len() >= 3, "{broken:?}");
+    assert!(box_records(&dir).is_empty());
+    assert_eq!(box_homes(), homes_before, "a box home is left behind");
 }

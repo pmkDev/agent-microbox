@@ -16,7 +16,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use microbox::{
     Activity, AgentCommand, BoxId, BoxSpec, CopyIn, ExecResult, OwnerLock, RuntimeError,
@@ -27,6 +27,8 @@ use microsandbox::{
     Context, ExecEvent, ExecHandle, LocalContext, LogLevel, MicrosandboxError, NetworkPolicy,
     Sandbox,
 };
+use microsandbox_image::ImageError;
+use oci_client::errors::OciDistributionError;
 use tokio::sync::watch;
 
 use crate::guest::{
@@ -35,6 +37,7 @@ use crate::guest::{
     copy_in_command, login_state_command, new_box_name, parse_login_state, runtime_log_path,
 };
 use crate::plan::{BoxPlan, HostServicePlan};
+use crate::retry::{StartError, start_with_retries};
 use crate::secret_log::{SecretRef, parse_secret_violations};
 
 /// How long a graceful stop may take before destroy gives up on it (destroy forces anyway).
@@ -100,6 +103,54 @@ pub struct ProbeOutput {
 
 fn err(context: &str) -> impl FnOnce(MicrosandboxError) -> RuntimeError + '_ {
     move |e| RuntimeError::new(format!("{context}: {e}"))
+}
+
+/// Whether the failed box creation `e` may be tried again: only when the connection broke during
+/// the image download.
+fn creation_failed(e: MicrosandboxError) -> StartError {
+    let cause = match &e {
+        MicrosandboxError::Image(image) => broken_download(image),
+        _ => None,
+    };
+    match cause {
+        Some(cause) => StartError::DownloadBrokeOff(RuntimeError::new(format!(
+            "cannot create the box: {e}: {cause}"
+        ))),
+        None => StartError::Final(err("cannot create the box")(e)),
+    }
+}
+
+/// The underlying cause if `e` is a connection that could not be made or broke. Every answer of
+/// the registry (a refusal, a server error), a wrong digest and a certificate that does not
+/// verify are none. Of several layers that fail, the SDK reports the first in the image's order.
+fn broken_download(e: &ImageError) -> Option<String> {
+    let request: &reqwest::Error = match e {
+        // A request for a manifest, a config or the start of a layer.
+        ImageError::Registry(OciDistributionError::RequestError(request)) => request,
+        // Inside a layer. A wrong digest arrives here too, but as another type.
+        ImageError::Io(io) => io.get_ref()?.downcast_ref()?,
+        _ => return None,
+    };
+    if request.is_builder() || request.is_redirect() || request.is_status() {
+        return None;
+    }
+    let mut cause: &(dyn std::error::Error + 'static) = request;
+    loop {
+        let io = cause.downcast_ref::<std::io::Error>();
+        // How the TLS layer reports a certificate or a peer it does not accept.
+        if io.is_some_and(|io| io.kind() == std::io::ErrorKind::InvalidData) {
+            return None;
+        }
+        // The `source` of an I/O error skips the error it wraps.
+        let source = match io.and_then(std::io::Error::get_ref) {
+            Some(wrapped) => Some(wrapped as &(dyn std::error::Error + 'static)),
+            None => cause.source(),
+        };
+        match source {
+            Some(source) => cause = source,
+            None => return Some(cause.to_string()),
+        }
+    }
 }
 
 impl MicrosandboxRuntime {
@@ -242,7 +293,7 @@ fn box_context(home: &Path) -> Result<LocalContext, RuntimeError> {
 
 impl MicrosandboxRuntime {
     /// Builds the SDK sandbox for `plan` in its own runtime home.
-    async fn create(&self, plan: &BoxPlan, home: &Path) -> Result<Sandbox, RuntimeError> {
+    async fn create(&self, plan: &BoxPlan, home: &Path) -> Result<Sandbox, StartError> {
         // Contract test only (feature `l2`): host access without the policy, see `HostUpstream`.
         #[cfg(feature = "l2")]
         let test_upstream = self.host_upstream.as_ref().map(|u| HostServicePlan {
@@ -253,14 +304,63 @@ impl MicrosandboxRuntime {
         let test_upstream: Option<HostServicePlan> = None;
         let host_service = match (&plan.host_service, test_upstream) {
             (Some(_), Some(_)) => {
-                return Err(RuntimeError::new(
+                return Err(StartError::Final(RuntimeError::new(
                     "a box has at most one host service, and the policy already opens one",
-                ));
+                )));
             }
             (Some(service), None) => Some(service.clone()),
             (None, upstream) => upstream,
         };
         create(plan, home, host_service).await
+    }
+
+    /// One attempt to start a box. If it fails, nothing of the box stays behind.
+    fn start_once(&self, spec: &BoxSpec) -> Result<BoxId, StartError> {
+        let name = new_box_name();
+        let plan = BoxPlan::new(spec, &name)?;
+        let msb_home = Self::msb_home()?;
+        let home = box_home(&msb_home, &name);
+        if let Some(parent) = home.parent() {
+            create_private_dir(parent)?;
+        }
+        // Locked before the home exists, so no other run ever takes it for a leftover.
+        let lock_path = box_lock(&msb_home, &name);
+        let home_lock = OwnerLock::create(&lock_path)
+            .map_err(|e| RuntimeError::new(format!("cannot lock {}: {e}", lock_path.display())))?;
+        if let Err(e) = create_private_dir(&home) {
+            let _ = home_lock.release();
+            return Err(e.into());
+        }
+        let sandbox = match self.tokio.block_on(self.create(&plan, &home)) {
+            Ok(sandbox) => sandbox,
+            Err(e) => {
+                // Nothing of a box that never started may stay behind (INV-23).
+                let destroyed = self.destroy(&BoxId::new(name));
+                return Err(e.after_cleanup(destroyed));
+            }
+        };
+        let (destroyed, _) = watch::channel(false);
+        let live = LiveBox {
+            sandbox,
+            guest_env: plan.guest_env.clone(),
+            host_service: plan.host_service.clone(),
+            secrets: plan
+                .secrets
+                .iter()
+                .map(|s| SecretRef {
+                    name: s.name.clone(),
+                    placeholder: s.placeholder.clone(),
+                })
+                .collect(),
+            has_toolchains: AtomicBool::new(false),
+            destroyed,
+            _home_lock: home_lock,
+        };
+        self.boxes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.clone(), Arc::new(live));
+        Ok(BoxId::new(name))
     }
 }
 
@@ -271,7 +371,7 @@ async fn create(
     plan: &BoxPlan,
     home: &Path,
     host_service: Option<HostServicePlan>,
-) -> Result<Sandbox, RuntimeError> {
+) -> Result<Sandbox, StartError> {
     let mut policy = NetworkPolicy::builder()
         .default_deny()
         .egress(|rule| rule.allow_domains(plan.allowed_hosts.iter().cloned()));
@@ -285,7 +385,10 @@ async fn create(
         .map_err(|e| RuntimeError::new(format!("cannot build the network policy: {e}")))?;
     let log_level = match RUNTIME_LOG_LEVEL {
         "debug" => LogLevel::Debug,
-        other => return Err(RuntimeError::new(format!("unsupported log level {other}"))),
+        other => {
+            let error = RuntimeError::new(format!("unsupported log level {other}"));
+            return Err(StartError::Final(error));
+        }
     };
     let tls = plan.tls_intercept || host_service.is_some();
     let egress_bytes = plan.egress_bytes_per_sec;
@@ -328,7 +431,7 @@ async fn create(
             s
         });
     }
-    builder.create().await.map_err(err("cannot create the box"))
+    builder.create().await.map_err(creation_failed)
 }
 
 impl SandboxRuntime for MicrosandboxRuntime {
@@ -346,52 +449,11 @@ impl SandboxRuntime for MicrosandboxRuntime {
         Ok(version.to_string())
     }
 
+    /// Tries again when the image download breaks off, each time with a new box: what the failed
+    /// one left behind is gone by then (INV-23). The setup limit counts from this call.
     fn start(&self, spec: &BoxSpec) -> Result<BoxId, RuntimeError> {
-        let name = new_box_name();
-        let plan = BoxPlan::new(spec, &name)?;
-        let msb_home = Self::msb_home()?;
-        let home = box_home(&msb_home, &name);
-        if let Some(parent) = home.parent() {
-            create_private_dir(parent)?;
-        }
-        // Locked before the home exists, so no other run ever takes it for a leftover.
-        let lock_path = box_lock(&msb_home, &name);
-        let home_lock = OwnerLock::create(&lock_path)
-            .map_err(|e| RuntimeError::new(format!("cannot lock {}: {e}", lock_path.display())))?;
-        if let Err(e) = create_private_dir(&home) {
-            let _ = home_lock.release();
-            return Err(e);
-        }
-        let sandbox = match self.tokio.block_on(self.create(&plan, &home)) {
-            Ok(sandbox) => sandbox,
-            Err(e) => {
-                // Nothing of a box that never started may stay behind (INV-23).
-                let _ = self.destroy(&BoxId::new(name));
-                return Err(e);
-            }
-        };
-        let (destroyed, _) = watch::channel(false);
-        let live = LiveBox {
-            sandbox,
-            guest_env: plan.guest_env.clone(),
-            host_service: plan.host_service.clone(),
-            secrets: plan
-                .secrets
-                .iter()
-                .map(|s| SecretRef {
-                    name: s.name.clone(),
-                    placeholder: s.placeholder.clone(),
-                })
-                .collect(),
-            has_toolchains: AtomicBool::new(false),
-            destroyed,
-            _home_lock: home_lock,
-        };
-        self.boxes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(name.clone(), Arc::new(live));
-        Ok(BoxId::new(name))
+        let deadline = Instant::now().checked_add(spec.limits.setup);
+        start_with_retries(deadline, std::thread::sleep, || self.start_once(spec))
     }
 
     fn copy_in(
@@ -680,5 +742,309 @@ fn check(what: &str, code: i32, stderr: &str) -> Result<(), RuntimeError> {
         Err(RuntimeError::new(format!(
             "{what} exited with {code} in the box: {stderr}"
         )))
+    }
+}
+
+/// Which failures of the SDK's real image download are tried again, against a registry on the
+/// loopback. Here and not under `tests/`, because only this module may name the SDK (ADR-0002).
+/// The start of a box itself needs KVM: `binary_l2` breaks off the download of a real run.
+#[cfg(test)]
+mod download_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use std::io::Write;
+    use std::net::{TcpListener, TcpStream};
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::AtomicUsize;
+
+    use microsandbox_image::{GlobalCache, Platform, PullOptions, Reference, Registry};
+
+    use super::*;
+
+    /// How the registry answers a request for the layer.
+    #[derive(Debug, Clone, Copy)]
+    enum Layer {
+        Whole,
+        /// Only what the request asks for with `Range`.
+        Rest,
+        /// Half of it, then the connection ends.
+        Half,
+        /// Another content of the same length.
+        Changed,
+        /// This HTTP status.
+        Status(u16),
+    }
+
+    /// An image of one layer in a registry that speaks plain HTTP. The answers to the first
+    /// requests for the layer are `script`; every later one is the last of them.
+    struct TestRegistry {
+        dir: PathBuf,
+        port: u16,
+        manifest: String,
+        layer_requests: Arc<AtomicUsize>,
+    }
+
+    fn sha256(bytes: &[u8]) -> String {
+        let mut child = Command::new("sha256sum")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        let output = child.wait_with_output().unwrap();
+        let hex = String::from_utf8(output.stdout).unwrap();
+        format!("sha256:{}", hex.split(' ').next().unwrap())
+    }
+
+    /// The head of the next request, in lower case.
+    fn request_head(stream: &mut TcpStream) -> Option<String> {
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            if stream.read(&mut byte).ok()? == 0 {
+                return None;
+            }
+            head.push(byte[0]);
+        }
+        Some(String::from_utf8(head).ok()?.to_lowercase())
+    }
+
+    impl TestRegistry {
+        fn start(label: &str, script: &[Layer]) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("microbox-pull-{label}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("root")).unwrap();
+            std::fs::write(dir.join("root/file"), vec![b'x'; 256 * 1024]).unwrap();
+            let tar = Command::new("tar")
+                .arg("-C")
+                .arg(dir.join("root"))
+                .args(["-cf", "-", "file"])
+                .output()
+                .unwrap();
+            assert!(tar.status.success(), "{tar:?}");
+            let layer = tar.stdout;
+            let platform = Platform::host_linux();
+            let config = serde_json::json!({
+                "architecture": platform.arch.to_string(),
+                "os": "linux",
+                "config": {},
+                "rootfs": { "type": "layers", "diff_ids": [sha256(&layer)] },
+            })
+            .to_string();
+            let manifest = serde_json::json!({
+                "schemaVersion": 2,
+                "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                "config": {
+                    "mediaType": "application/vnd.oci.image.config.v1+json",
+                    "digest": sha256(config.as_bytes()),
+                    "size": config.len(),
+                },
+                "layers": [{
+                    "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                    "digest": sha256(&layer),
+                    "size": layer.len(),
+                }],
+            })
+            .to_string();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let layer_requests = Arc::new(AtomicUsize::new(0));
+            let registry = Self {
+                dir,
+                port,
+                manifest: sha256(manifest.as_bytes()),
+                layer_requests: Arc::clone(&layer_requests),
+            };
+            let layer_path = format!("/blobs/{}", sha256(&layer));
+            let script = script.to_vec();
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().flatten() {
+                    let Some(head) = request_head(&mut stream) else {
+                        continue;
+                    };
+                    let path = head.split(' ').nth(1).unwrap();
+                    let json = "application/vnd.oci.image.manifest.v1+json";
+                    let mut status = 200;
+                    let (kind, whole, sent) = if path.contains("/manifests/") {
+                        let body = manifest.as_bytes().to_vec();
+                        (json, body.len(), body)
+                    } else if path.ends_with(&layer_path) {
+                        let n = layer_requests.fetch_add(1, Ordering::SeqCst);
+                        let mut body = layer.clone();
+                        match script[n.min(script.len() - 1)] {
+                            Layer::Whole => {}
+                            Layer::Rest => {
+                                let (_, range) = head.split_once("range: bytes=").unwrap();
+                                let from: usize = range.split('-').next().unwrap().parse().unwrap();
+                                assert!(from > 0, "nothing to resume");
+                                status = 206;
+                                body.drain(..from);
+                            }
+                            Layer::Half => body.truncate(layer.len() / 2),
+                            Layer::Changed => body[1000] ^= 1,
+                            Layer::Status(code) => {
+                                status = code;
+                                body = vec![b'-'; layer.len()];
+                            }
+                        }
+                        let whole = if status == 206 {
+                            body.len()
+                        } else {
+                            layer.len()
+                        };
+                        ("application/octet-stream", whole, body)
+                    } else if path.contains("/blobs/") {
+                        let body = config.as_bytes().to_vec();
+                        ("application/octet-stream", body.len(), body)
+                    } else {
+                        ("text/plain", 0, Vec::new())
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status} Answer\r\nContent-Type: {kind}\r\n\
+                         Content-Length: {whole}\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = stream.write_all(&sent);
+                }
+            });
+            registry
+        }
+
+        /// Downloads the image the way the SDK does when it creates a sandbox.
+        fn pull(&self, insecure: bool) -> Result<(), StartError> {
+            let host = format!("127.0.0.1:{}", self.port);
+            let reference: Reference = format!("{host}/test/image@{}", self.manifest)
+                .parse()
+                .unwrap();
+            let cache = GlobalCache::new(&self.dir.join("cache")).unwrap();
+            let mut registry = Registry::builder(Platform::host_linux(), cache);
+            if insecure {
+                registry = registry.add_insecure_registries(vec![host]);
+            }
+            let registry = registry.build().unwrap();
+            let tokio = tokio::runtime::Runtime::new().unwrap();
+            tokio
+                .block_on(registry.pull(&reference, &PullOptions::default()))
+                .map(|_| ())
+                .map_err(|e| creation_failed(e.into()))
+        }
+
+        /// [`Self::pull`] under the rules of a box start, without the pauses.
+        fn start_box(&self) -> Result<(), RuntimeError> {
+            start_with_retries(None, |_| (), || self.pull(true))
+        }
+
+        fn layer_requests(&self) -> usize {
+            self.layer_requests.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for TestRegistry {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn a_layer_that_breaks_off_once_is_downloaded_again() {
+        let registry = TestRegistry::start("once", &[Layer::Half, Layer::Whole]);
+        assert_eq!(registry.start_box(), Ok(()));
+        assert_eq!(registry.layer_requests(), 2);
+    }
+
+    #[test]
+    fn the_next_attempt_goes_on_where_the_layer_broke_off() {
+        let registry = TestRegistry::start("resume", &[Layer::Half, Layer::Rest]);
+        assert_eq!(registry.start_box(), Ok(()));
+        assert_eq!(registry.layer_requests(), 2);
+    }
+
+    #[test]
+    fn a_layer_that_always_breaks_off_is_tried_three_times() {
+        let registry = TestRegistry::start("always", &[Layer::Half]);
+        let error = registry.start_box().unwrap_err().to_string();
+        // The message of issue 101, now with its cause and the number of attempts.
+        assert!(
+            error.starts_with("cannot create the box: image error: error decoding response body: "),
+            "{error}"
+        );
+        assert!(error.contains("3 attempts"), "{error}");
+        assert_eq!(registry.layer_requests(), 3);
+    }
+
+    #[test]
+    fn a_layer_with_a_wrong_digest_is_never_tried_again() {
+        let registry = TestRegistry::start("digest", &[Layer::Changed, Layer::Whole]);
+        let error = registry.start_box().unwrap_err().to_string();
+        assert!(error.to_lowercase().contains("digest"), "{error}");
+        assert_eq!(registry.layer_requests(), 1);
+    }
+
+    #[test]
+    fn a_wrong_digest_after_a_broken_download_ends_the_start() {
+        let registry =
+            TestRegistry::start("then-digest", &[Layer::Half, Layer::Changed, Layer::Whole]);
+        let error = registry.start_box().unwrap_err().to_string();
+        assert!(error.to_lowercase().contains("digest"), "{error}");
+        assert_eq!(registry.layer_requests(), 2);
+    }
+
+    #[test]
+    fn an_answer_of_the_registry_is_never_tried_again() {
+        for status in [401, 403, 404, 429, 500, 503] {
+            let registry =
+                TestRegistry::start(&status.to_string(), &[Layer::Status(status), Layer::Whole]);
+            let error = registry.start_box().unwrap_err().to_string();
+            assert!(!error.contains("attempt"), "{status}: {error}");
+            assert_eq!(registry.layer_requests(), 1, "{status}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_registry_that_hangs_up_may_be_tried_again() {
+        let mut registry = TestRegistry::start("hangs-up", &[Layer::Whole]);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        registry.port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || listener.incoming().for_each(drop));
+        let error = registry.pull(true).unwrap_err();
+        assert!(
+            matches!(error, StartError::DownloadBrokeOff(_)),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_certificate_that_does_not_verify_is_never_tried_again() {
+        let mut registry = TestRegistry::start("certificate", &[Layer::Whole]);
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        // The tests enable no other provider, and this server only has to be refused.
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+            )
+            .unwrap();
+        let config = Arc::new(config);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        registry.port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let conn = rustls::ServerConnection::new(Arc::clone(&config)).unwrap();
+                let mut tls = rustls::StreamOwned::new(conn, stream);
+                let _ = tls.read(&mut [0u8; 1024]);
+            }
+        });
+        let error = registry.pull(false).unwrap_err();
+        assert!(matches!(error, StartError::Final(_)), "{error:?}");
     }
 }

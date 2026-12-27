@@ -13,6 +13,9 @@ const ADAPTER_MODULE: &str = "crates/microbox-microsandbox/src/sdk.rs";
 /// The only manifest that may depend on the SDK.
 const ADAPTER_MANIFEST: &str = "crates/microbox-microsandbox/Cargo.toml";
 
+/// The SDK's own dependencies whose error types the adapter reads: as runtime-specific as the SDK.
+const SDK_ERROR_CRATES: [&str; 2] = ["oci_client", "reqwest"];
+
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -146,7 +149,10 @@ fn sdk_identifiers(source: &str) -> Vec<(usize, String)> {
                     }
                     i += 1;
                 }
-            } else if ident == "microsandbox" || ident.starts_with("microsandbox_") {
+            } else if ident == "microsandbox"
+                || ident.starts_with("microsandbox_")
+                || SDK_ERROR_CRATES.contains(&ident.as_str())
+            {
                 found.push((line, ident));
             }
         } else {
@@ -166,6 +172,7 @@ const B: &str = r#"microsandbox_network::x "quoted" "#;
 const C: char = 'm';
 fn f<'a>(x: &'a str) {}
 use microsandbox::Sandbox;
+use oci_client::Client;
 fn g() -> microsandbox_network::Policy { todo!() }
 let microbox_microsandbox = 1;
 "##;
@@ -173,7 +180,8 @@ let microbox_microsandbox = 1;
         sdk_identifiers(source),
         [
             (8, "microsandbox".to_owned()),
-            (9, "microsandbox_network".to_owned())
+            (9, "oci_client".to_owned()),
+            (10, "microsandbox_network".to_owned())
         ]
     );
 }
@@ -266,7 +274,11 @@ fn only_the_adapter_crate_depends_on_the_sdk() {
         let deps: Vec<&str> = text
             .lines()
             .map(str::trim_start)
-            .filter(|l| l.starts_with("microsandbox") || l.contains("package = \"microsandbox"))
+            .filter(|l| {
+                ["microsandbox", "oci-client", "reqwest"]
+                    .iter()
+                    .any(|c| l.starts_with(c) || l.contains(&format!("package = \"{c}")))
+            })
             .collect();
         if name == ADAPTER_MANIFEST {
             assert!(
