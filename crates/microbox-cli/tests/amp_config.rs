@@ -64,17 +64,22 @@ fn every_lockfile_is_named() {
 #[test]
 fn the_checks_are_the_commands_of_ci() {
     let workflow = read(".github/workflows/ci.yml");
-    // The process recorder's commands are the same ones, in its own directory.
-    let mut ci: Vec<&str> = workflow
-        .lines()
-        .map(|line| line.trim_start().trim_start_matches("run: "))
-        .filter(|line| line.starts_with("cargo ") && *line != "cargo --version")
-        .collect();
-    let checks = config().checks;
-    let mut checks: Vec<&str> = checks
-        .values()
-        .map(|check| check.trim_start_matches("cd images/base/recorder && "))
-        .collect();
+    let (mut ci, mut directory) = (Vec::new(), String::new());
+    for line in workflow.lines().map(str::trim_start) {
+        // The next step starts at the root again.
+        let line = line.strip_prefix("- ").map_or(line, |first| {
+            directory.clear();
+            first
+        });
+        if let Some(path) = line.strip_prefix("working-directory: ") {
+            directory = format!("cd {path} && ");
+        }
+        let command = line.trim_start_matches("run: ");
+        if command.starts_with("cargo ") && command != "cargo --version" {
+            ci.push(format!("{directory}{command}"));
+        }
+    }
+    let mut checks: Vec<String> = config().checks.into_values().collect();
     ci.sort_unstable();
     checks.sort_unstable();
     assert_eq!(checks, ci);
