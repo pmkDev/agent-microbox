@@ -16,6 +16,8 @@
 #   4. started unprivileged with an untrusted CA: the entrypoint refuses
 # And of the entrypoint's other job (INV-60, ADR-0014):
 #   5. the image holds the process recorder, and nothing starts when it cannot record
+# And of the user the entrypoint drops to, if the image has Claude Code:
+#   6. `agent` can read Claude Code's managed settings and cannot change them
 # Needs: docker, openssl, python3 on the host.
 set -euo pipefail
 
@@ -126,5 +128,19 @@ not_recorded() {
 check "a command that cannot be recorded does not start" ok not_recorded
 check "the recorder is root's only" ok \
     run --entrypoint sh "$image" -c 'test "$(stat -c "%u %a" /usr/local/bin/microbox-recorder)" = "0 700"'
+
+# Claude Code ignores managed settings it cannot read, and then denies itself every edit.
+if docker run --rm --entrypoint sh "$image" -c 'command -v claude' >/dev/null 2>&1; then
+    check "the agent can read Claude Code's managed settings" ok \
+        run "$image" grep -q '"defaultMode": "bypassPermissions"' /etc/claude-code/managed-settings.json
+    # Neither the file, nor its folder (a replaced file, a drop-in), nor the folder's place.
+    # shellcheck disable=SC2016 # expanded in the container
+    check "the agent cannot change Claude Code's managed settings" ok \
+        run "$image" sh -c 'cd /etc && test "$(id -un)" = agent &&
+            ! (echo >> claude-code/managed-settings.json) &&
+            ! rm -f claude-code/managed-settings.json &&
+            ! mkdir claude-code/managed-settings.d &&
+            ! mv claude-code claude-code.old'
+fi
 
 exit "$fail"
