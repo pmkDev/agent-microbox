@@ -1,4 +1,5 @@
 /target/
+/images/base/recorder/target/
 **/*.rs.bk
 *.pdb
 

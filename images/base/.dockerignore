@@ -1,0 +1,2 @@
+# A local build of the recorder: nothing from it belongs into the image.
+recorder/target

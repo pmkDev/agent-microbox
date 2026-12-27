@@ -1,7 +1,9 @@
-# A member of the repository's workspace, so CI checks and tests it like the other crates. The
-# image build has only this directory, so nothing here is inherited from the workspace, and the
-# Cargo.lock next to this file is the one the image is built with; a test keeps it equal to the
-# workspace's.
+# A workspace of its own: the image build has only this directory, so nothing here is inherited
+# from the repository's workspace, and the Cargo.lock next to this file is the one the image is
+# built with. As a member of the repository's workspace, cargo (and so Renovate) would only ever
+# update the lock file there. Tests keep both the same; CI checks this workspace like the other.
+[workspace]
+
 [package]
 name = "microbox-recorder"
 description = "The process recorder of the agent images: reports every program started in a box to the host service (ADR-0014)."

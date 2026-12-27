@@ -1,5 +1,5 @@
-//! L1: the image is built with the same dependencies that CI tests, and held to the same rules
-//! as the rest of the workspace.
+//! L1: the recorder is built with the same dependency versions as the repository's workspace, and
+//! held to the same rules.
 
 #![allow(clippy::unwrap_used)]
 
@@ -34,9 +34,25 @@ fn the_images_lock_file_agrees_with_the_workspaces() {
     let other: Vec<_> = image.difference(&workspace).collect();
     assert!(
         other.is_empty(),
-        "not in the workspace's Cargo.lock: {other:#?}\nTo repair: copy images/base/recorder \
-         elsewhere, put the workspace's Cargo.lock into it and run `cargo metadata` there"
+        "not in the workspace's Cargo.lock: {other:#?}\nTo repair: run `cargo update \
+         --package <name> --precise <version>` in the one that is behind"
     );
+}
+
+/// Cargo writes the lock file of the workspace a crate belongs to. Only as a workspace of its own
+/// does the recorder get the update when `cargo update` runs on its manifest, as Renovate does.
+#[test]
+fn an_update_of_the_recorder_reaches_the_images_lock_file() {
+    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let out = std::process::Command::new(env!("CARGO"))
+        .args(["locate-project", "--workspace", "--message-format", "plain"])
+        .arg("--manifest-path")
+        .arg(&own)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let root = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(Path::new(root.trim()), own);
 }
 
 #[test]

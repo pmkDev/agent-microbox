@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/microbox", "crates/microbox-microsandbox", "crates/microbox-cli", "images/base/recorder"]
+members = ["crates/microbox", "crates/microbox-microsandbox", "crates/microbox-cli"]
+# A workspace of its own, see its Cargo.toml.
+exclude = ["images/base/recorder"]
 
 [workspace.package]
 version = "0.2.0"
