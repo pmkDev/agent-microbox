@@ -147,12 +147,16 @@ impl Client {
         if roots.is_empty() {
             return Err(fail("it holds no certificate".to_owned()));
         }
-        let tls =
-            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .map_err(|e| fail(e.to_string()))?
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+        // rustls 0.23.48 deprecates its ring provider because ring has no post-quantum key exchange.
+        // This connection ends on the box's own host, and the other provider, aws-lc-rs, would add
+        // a large C library to what runs in every box.
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let tls = ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .map_err(|e| fail(e.to_string()))?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
         Ok(Self {
             endpoint: endpoint.clone(),
             tls: Arc::new(tls),
