@@ -133,14 +133,14 @@ check "the recorder is root's only" ok \
 if docker run --rm --entrypoint sh "$image" -c 'command -v claude' >/dev/null 2>&1; then
     check "the agent can read Claude Code's managed settings" ok \
         run "$image" grep -q '"defaultMode": "bypassPermissions"' /etc/claude-code/managed-settings.json
-    # Neither the file, nor its folder (a replaced file, a drop-in), nor the folder's place.
+    # All of it belongs to root (an owner could change the mode) and none of it is writable for
+    # the agent, nor is /etc, where the folder could be replaced.
     # shellcheck disable=SC2016 # expanded in the container
     check "the agent cannot change Claude Code's managed settings" ok \
-        run "$image" sh -c 'cd /etc && test "$(id -un)" = agent &&
-            ! (echo >> claude-code/managed-settings.json) &&
-            ! rm -f claude-code/managed-settings.json &&
-            ! mkdir claude-code/managed-settings.d &&
-            ! mv claude-code claude-code.old'
+        run "$image" sh -c 'test "$(id -un)" = agent &&
+            etc="$(find /etc -maxdepth 0 \( ! -user root -o -writable \))" &&
+            settings="$(find /etc/claude-code \( ! -user root -o -writable \))" &&
+            echo "not only root can change: $etc $settings" && test -z "$etc$settings"'
 fi
 
 exit "$fail"
