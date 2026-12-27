@@ -17,6 +17,15 @@ ARG CLAUDE_CODE_VERSION=2.1.358
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 
+# The node binary needs libatomic since Node 26, and the base image does not have it. As a
+# Debian package, so that a scanner sees it. Caches are removed as in the base image.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends libatomic1; \
+    apt-get clean; \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/cache/debconf/*-old /var/log/apt/* /var/log/dpkg.log; \
+    node --version
+
 # npm verifies every tarball against the registry integrity hash. npm does not
 # run the package's postinstall script by default; the native binary comes from
 # the platform optional dependency, and `claude --version` proves it works. The
