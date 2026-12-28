@@ -38,7 +38,7 @@ What every bundle keeps to:
 - `smoke.sh` shows as the user `agent`, without a network, that the tools work.
 - `project/` is a small project whose `test.sh` builds and tests it offline. `check.sh` runs it in a container, the L2 tests in a box.
 
-`toolchains/build.sh` builds a bundle, `toolchains/check.sh` checks its shape and runs `smoke.sh` and the project in `microbox-base`, `toolchains/scan.sh` scans it with Grype. A HIGH or CRITICAL vulnerability with a fix fails the job; an exception goes into [`.grype.yaml`](../.grype.yaml) in the repository root with its reason. The scan does not see what is linked into a program ([limits](../docs/limits.md#security-limits)).
+`toolchains/build.sh` builds a bundle, `toolchains/check.sh` checks its shape and runs `smoke.sh` and the project in `microbox-base`, `toolchains/scan.sh` scans it with Grype. The scanner does not recognise Rust 1.100 by itself, so the script checks the version in the standard library, adds Rust to the SBOM and has Grype look it up separately. A HIGH or CRITICAL vulnerability with a fix fails the job; an exception goes into [`.grype.yaml`](../.grype.yaml) in the repository root with its reason. The scan does not see what is linked into a program ([limits](../docs/limits.md#security-limits)).
 
 ### Adding a bundle or a version
 
