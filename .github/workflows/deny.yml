@@ -35,8 +35,9 @@ jobs:
       - name: Install cargo-deny
         run: cargo install --locked cargo-deny --version "$CARGO_DENY_VERSION"
 
+      # index-failure: a yanked crate must not slip through because the index could not be read.
       - name: Workspace
-        run: cargo deny --locked check
+        run: cargo deny --locked check -D index-failure
 
       # The same rules. It has only a few of the crates, so not every exception is needed here.
       - name: Process recorder
@@ -44,4 +45,4 @@ jobs:
         working-directory: images/base/recorder
         run: >-
           cargo deny --locked --config ../../../deny.toml check
-          -A advisory-not-detected -A license-exception-not-encountered
+          -D index-failure -A advisory-not-detected -A license-exception-not-encountered
