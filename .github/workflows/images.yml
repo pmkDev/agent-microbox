@@ -163,7 +163,7 @@ jobs:
       - name: Log in to GHCR
         env:
           GH_TOKEN: ${{ github.token }}
-        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
       - name: Build, check and push microbox-base
         id: base
@@ -183,13 +183,15 @@ jobs:
 
       - name: Build, check and push microbox-claude
         id: claude
+        env:
+          BASE_IMAGE: ${{ steps.base.outputs.name }}@${{ steps.base.outputs.digest }}
         run: |
           set -euo pipefail
           repo="$REGISTRY/microbox-claude"
           # Layered on the exact base digest pushed above, never on a tag.
           # shellcheck disable=SC2086 # LABELS holds several flags
           docker build --provenance=false --sbom=false $LABELS \
-            --build-arg "BASE_IMAGE=${{ steps.base.outputs.name }}@${{ steps.base.outputs.digest }}" \
+            --build-arg "BASE_IMAGE=$BASE_IMAGE" \
             -t "$repo:sha-$GITHUB_SHA" -t "$repo:main" images/claude
           images/check-no-login-state.sh "$repo:sha-$GITHUB_SHA"
           images/check-ca-trust.sh "$repo:sha-$GITHUB_SHA"
@@ -353,7 +355,7 @@ jobs:
       - name: Log in to GHCR
         env:
           GH_TOKEN: ${{ github.token }}
-        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
       # The run-time check refuses anything but one gzip layer, so nothing else is published.
       - name: Push
