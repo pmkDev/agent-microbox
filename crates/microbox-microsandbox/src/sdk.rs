@@ -7,7 +7,8 @@
 //! from several threads at once (`exec` on one, `destroy` on the limit watcher).
 //!
 //! Each box runs in its own runtime home ([`box_home`]): its own catalog database, sandbox
-//! directory and TLS CA, sharing only the image cache. The runtime persists secret values in
+//! directory and TLS CA, sharing only the image cache (not even that with an image from the image
+//! store, ADR-0015). The runtime persists secret values in
 //! its catalog (`db/msb.db`, SQLite, where deleted rows can linger in free pages and the WAL),
 //! so `destroy` removes the whole home and with it every copy (INV-23).
 
@@ -19,13 +20,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use microbox::{
-    Activity, AgentCommand, BoxId, BoxSpec, CopyIn, ExecResult, OwnerLock, RuntimeError,
-    SandboxRuntime, SecretViolation, UntrustedPatch,
+    Activity, AgentCommand, BoxId, BoxSpec, CopyIn, ExecResult, ImageArchive, OwnerLock,
+    RuntimeError, SandboxRuntime, SecretViolation, UntrustedPatch,
 };
-use microsandbox::sandbox::DestroyOptions;
+use microsandbox::sandbox::{DestroyOptions, PullPolicy};
 use microsandbox::{
-    Context, ExecEvent, ExecHandle, LocalContext, LogLevel, MicrosandboxError, NetworkPolicy,
-    Sandbox,
+    Context, ExecEvent, ExecHandle, Image, ImageHandle, LocalContext, LogLevel, MicrosandboxError,
+    NetworkPolicy, Sandbox,
 };
 use microsandbox_image::ImageError;
 use oci_client::errors::OciDistributionError;
@@ -267,10 +268,23 @@ async fn spawn(
         .map_err(err("cannot start a command in the box"))
 }
 
+/// Where the runtime keeps the images it unpacked.
+#[derive(Debug, Clone, Copy)]
+enum ImageCache {
+    /// Every box of this user shares it.
+    Shared,
+    /// In the box's own home, and gone with it.
+    OfTheBox,
+}
+
+fn own_image_cache(home: &Path) -> PathBuf {
+    home.join("image-cache")
+}
+
 /// The runtime context of the box home `home`: its own catalog and sandbox directory, the
-/// shared image cache, and the runtime binaries of the default installation (a box home has
-/// none of its own). Creates nothing on disk.
-fn box_context(home: &Path) -> Result<LocalContext, RuntimeError> {
+/// image cache, and the runtime binaries of the default installation (a box home has none of its
+/// own). Creates nothing on disk.
+fn box_context(home: &Path, image_cache: ImageCache) -> Result<LocalContext, RuntimeError> {
     static RUNTIME: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     let config = microsandbox::config::config().map_err(err("cannot read the runtime config"))?;
     // The SDK registration is set-once and process-wide; it only names the installed runtime.
@@ -286,9 +300,36 @@ fn box_context(home: &Path) -> Result<LocalContext, RuntimeError> {
         .map_err(|e| RuntimeError::new(format!("microsandbox runtime not found: {e}")))?;
     LocalContext::builder()
         .home(home)
-        .cache_dir(config.cache_dir())
+        .cache_dir(match image_cache {
+            ImageCache::Shared => config.cache_dir(),
+            ImageCache::OfTheBox => own_image_cache(home),
+        })
         .build()
         .map_err(err("cannot set up the box's runtime home"))
+}
+
+/// Loads `archive` into the image cache of `context` as `image`, which names its digest. The
+/// cache must be the box's own: what lies unpacked in a shared one cannot be compared with the
+/// pinned digest any more (ADR-0015).
+async fn load_archive(
+    context: &LocalContext,
+    archive: &ImageArchive,
+    image: &str,
+) -> Result<(), RuntimeError> {
+    let loaded = Image::load_local(context, &archive.path(), vec![image.to_owned()])
+        .await
+        .map_err(err("cannot load the image from the image store"))?;
+    let pinned = image.split_once('@').map(|(_, digest)| digest);
+    let is_pinned = |handle: &ImageHandle| {
+        handle.reference() == image && pinned.is_some() && handle.manifest_digest() == pinned
+    };
+    if loaded.iter().any(is_pinned) {
+        Ok(())
+    } else {
+        Err(RuntimeError::new(format!(
+            "the runtime loaded another image than {image} from the image store"
+        )))
+    }
 }
 
 impl MicrosandboxRuntime {
@@ -392,11 +433,22 @@ async fn create(
     };
     let tls = plan.tls_intercept || host_service.is_some();
     let egress_bytes = plan.egress_bytes_per_sec;
-    let context = box_context(home)?;
+    let (context, pull_policy) = match &plan.image_archive {
+        None => (
+            box_context(home, ImageCache::Shared)?,
+            PullPolicy::default(),
+        ),
+        Some(archive) => {
+            let context = box_context(home, ImageCache::OfTheBox)?;
+            load_archive(&context, archive, &plan.image).await?;
+            (context, PullPolicy::Never)
+        }
+    };
     let mut builder = context
         .sandboxes()
         .builder(plan.name.clone())
         .image(plan.image.as_str())
+        .pull_policy(pull_policy)
         .cpus(plan.cpus)
         .memory(plan.memory_mib)
         .root_disk(plan.disk_mib)
@@ -654,7 +706,13 @@ fn destroy_home(
     name: &str,
     home: &Path,
 ) -> Result<(), RuntimeError> {
-    let context = box_context(home)?;
+    // As it was created: a leftover home shows it.
+    let image_cache = if own_image_cache(home).exists() {
+        ImageCache::OfTheBox
+    } else {
+        ImageCache::Shared
+    };
+    let context = box_context(home, image_cache)?;
     destroy_once_ended(ENDING, || {
         tokio.block_on(async {
             let sandbox = match context.sandboxes().get(name).await {
@@ -758,8 +816,9 @@ fn check(what: &str, code: i32, stderr: &str) -> Result<(), RuntimeError> {
     }
 }
 
-/// Which failures of the SDK's real image download are tried again, against a registry on the
-/// loopback. Here and not under `tests/`, because only this module may name the SDK (ADR-0002).
+/// How the SDK's real image cache gets an image: which failures of a download are tried again,
+/// against a registry on the loopback, and that an image from the image store needs none.
+/// Here and not under `tests/`, because only this module may name the SDK (ADR-0002).
 /// The start of a box itself needs KVM: `binary_l2` breaks off the download of a real run.
 #[cfg(test)]
 mod download_tests {
@@ -809,6 +868,44 @@ mod download_tests {
         format!("sha256:{}", hex.split(' ').next().unwrap())
     }
 
+    /// The layer, the config and the manifest of an image with one file. Works below `dir`.
+    fn test_image(dir: &Path) -> (Vec<u8>, String, String) {
+        std::fs::create_dir_all(dir.join("root")).unwrap();
+        std::fs::write(dir.join("root/file"), vec![b'x'; 256 * 1024]).unwrap();
+        let tar = Command::new("tar")
+            .arg("-C")
+            .arg(dir.join("root"))
+            .args(["-cf", "-", "file"])
+            .output()
+            .unwrap();
+        assert!(tar.status.success(), "{tar:?}");
+        let layer = tar.stdout;
+        let platform = Platform::host_linux();
+        let config = serde_json::json!({
+            "architecture": platform.arch.to_string(),
+            "os": "linux",
+            "config": {},
+            "rootfs": { "type": "layers", "diff_ids": [sha256(&layer)] },
+        })
+        .to_string();
+        let manifest = serde_json::json!({
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "config": {
+                "mediaType": "application/vnd.oci.image.config.v1+json",
+                "digest": sha256(config.as_bytes()),
+                "size": config.len(),
+            },
+            "layers": [{
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": sha256(&layer),
+                "size": layer.len(),
+            }],
+        })
+        .to_string();
+        (layer, config, manifest)
+    }
+
     /// The head of the next request, in lower case.
     fn request_head(stream: &mut TcpStream) -> Option<String> {
         let mut head = Vec::new();
@@ -827,39 +924,7 @@ mod download_tests {
             let dir =
                 std::env::temp_dir().join(format!("microbox-pull-{label}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(dir.join("root")).unwrap();
-            std::fs::write(dir.join("root/file"), vec![b'x'; 256 * 1024]).unwrap();
-            let tar = Command::new("tar")
-                .arg("-C")
-                .arg(dir.join("root"))
-                .args(["-cf", "-", "file"])
-                .output()
-                .unwrap();
-            assert!(tar.status.success(), "{tar:?}");
-            let layer = tar.stdout;
-            let platform = Platform::host_linux();
-            let config = serde_json::json!({
-                "architecture": platform.arch.to_string(),
-                "os": "linux",
-                "config": {},
-                "rootfs": { "type": "layers", "diff_ids": [sha256(&layer)] },
-            })
-            .to_string();
-            let manifest = serde_json::json!({
-                "schemaVersion": 2,
-                "mediaType": "application/vnd.oci.image.manifest.v1+json",
-                "config": {
-                    "mediaType": "application/vnd.oci.image.config.v1+json",
-                    "digest": sha256(config.as_bytes()),
-                    "size": config.len(),
-                },
-                "layers": [{
-                    "mediaType": "application/vnd.oci.image.layer.v1.tar",
-                    "digest": sha256(&layer),
-                    "size": layer.len(),
-                }],
-            })
-            .to_string();
+            let (layer, config, manifest) = test_image(&dir);
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             let layer_requests = Arc::new(AtomicUsize::new(0));
@@ -1059,5 +1124,93 @@ mod download_tests {
         });
         let error = registry.pull(false).unwrap_err();
         assert!(matches!(error, StartError::Final(_)), "{error:?}");
+    }
+
+    /// A box home whose own image cache holds the archive of [`test_image`] from an image store.
+    struct StoredImage {
+        dir: PathBuf,
+        reference: String,
+        archive: ImageArchive,
+        context: LocalContext,
+    }
+
+    impl StoredImage {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("microbox-stored-{label}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let (layer, config, manifest) = test_image(&dir);
+            // A host that answers nothing: only the store can serve the image.
+            let reference = format!("127.0.0.1:1/test/image@{}", sha256(manifest.as_bytes()));
+            let image = microbox::ImageRef::parse(&reference).unwrap();
+            let store = microbox::ImageStore::new(dir.join("store"));
+            let blobs = store.entry(&image).join("blobs/sha256");
+            std::fs::create_dir_all(&blobs).unwrap();
+            for content in [&layer[..], config.as_bytes(), manifest.as_bytes()] {
+                let digest = sha256(content);
+                std::fs::write(blobs.join(digest.strip_prefix("sha256:").unwrap()), content)
+                    .unwrap();
+            }
+            let archive = store
+                .archive(&image, &dir.join("state"), &microbox::RunId::generate())
+                .unwrap();
+            let home = dir.join("home");
+            // As `box_context`, without the runtime's binaries, which L1 does not have.
+            let context = LocalContext::builder()
+                .home(&home)
+                .cache_dir(own_image_cache(&home))
+                .build()
+                .unwrap();
+            Self {
+                dir,
+                reference,
+                archive,
+                context,
+            }
+        }
+
+        fn load(&self, reference: &str) -> Result<(), RuntimeError> {
+            tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(load_archive(&self.context, &self.archive, reference))
+        }
+
+        /// What the SDK does with the image when it creates a sandbox under `PullPolicy::Never`.
+        fn is_cached(&self) -> bool {
+            let cache = GlobalCache::new(&self.context.cache_dir()).unwrap();
+            let registry = Registry::builder(Platform::host_linux(), cache)
+                .build()
+                .unwrap();
+            let options = PullOptions {
+                pull_policy: microsandbox_image::PullPolicy::Never,
+                ..PullOptions::default()
+            };
+            tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(registry.pull(&self.reference.parse().unwrap(), &options))
+                .is_ok()
+        }
+    }
+
+    impl Drop for StoredImage {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn a_stored_image_is_ready_in_the_box_home_without_a_registry() {
+        let stored = StoredImage::new("load");
+        assert!(!stored.is_cached());
+        assert_eq!(stored.load(&stored.reference), Ok(()));
+        assert!(stored.is_cached());
+    }
+
+    #[test]
+    fn a_stored_image_with_another_digest_than_the_pinned_one_does_not_load() {
+        let stored = StoredImage::new("other");
+        let other = format!("127.0.0.1:1/test/image@sha256:{:064}", 1);
+        assert!(stored.load(&other).is_err());
     }
 }

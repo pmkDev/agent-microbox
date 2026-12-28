@@ -16,7 +16,7 @@ They are the commands of [`ci.yml`](../.github/workflows/ci.yml), without a mode
 | L3 | KVM and a model credential |
 | Code behind the features `l2` and `l3` | Neither feature is on, so the checks do not even compile it, like `ci.yml`. A patch that breaks an L2 test's build passes. |
 | The image, toolchain bundle and release builds, and their scans | Docker, a network, Grype |
-| The workflows themselves | Only the L1 tests that read them run. |
+| The workflows themselves | Only the L1 tests that read them run. zizmor and CodeQL ([`code-scanning.yml`](../.github/workflows/code-scanning.yml)) are not in the box. |
 
 Tests that need KVM still [fail without it](../SECURITY_INVARIANTS.md): they are not among the checks, and nothing skips them.
 

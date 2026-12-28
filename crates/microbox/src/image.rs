@@ -3,19 +3,25 @@
 //! `main`. `--dev-image` is the only exception and is refused in CI.
 //!
 //! The check itself sits behind [`ImageVerifier`]: L1 tests use fakes, the CLI uses
-//! [`CosignVerifier`], which runs the `cosign` CLI.
+//! [`CosignVerifier`], which runs the `cosign` CLI, or an [`ImageStore`], which does so without
+//! network (ADR-0015).
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::Path;
 use std::sync::Arc;
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
+use crate::events::RunId;
 use crate::secrets::Redactor;
 
 mod cosign;
+mod store;
 
 pub use cosign::{CosignFetcher, CosignVerifier};
+pub use store::{ArchiveError, FetchReport, Fetched, ImageArchive, ImageStore, StoreError};
 
 /// A container image reference pinned by digest: `<name>@sha256:<64 hex>`, without a tag.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -93,6 +99,15 @@ impl fmt::Display for ImageRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}@{}", self.name, self.digest)
     }
+}
+
+/// The digest `hasher` came to, as lowercase hex.
+pub(crate) fn hex_digest(hasher: Sha256) -> String {
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// The hex part of `sha256:<64 lowercase hex>`; `None` for anything else.
@@ -242,6 +257,8 @@ pub struct ImageRequest {
     pub pinned: PinnedImages,
     /// The signature check.
     pub verifier: Arc<dyn ImageVerifier>,
+    /// Where a pinned image is taken from. Without it, the runtime downloads the image.
+    pub store: Option<ImageStore>,
     /// Whether the `CI` environment variable is set. A dev image is refused then.
     pub ci: bool,
 }
@@ -251,6 +268,12 @@ pub struct ImageRequest {
 pub enum BootImage {
     /// Pinned and signature-verified; the runtime boots exactly this digest.
     Verified(ImageRef),
+    /// The same, from the image store: the runtime boots what `archive` holds and downloads
+    /// nothing. Every byte in it was compared with the pinned digest.
+    Stored {
+        image: ImageRef,
+        archive: ImageArchive,
+    },
     /// `--dev-image`: not verified.
     Dev(String),
 }
@@ -269,6 +292,22 @@ pub enum ImageRejection {
         SIGNATURE_IDENTITY.issuer
     )]
     SignatureInvalid { image: String, reason: String },
+    #[error("{image} in the image store cannot be used: {reason} (INV-02)")]
+    StoredImageInvalid { image: String, reason: String },
+}
+
+/// Why there is no image to boot.
+#[derive(Debug)]
+pub(crate) enum ResolveError {
+    Rejected(ImageRejection),
+    /// The host's own state directory failed.
+    Host(String),
+}
+
+impl From<ImageRejection> for ResolveError {
+    fn from(rejection: ImageRejection) -> Self {
+        Self::Rejected(rejection)
+    }
 }
 
 impl ImageRejection {
@@ -283,6 +322,12 @@ impl ImageRejection {
             ImageRejection::DevImageInCi => ImageRejection::DevImageInCi,
             ImageRejection::SignatureInvalid { image, reason } => {
                 ImageRejection::SignatureInvalid {
+                    image: redactor.redact(&image),
+                    reason: redactor.redact(&reason),
+                }
+            }
+            ImageRejection::StoredImageInvalid { image, reason } => {
+                ImageRejection::StoredImageInvalid {
                     image: redactor.redact(&image),
                     reason: redactor.redact(&reason),
                 }
@@ -321,8 +366,13 @@ impl ImageRequest {
         }
     }
 
-    /// Resolves the pinned digest and checks its signature; a dev image passes unverified.
-    pub(crate) fn resolve(&self) -> Result<BootImage, ImageRejection> {
+    /// Resolves the pinned digest and checks its signature; a dev image passes unverified. A
+    /// stored image is also compared with its digest, and copied through `state_dir`.
+    pub(crate) fn resolve(
+        &self,
+        state_dir: &Path,
+        run_id: &RunId,
+    ) -> Result<BootImage, ResolveError> {
         self.admit()?;
         match &self.choice {
             ImageChoice::Dev(reference) => Ok(BootImage::Dev(reference.clone())),
@@ -340,7 +390,22 @@ impl ImageRequest {
                         image: image.to_string(),
                         reason: e.to_string(),
                     })?;
-                Ok(BootImage::Verified(image.clone()))
+                let image = image.clone();
+                let Some(store) = &self.store else {
+                    return Ok(BootImage::Verified(image));
+                };
+                match store.archive(&image, state_dir, run_id) {
+                    Ok(archive) => Ok(BootImage::Stored { image, archive }),
+                    Err(ArchiveError::Refused(reason)) => Err(ImageRejection::StoredImageInvalid {
+                        image: image.to_string(),
+                        reason,
+                    }
+                    .into()),
+                    Err(ArchiveError::Host(e)) => Err(ResolveError::Host(format!(
+                        "cannot copy {image} from the image store to {}: {e}",
+                        state_dir.display()
+                    ))),
+                }
             }
         }
     }

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::events::{Event, EventLog, RunId, RuntimeLogParser};
 use crate::hooks::{self, HookCommand, HookKind, Verdict};
-use crate::image::{BootImage, ImageRejection, ImageRequest, SIGNATURE_IDENTITY};
+use crate::image::{BootImage, ImageRejection, ImageRequest, ResolveError, SIGNATURE_IDENTITY};
 use crate::lifecycle::{self, Ended, RunningBox, Slot};
 use crate::limits::{LimitKind, Limits};
 use crate::login_state::{self, LoginStateLocation};
@@ -69,8 +69,8 @@ pub struct WorkspaceRequest {
 ///
 /// Order: open the event file (tagged throughout for a `--dev-image`), refuse a dev image in CI,
 /// load the effective policy, record `run_started`, look up the pinned toolchains, preflight,
-/// load the secrets, resolve the pinned image digest and check its signature identity, destroy
-/// leftovers of earlier runs, take the run's own copy of the packages, scanned for login state,
+/// load the secrets, destroy leftovers of earlier runs, resolve the pinned image digest and check
+/// its signature identity, take the run's own copy of the packages, scanned for login state,
 /// fetch and check the toolchain bundles, wait for a parallel slot, create the workspace and scan
 /// it, run the `pre-start` hooks, start the box, copy the toolchains, the packages and the
 /// workspace in, run the agent under the wall-clock and idle limits, collect the patch of a
@@ -150,10 +150,7 @@ pub fn run(mut request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome 
         };
         redactor = Redactor::new(&secrets);
         log.set_redactor(redactor.clone());
-        let image = match verify_image(&request.image, &mut log) {
-            Ok(image) => image,
-            Err(status) => break 'status status,
-        };
+        // Before anything of this run needs disk: what a killed run left can be what fills it.
         if let Err(e) = lifecycle::cleanup_leftovers(&request.state_dir, runtime) {
             break 'status RunStatus::InternalError(e.to_string());
         }
@@ -162,6 +159,10 @@ pub fn run(mut request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome 
                 "cannot remove what an earlier run fetched: {e}"
             ));
         }
+        let image = match verify_image(&request, &run_id, &mut log) {
+            Ok(image) => image,
+            Err(status) => break 'status status,
+        };
         let packages = match prepare_packages(
             &request,
             limits.packages_bytes,
@@ -211,13 +212,24 @@ pub fn run(mut request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome 
 /// Resolves the image to boot (INV-02) and records the verdict: `image_verified` for a pinned
 /// image whose signature identity checked out, `image_unverified` for a `--dev-image`,
 /// `image_rejected` otherwise.
-fn verify_image(image: &ImageRequest, log: &mut EventLog) -> Result<BootImage, RunStatus> {
-    let boot = match image.resolve() {
+fn verify_image(
+    request: &RunRequest,
+    run_id: &RunId,
+    log: &mut EventLog,
+) -> Result<BootImage, RunStatus> {
+    let image = &request.image;
+    let boot = match image.resolve(&request.state_dir, run_id) {
         Ok(boot) => boot,
-        Err(rejection) => return Err(record_image_rejection(log, image, rejection)),
+        Err(ResolveError::Rejected(rejection)) => {
+            return Err(record_image_rejection(log, image, rejection));
+        }
+        Err(ResolveError::Host(e)) => return Err(RunStatus::InternalError(e)),
     };
     let event = match &boot {
-        BootImage::Verified(verified) => Event::ImageVerified {
+        BootImage::Verified(verified)
+        | BootImage::Stored {
+            image: verified, ..
+        } => Event::ImageVerified {
             image: verified.to_string(),
             identity: SIGNATURE_IDENTITY.identity(),
             issuer: SIGNATURE_IDENTITY.issuer(),

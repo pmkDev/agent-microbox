@@ -14,7 +14,7 @@ use std::fs::{File, Metadata};
 use std::io::{self, BufWriter, Read, Seek, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -23,7 +23,7 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 use crate::events::RunId;
 use crate::login_state::{FileScan, login_state_dir};
 use crate::secrets::Redactor;
-use crate::tar::{BLOCK, Entry, EntryKind, header_for, padding};
+use crate::tar::{BLOCK, Entry, EntryKind, header_for, padding, unnamed_file};
 use crate::time::since_epoch;
 
 /// Longest path below the folder, in bytes: Linux takes 4096 for a whole path, and the box adds
@@ -115,7 +115,8 @@ pub(crate) fn prepare(
     // Asked of the open directory, so it is the one that is copied, however `folder` names it.
     let location = std::fs::read_link(format!("/proc/self/fd/{}", root.as_raw_fd()))
         .map_err(|e| unusable(format!("cannot find out where it is: {e}")))?;
-    let file = unnamed_file(state_dir, run_id).map_err(PrepareError::Host)?;
+    let file =
+        unnamed_file(state_dir, &format!("packages-{run_id}.tar")).map_err(PrepareError::Host)?;
     let mut copy = ArchiveWriter {
         out: BufWriter::new(file),
         limit: limit_bytes,
@@ -394,21 +395,6 @@ fn refused(rel: &Path, reason: impl Into<String>) -> PrepareError {
         },
         reason: reason.into(),
     })
-}
-
-/// A new file only the CLI user could open, already without a name: a killed run leaves no copy
-/// behind (INV-42).
-fn unnamed_file(state_dir: &Path, run_id: &RunId) -> io::Result<File> {
-    std::fs::create_dir_all(state_dir)?;
-    let path = state_dir.join(format!("packages-{run_id}.tar"));
-    let file = File::options()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)?;
-    std::fs::remove_file(&path)?;
-    Ok(file)
 }
 
 #[cfg(test)]

@@ -9,14 +9,14 @@ use std::process::ExitCode as ProcessExitCode;
 use std::sync::Arc;
 
 use microbox::{
-    BaseCommit, CosignFetcher, CosignVerifier, DEFAULT_HOOK_TIMEOUT, EventsReport, ExitCode,
-    HostEnv, ImageChoice, ImageRequest, Keepassxc, KvmProbe, Limits, PinnedImages,
-    PinnedToolchains, RunRequest, SecretProviders, ToolchainSupply, WorkspaceRequest, run,
-    stop_all,
+    BaseCommit, BundleFetcher, CosignFetcher, CosignVerifier, DEFAULT_HOOK_TIMEOUT, EventsReport,
+    ExitCode, FetchReport, HostEnv, ImageChoice, ImageRequest, ImageStore, ImageVerifier,
+    Keepassxc, KvmProbe, Limits, PinnedImages, PinnedToolchains, RunRequest, SecretProviders,
+    StoreError, ToolchainSupply, WorkspaceRequest, run, stop_all,
 };
 use microbox_microsandbox::MicrosandboxRuntime;
 
-use crate::args::{Command, EventsArgs, RunArgs, StopArgs, USAGE};
+use crate::args::{Command, EventsArgs, FetchArgs, RunArgs, StopArgs, USAGE};
 
 fn main() -> ProcessExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -25,7 +25,8 @@ fn main() -> ProcessExitCode {
             print!("{USAGE}");
             ExitCode::Success
         }
-        Ok(Command::Run(run_args)) => run_command(run_args),
+        Ok(Command::Run(run_args)) => run_command(*run_args),
+        Ok(Command::Fetch(fetch_args)) => fetch_command(fetch_args),
         Ok(Command::StopAll(stop_args)) => stop_command(stop_args),
         Ok(Command::Events(events_args)) => events_command(events_args),
         // Arguments that do not parse have no `json` field to read; any `--json` among them
@@ -94,11 +95,20 @@ fn run_command(args: RunArgs) -> ExitCode {
         Ok(pinned) => pinned,
         Err(e) => return fail(args.json, ExitCode::InternalError, &e.to_string()),
     };
+    // With a store, everything signed comes from there and nothing from the network (ADR-0015).
+    let store = args.store.map(ImageStore::new);
+    let (verifier, fetcher): (Arc<dyn ImageVerifier>, Arc<dyn BundleFetcher>) = match &store {
+        Some(store) => (Arc::new(store.clone()), Arc::new(store.clone())),
+        None => (
+            Arc::new(CosignVerifier::new()),
+            Arc::new(CosignFetcher::new()),
+        ),
+    };
     let toolchains = match PinnedToolchains::builtin() {
         Ok(pinned) => ToolchainSupply {
             pinned,
-            verifier: Arc::new(CosignVerifier::new()),
-            fetcher: Arc::new(CosignFetcher::new()),
+            verifier: Arc::clone(&verifier),
+            fetcher,
         },
         Err(e) => return fail(args.json, ExitCode::InternalError, &e.to_string()),
     };
@@ -112,7 +122,8 @@ fn run_command(args: RunArgs) -> ExitCode {
     let image = ImageRequest {
         choice: args.image,
         pinned,
-        verifier: Arc::new(CosignVerifier::new()),
+        verifier,
+        store,
         // Any value counts, empty included: a dev image must never slip into CI (INV-02).
         ci: std::env::var_os("CI").is_some(),
     };
@@ -160,6 +171,56 @@ fn run_command(args: RunArgs) -> ExitCode {
         }
     }
     outcome.exit_code()
+}
+
+fn fetch_command(args: FetchArgs) -> ExitCode {
+    let internal = |e: String| fail(args.json, ExitCode::InternalError, &e);
+    let images = match PinnedImages::builtin() {
+        Ok(pinned) => pinned,
+        Err(e) => return internal(e.to_string()),
+    };
+    let toolchains = match PinnedToolchains::builtin() {
+        Ok(pinned) => pinned,
+        Err(e) => return internal(e.to_string()),
+    };
+    // All names are looked up before the first download.
+    let mut wanted = Vec::new();
+    for name in &args.images {
+        let Some(image) = images.get(name) else {
+            let known: Vec<&str> = images.names().collect();
+            let error = format!("no pinned image `{name}` (pinned: {})", known.join(", "));
+            return fail(args.json, ExitCode::ImageRejected, &error);
+        };
+        wanted.push((name.clone(), image, ExitCode::ImageRejected));
+    }
+    for toolchain in &args.toolchains {
+        let Some(bundle) = toolchains.get(toolchain) else {
+            let known: Vec<String> = toolchains.available().map(|t| t.to_string()).collect();
+            let error = format!(
+                "no pinned toolchain `{toolchain}` (pinned: {})",
+                known.join(", ")
+            );
+            return fail(args.json, ExitCode::ToolchainRejected, &error);
+        };
+        wanted.push((toolchain.to_string(), bundle, ExitCode::ToolchainRejected));
+    }
+    let store = ImageStore::new(&args.store);
+    let mut report = FetchReport::default();
+    for (name, image, rejected) in wanted {
+        let fetched = match store.fetch(image, &CosignFetcher::new()) {
+            Ok(fetched) => fetched,
+            Err(e @ StoreError::Refused { .. }) => {
+                return fail(args.json, rejected, &e.to_string());
+            }
+            Err(e @ StoreError::Unusable { .. }) => return internal(e.to_string()),
+        };
+        eprintln!("microbox: {name} ({image}): {}", fetched.name());
+        report.stored.push((name, image.clone(), fetched));
+    }
+    if args.json {
+        println!("{}", report.summary_json());
+    }
+    ExitCode::Success
 }
 
 fn stop_command(args: StopArgs) -> ExitCode {

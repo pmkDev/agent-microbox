@@ -29,6 +29,10 @@ cargo test        # L1 tests, no KVM needed
 
 See [AGENTS.md](AGENTS.md) for the full command list.
 
+## Contributing
+
+Contributions are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) says how, which parts need more care, and how to report a security hole.
+
 ## How this was built
 
 agent-microbox is a personal project, implemented with [Claude Code](https://claude.com/claude-code) as the coding agent, from a [spec](docs/spec/poc.md) split into [tickets](https://github.com/pmkDev/agent-microbox/issues?q=is%3Aissue).

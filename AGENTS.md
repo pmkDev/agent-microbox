@@ -47,6 +47,8 @@ cargo run -p microbox-cli -- run --task "echo hi" --json
 
 CI (`.github/workflows/ci.yml`) runs the format check, lint and L1 tests on every push and pull request. `.github/workflows/l2.yml` boots real boxes for the required checks `contract`, `run-l2` and `binary-l2` on every pull request and on every push to `main`. A pull request into `main` that changes only text and images skips these box runs; the three checks still report. Text and images are: Markdown in the root; Markdown and images (`.gif`, `.jpeg`, `.jpg`, `.png`, `.svg`, `.webp`) under `docs/`; `LICENSE`, `.github/FUNDING.yml`, `.github/pull_request_template.md` and `.github/PULL_REQUEST_TEMPLATE.md`; `.md` and `.yml` files directly in `.github/ISSUE_TEMPLATE/`; `.md` files directly in `.github/PULL_REQUEST_TEMPLATE/`. A link or a submodule never counts, nor does a file whose name has non-ASCII or other characters that git quotes. Neither does text that a build or test reads: `docs/architecture.md` and `docs/configuration.md` today. When a build or test starts to read another such file, add it to `.github/scripts/box-changes.sh`, its test and this list. That script decides, and any doubt runs everything.
 
+`.github/workflows/code-scanning.yml` looks for security holes: zizmor in the workflows, and CodeQL, whose findings are on the Security tab and, for a pull request, in the check `CodeQL`.
+
 `.amp.toml` repeats the commands of `ci.yml`, the lockfiles and the Rust version of `images/base/Dockerfile` for AMP's boxes ([docs/amp.md](docs/amp.md)): change them together.
 
 ## Agent skills

@@ -13,7 +13,8 @@ Usage:
   microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>]
                [--keepassxc-db <file>] [--secret-source <NAME>=<source>]...
                [--state-dir <dir>] [--image <name> | --dev-image <reference>]
-               [--toolchain <name>@<version>]... [--packages <folder>] [--json]
+               [--toolchain <name>@<version>]... [--packages <folder>] [--store <dir>] [--json]
+  microbox fetch --store <dir> [--image <name>]... [--toolchain <name>@<version>]... [--json]
   microbox stop --all [--state-dir <dir>] [--json]
   microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
   microbox --help
@@ -26,6 +27,8 @@ an unverified local image, warns, tags every event and is refused when CI is set
 --toolchain copies a pinned, signature-verified toolchain into the box (e.g. python@3.13.18).
 --packages copies a folder of packages, which you have downloaded and checked, into the box as
 /opt/microbox/packages.
+fetch puts pinned images and toolchains into an image store; --store runs from it and takes
+nothing from the network.
 --secret-source reads a policy secret from another source on this host (env:<VAR>,
 keepassxc:<entry>); --keepassxc-db names the database for keepassxc sources.
 Exit codes: docs/configuration.md.
@@ -38,7 +41,8 @@ const DEFAULT_IMAGE: &str = "microbox-claude";
 #[derive(Debug)]
 pub enum Command {
     Help,
-    Run(RunArgs),
+    Run(Box<RunArgs>),
+    Fetch(FetchArgs),
     StopAll(StopArgs),
     Events(EventsArgs),
 }
@@ -55,6 +59,17 @@ pub struct RunArgs {
     pub image: ImageChoice,
     /// The folder of prepared packages.
     pub packages: Option<PathBuf>,
+    /// The image store that image and toolchains come from, instead of the registry.
+    pub store: Option<PathBuf>,
+    pub json: bool,
+}
+
+#[derive(Debug)]
+pub struct FetchArgs {
+    pub store: PathBuf,
+    /// Names of pinned images.
+    pub images: Vec<String>,
+    pub toolchains: Vec<Toolchain>,
     pub json: bool,
 }
 
@@ -90,7 +105,8 @@ impl EventsArgs {
 pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
     match args.next().as_deref() {
         None | Some("--help" | "-h" | "help") => Ok(Command::Help),
-        Some("run") => parse_run(args).map(Command::Run),
+        Some("run") => parse_run(args).map(Box::new).map(Command::Run),
+        Some("fetch") => parse_fetch(args).map(Command::Fetch),
         Some("stop") => parse_stop(args).map(Command::StopAll),
         Some("events") => parse_events(args).map(Command::Events),
         Some(other) => Err(format!("unknown command `{other}`")),
@@ -106,6 +122,7 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
     let mut state_dir = None;
     let mut image = None;
     let mut packages = None;
+    let mut store = None;
     let mut json = false;
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or(format!("`{name}` needs a value"));
@@ -153,6 +170,7 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
                 }
                 packages = Some(PathBuf::from(folder));
             }
+            "--store" => set_store(&mut store, value("--store")?)?,
             "--task" => task = Some(AgentCommand::new(value("--task")?)),
             "--profile" => {
                 let name = value("--profile")?;
@@ -177,6 +195,9 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
             other => return Err(format!("unknown option `{other}` for `run`")),
         }
     }
+    if store.is_some() && matches!(image, Some(ImageChoice::Dev(_))) {
+        return Err("`--dev-image` does not come from an image store: leave out `--store`".into());
+    }
     let task = task.ok_or("`run` needs `--task <command>`")?;
     Ok(RunArgs {
         task,
@@ -187,6 +208,45 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunArgs, String> 
         state_dir,
         image: image.unwrap_or_else(|| ImageChoice::Pinned(DEFAULT_IMAGE.to_owned())),
         packages,
+        store,
+        json,
+    })
+}
+
+fn set_store(store: &mut Option<PathBuf>, dir: String) -> Result<(), String> {
+    if store.is_some() {
+        return Err("give `--store` at most once".to_owned());
+    }
+    if dir.is_empty() {
+        return Err("`--store` needs a directory".to_owned());
+    }
+    *store = Some(PathBuf::from(dir));
+    Ok(())
+}
+
+fn parse_fetch(mut args: impl Iterator<Item = String>) -> Result<FetchArgs, String> {
+    let mut store = None;
+    let mut images = Vec::new();
+    let mut toolchains = Vec::new();
+    let mut json = false;
+    while let Some(arg) = args.next() {
+        let mut value = |name: &str| args.next().ok_or(format!("`{name}` needs a value"));
+        match arg.as_str() {
+            "--store" => set_store(&mut store, value("--store")?)?,
+            "--image" => images.push(value("--image")?),
+            "--toolchain" => toolchains.push(Toolchain::parse(&value("--toolchain")?)?),
+            "--json" => json = true,
+            other => return Err(format!("unknown option `{other}` for `fetch`")),
+        }
+    }
+    let store = store.ok_or("`fetch` needs `--store <dir>`")?;
+    if images.is_empty() && toolchains.is_empty() {
+        return Err("`fetch` needs at least one `--image` or `--toolchain`".to_owned());
+    }
+    Ok(FetchArgs {
+        store,
+        images,
+        toolchains,
         json,
     })
 }
