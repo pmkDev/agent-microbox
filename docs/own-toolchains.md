@@ -169,5 +169,6 @@ Then run the command of step 2 again, because new files can name this repository
 
 - the two digest files and `published.rs` of step 5. They name what you published, not what this repository did.
 - if the release brings a new Rust: its version in `.amp.toml` and the Rust image in `images/base/Dockerfile`. An L1 test wants both to be the same and pinned.
+- if the release removes a bundle directory that your pins still name: the directory, and its lines in `images.yml` and `.amp.toml`. The box tests run its `smoke.sh`.
 
 If anything under `images/` changed, `images.yml` publishes everything on the merge: pin as in step 5, and take over the new versions there. Then tag.
