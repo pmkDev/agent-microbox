@@ -4,28 +4,43 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-
-const BUNDLE: &str = "ghcr.io/acme/microbox-toolchain-cobol@sha256:0000000000000000000000000000000000000000000000000000000000000001";
 
 #[test]
 fn no_option_names_a_bundle_a_list_of_bundles_or_a_signer() {
-    for option in [
-        ["--toolchain", BUNDLE],
-        ["--dev-toolchain", BUNDLE],
-        ["--toolchain-image", BUNDLE],
-        ["--toolchain-digests", "digests.json"],
-        ["--signature-identity", "https://github.com/acme/tools"],
-    ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_microbox"))
-            .args(["run", "--task", "x"])
-            .args(option)
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(2), "{option:?}: {out:?}");
-    }
+    // Every option of every command. `--toolchain` takes a name and an exact version, no image
+    // (`cli.rs`). A new option belongs here only if it cannot bring a toolchain into a box.
+    let (_, parser) = sources()
+        .into_iter()
+        .find(|(file, _)| file == "microbox-cli/src/args.rs")
+        .unwrap();
+    let options: BTreeSet<&str> = parser
+        .split('"')
+        .filter(|text| text.starts_with('-') && !text.contains(char::is_whitespace))
+        .collect();
+    assert_eq!(
+        options.into_iter().collect::<Vec<_>>(),
+        [
+            "--all",
+            "--base",
+            "--dev-image",
+            "--events-dir",
+            "--help",
+            "--image",
+            "--json",
+            "--keepassxc-db",
+            "--packages",
+            "--profile",
+            "--secret-source",
+            "--state-dir",
+            "--task",
+            "--toolchain",
+            "--type",
+            "-h",
+        ]
+    );
 }
 
 /// The source files of every crate, without their unit tests.
@@ -63,15 +78,17 @@ fn sources() -> Vec<(String, String)> {
 #[test]
 fn the_environment_has_no_say_in_which_bundles_are_allowed() {
     // Every place that reads the environment, when microbox runs or when it is built:
-    // what a child process keeps, the snapshot in which policy secrets are looked up, the state
+    // what a child process keeps, the snapshot and the lookup of policy secrets in it, the state
     // directory, and whether this is CI. A new one belongs here only if it cannot bring a
     // toolchain into a box.
     let mut reads = Vec::new();
     for (file, code) in sources() {
         for line in code.lines().map(str::trim) {
-            let reads_it = ["env::var", "option_env!", "use std::env", "env::{"]
+            let reads_it = ["env::var", "env!(", "use std::env", "env::{", "env.get(", "env.take("]
                 .iter()
-                .any(|call| line.contains(call));
+                .any(|call| line.contains(call))
+                // Cargo sets these itself.
+                && !line.contains("env!(\"CARGO_");
             if reads_it && !line.starts_with("//") {
                 reads.push(format!("{file}: {line}"));
             }
@@ -84,6 +101,7 @@ fn the_environment_has_no_say_in_which_bundles_are_allowed() {
             "microbox-cli/src/main.rs: ci: std::env::var_os(\"CI\").is_some(),",
             "microbox-cli/src/main.rs: let non_empty = |name| std::env::var_os(name).filter(|v| !v.is_empty());",
             "microbox/src/child_env.rs: .filter_map(|key| std::env::var_os(key).map(|value| (*key, value))),",
+            "microbox/src/secrets.rs: let value = self.env.take(var).ok_or_else(|| SecretError::EnvMissing {",
             "microbox/src/secrets/env.rs: Self::from_vars(std::env::vars())",
         ]
     );
