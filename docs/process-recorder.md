@@ -82,7 +82,7 @@ The start with `parent` 0 is `setpriv` with `uid` 0, the entrypoint's step from 
 {"type": "exit", "seq": 9, "time_ms": 1798061076187, "start": 7, "outcome": {"code": 2}}
 ```
 
-`start` is the `seq` of its start. The record is sent once the process is gone, normally within 0.3 s; `time_ms` is when it said that it ends. `outcome` is `{"code": <0 to 255>}`, `{"signal": <n>}` after a signal that dumps core (such as a segmentation fault), or `"unknown"`: the process is gone without an exit call the kernel reported, in practice killed by another signal such as `SIGKILL` or `SIGTERM`. For `"unknown"` the time is when it was noticed, normally within 0.3 s.
+`start` is the `seq` of its start. The record is sent once the process is gone, normally within 0.3 s; `time_ms` is when it said that it ends. `outcome` is `{"code": <0 to 255>}`, `{"signal": <n>}` after a signal that dumps core (such as a segmentation fault), or `"unknown"`: the process is gone without an exit call the kernel reported, in practice killed by another signal such as `SIGKILL` or `SIGTERM`. A program also ends as `"unknown"` when the kernel started it in a process that another thread was just ending: its `execve` succeeded, so it has a `start` with `replaced`, but none of its code ran. When two threads end a process with different codes, its outcome is `"unknown"` too. For `"unknown"` the time is when it was noticed, normally within 0.3 s.
 
 **`lost`**: at least `count` reports of the kernel (starts, forks or exits) are missing, or so many processes came and went at once that two could have been confused.
 
