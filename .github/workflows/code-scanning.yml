@@ -6,7 +6,8 @@
 # finds is under Security > Code scanning, and for a pull request in the check "CodeQL", which
 # fails on a new finding that is an error or of high severity.
 #
-# No secrets, and nothing of the pull request is built or run.
+# No secrets. CodeQL runs the build scripts and procedural macros of the crates to read Rust, so
+# that job can run code of the pull request, as ci.yml does.
 name: code-scanning
 
 on:

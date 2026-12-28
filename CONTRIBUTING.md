@@ -24,18 +24,19 @@ Contributions are welcome, from a typo to a feature. Agent-microbox is maintaine
 
   You do not need KVM for these. The process recorder in `images/base/recorder` is a workspace of its own: run them there too. CI runs the tests that boot real boxes.
 
+- **Sign your commits,** so that GitHub shows them as [Verified](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits): `main` requires it.
 - **Coding agents are fine.** You answer for every line all the same: say that you used one, and be able to explain the change yourself.
 - **No real secrets,** also not in tests. Use obvious dummies (`dummy-secret-0000`).
 
 ## Parts that need more care
 
-A change to one of these needs an issue in which the maintainer has agreed to it, and a pull request of its own:
+A change to one of these needs an issue in which the maintainer has agreed to it, and is not mixed with unrelated changes:
 
 | Part | Why |
 |---|---|
 | `.github/`, `images/` | They run with rights, and what they build is signed and released. |
-| Dependencies, lockfiles and image digests | They bring in code that nobody reads in the diff. |
-| `profiles/`, the egress policy, the handling of secrets, the patch check | They are the box. [SECURITY_INVARIANTS.md](SECURITY_INVARIANTS.md) says what must stay true. |
+| Dependencies, lockfiles, image digests, `renovate.json`, `.grype.yaml` | They decide which foreign code comes in, and the diff does not show it. |
+| `SECURITY_INVARIANTS.md`, `docs/adr/`, `profiles/`, and all code that an [invariant](SECURITY_INVARIANTS.md) covers: egress, secrets, signatures, the runtime, the patch check | They are the box, and the box is the only security boundary. |
 | `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.amp.toml` | Coding agents follow them. |
 
 ## What happens then
