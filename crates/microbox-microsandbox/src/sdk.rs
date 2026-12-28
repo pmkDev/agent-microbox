@@ -804,7 +804,8 @@ fn check(what: &str, code: i32, stderr: &str) -> Result<(), RuntimeError> {
 }
 
 /// How the SDK's real image cache gets an image: which failures of a download are tried again,
-/// against a registry on the loopback, and that an image from the image store needs none. Here and not under `tests/`, because only this module may name the SDK (ADR-0002).
+/// against a registry on the loopback, and that an image from the image store needs none.
+/// Here and not under `tests/`, because only this module may name the SDK (ADR-0002).
 /// The start of a box itself needs KVM: `binary_l2` breaks off the download of a real run.
 #[cfg(test)]
 mod download_tests {

@@ -19,7 +19,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::events::RunId;
-use crate::image::{ImageRef, ImageVerifier, SIGNATURE_IDENTITY, VerifyError, sha256_hex};
+use crate::image::{
+    ImageRef, ImageVerifier, SIGNATURE_IDENTITY, VerifyError, hex_digest, sha256_hex,
+};
 use crate::owner_lock::OwnerLock;
 use crate::secrets::Redactor;
 
@@ -31,7 +33,7 @@ const GZIP_LAYERS: [&str; 2] = [
     "application/vnd.docker.image.rootfs.diff.tar.gzip",
 ];
 /// The largest manifest that is read; a real one is about 1 KiB.
-const MAX_MANIFEST: u64 = 1024 * 1024;
+pub(crate) const MAX_MANIFEST: u64 = 1024 * 1024;
 
 /// A toolchain by name and exact version, written `python@3.13.18`. It never says where the
 /// bytes come from.
@@ -165,7 +167,8 @@ impl PinnedToolchains {
     }
 }
 
-/// Fetches a bundle from its registry.
+/// Fetches a signed image, a toolchain bundle or for an image store also an agent image, from its
+/// registry or from an [`ImageStore`](crate::ImageStore).
 pub trait BundleFetcher: fmt::Debug + Send + Sync {
     /// Writes the image `bundle` into the new directory `dir` in the OCI image layout: every
     /// blob as `blobs/sha256/<hex>`. Nothing written there is trusted; the run compares what it
@@ -389,11 +392,7 @@ fn open_blob(dir: &Path, digest: &str) -> Result<(File, u64), String> {
         hasher.update(&buf[..n]);
         bytes += n as u64;
     }
-    let found: String = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let found = hex_digest(hasher);
     if found != hex {
         return Err(format!(
             "blob {digest} has the content of sha256:{found}: it was changed"
@@ -423,13 +422,25 @@ pub(crate) fn remove_abandoned_below(parent: &Path) -> io::Result<()> {
     };
     for entry in entries {
         let name = entry?.file_name();
-        let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".lock")) else {
+        let Some(name) = name.to_str() else {
             continue;
         };
+        let id = name.strip_suffix(".lock").unwrap_or(name);
         if !RunId::is_well_formed(id) {
             continue;
         }
-        if let Some(lock) = OwnerLock::claim_abandoned(&parent.join(&name))? {
+        if id == name {
+            // The lock comes before the directory and goes after it. A directory without one was
+            // made again by the cosign of a killed process, which outlives it.
+            if !parent.join(format!("{id}.lock")).exists() {
+                match std::fs::remove_dir_all(parent.join(id)) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        if let Some(lock) = OwnerLock::claim_abandoned(&parent.join(name))? {
             let dir = parent.join(id);
             Scratch { dir, lock }.remove()?;
         }

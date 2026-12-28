@@ -18,6 +18,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "../../microbox-microsandbox/tests/support/cosign_download.rs"]
+mod cosign_download;
 #[allow(dead_code)]
 mod l2_support;
 #[path = "../../microbox-microsandbox/tests/support/recorded_run.rs"]
@@ -27,6 +29,7 @@ mod registry;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use l2_support::{
@@ -493,6 +496,19 @@ fn a_run_ends_after_three_image_downloads_that_broke_off() {
 
 const PYTHON: &str = "python@3.13.18";
 
+/// This process's `PATH` with a cosign in front that an image store works with. The one the
+/// `cosign-installer` action installs is 3.1.5, which is too old for it.
+fn path_with_cosign() -> &'static str {
+    static PATH: OnceLock<String> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let cosign = cosign_download::fetch_cosign(
+            "v3.1.7",
+            "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe",
+        );
+        format!("{}:{}", cosign.display(), std::env::var("PATH").unwrap())
+    })
+}
+
 /// `microbox fetch` of [`IMAGE`] and [`PYTHON`] into `store`: what it did with each.
 fn fetch(store: &Path) -> Vec<String> {
     let started = Instant::now();
@@ -500,6 +516,7 @@ fn fetch(store: &Path) -> Vec<String> {
         .args(["fetch", "--json", "--image", IMAGE, "--toolchain", PYTHON])
         .arg("--store")
         .arg(store)
+        .env("PATH", path_with_cosign())
         .output()
         .unwrap();
     println!("microbox fetch took {:?}: {output:?}", started.elapsed());
@@ -513,8 +530,8 @@ fn fetch(store: &Path) -> Vec<String> {
         .collect()
 }
 
-/// `command` in a network namespace that holds nothing but a loopback, as this user and with
-/// this process's `PATH` and `HOME`.
+/// `command` in a network namespace that holds nothing but a loopback, as this user, with
+/// [`path_with_cosign`] and this process's `HOME`.
 fn without_network(command: &Command) -> Command {
     let id = |flag| {
         let output = Command::new("id").arg(flag).output().unwrap();
@@ -524,11 +541,16 @@ fn without_network(command: &Command) -> Command {
     offline
         .args(["-n", "unshare", "--net", "setpriv", "--init-groups"])
         .args(["--reuid", &id("-u"), "--regid", &id("-g")])
-        .arg("env");
-    for name in ["PATH", "HOME", "MSB_HOME", "TMPDIR", "CI"] {
+        .arg("env")
+        .arg(format!("PATH={}", path_with_cosign()));
+    for name in ["HOME", "MSB_HOME", "TMPDIR", "CI"] {
         if let Ok(value) = std::env::var(name) {
             offline.arg(format!("{name}={value}"));
         }
+    }
+    for (name, value) in command.get_envs() {
+        let value = value.unwrap().to_str().unwrap();
+        offline.arg(format!("{}={value}", name.to_str().unwrap()));
     }
     offline.arg(command.get_program()).args(command.get_args());
     if let Some(dir) = command.get_current_dir() {
@@ -537,12 +559,30 @@ fn without_network(command: &Command) -> Command {
     offline
 }
 
+fn shared_cache(dir: &Dir) -> PathBuf {
+    dir.0.join("shared-cache")
+}
+
+/// The files anywhere below `dir`.
+fn files_below(dir: &Path) -> String {
+    let output = Command::new("find")
+        .arg(dir)
+        .args(["-type", "f"])
+        .output()
+        .unwrap();
+    String::from_utf8(output.stdout).unwrap()
+}
+
 /// A run of [`IMAGE`] without network, with `extra` arguments.
 fn offline_run(dir: &Dir, repo: &Path, extra: &[&str]) -> Output {
     let started = Instant::now();
-    let output = without_network(&microbox_command(dir, repo, IMAGE, extra))
-        .output()
-        .unwrap();
+    // The runtime's shared image cache of this test, which starts out empty.
+    let config = dir.0.join("microsandbox.json");
+    let cache = serde_json::json!({ "paths": { "cache": shared_cache(dir) } });
+    std::fs::write(&config, cache.to_string()).unwrap();
+    let mut command = microbox_command(dir, repo, IMAGE, extra);
+    command.env("MSB_CONFIG_PATH", &config);
+    let output = without_network(&command).output().unwrap();
     println!("the run without network took {:?}", started.elapsed());
     report(extra, output)
 }
@@ -584,6 +624,9 @@ fn a_run_from_an_image_store_needs_no_network() {
     assert_eq!(of_type(&events, "toolchain_verified").len(), 1);
     assert!(box_records(&dir).is_empty());
     assert_eq!(box_homes(), homes_before, "a box home is left behind");
+    // The box had an image cache of its own: what lies unpacked in the shared one, nothing
+    // could compare with the pinned digest.
+    assert_eq!(files_below(&shared_cache(&dir)), "");
     chmod("u+w");
 }
 
@@ -611,47 +654,57 @@ fn a_stored_image_that_was_changed_or_is_not_signed_never_boots() {
         assert!(reason.contains(expected), "{reason}");
         assert!(box_records(&dir).is_empty());
     };
-    let json = |path: &Path| -> serde_json::Value {
-        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
-    };
-    let is = |descriptor: &serde_json::Value, digest: &str| descriptor["digest"] == digest;
-
-    // One bit of one layer.
     let blobs = entry.join("blobs/sha256");
     let blob = |digest: &str| blobs.join(digest.strip_prefix("sha256:").unwrap());
-    let manifest = json(&blob(image.digest()));
-    let layer = blob(manifest["layers"][0]["digest"].as_str().unwrap());
-    let good = std::fs::read(&layer).unwrap();
+    let manifest = std::fs::read(blob(image.digest())).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+    let digests = |list: &[serde_json::Value]| -> Vec<PathBuf> {
+        list.iter()
+            .map(|d| blob(d["digest"].as_str().unwrap()))
+            .collect()
+    };
+    let layers = digests(manifest["layers"].as_array().unwrap());
+
+    // One bit of one layer.
+    let good = std::fs::read(&layers[0]).unwrap();
     let mut changed = good.clone();
     changed[good.len() / 2] ^= 1;
-    std::fs::write(&layer, changed).unwrap();
+    std::fs::write(&layers[0], changed).unwrap();
     refused("another content");
-    std::fs::write(&layer, good).unwrap();
+    std::fs::write(&layers[0], good).unwrap();
 
-    // The image without its signature.
-    let index_path = entry.join("index.json");
-    let good = std::fs::read(&index_path).unwrap();
-    let mut index = json(&index_path);
-    let listed = index["manifests"].as_array_mut().unwrap();
-    let all = listed.len();
-    listed.retain(|m| is(m, image.digest()));
-    assert!(listed.len() == 1 && all > 1, "{index}");
-    std::fs::write(&index_path, index.to_string()).unwrap();
-    refused("signature");
-
-    // The image with the signature of another image of the same release.
-    let other = json(&python_entry.join("index.json"));
-    let other = other["manifests"].as_array().unwrap().iter();
-    let listed = index["manifests"].as_array_mut().unwrap();
-    listed.extend(other.filter(|m| !is(m, python.digest())).cloned());
-    std::fs::write(&index_path, index.to_string()).unwrap();
-    for blob in std::fs::read_dir(python_entry.join("blobs/sha256")).unwrap() {
-        let blob = blob.unwrap();
-        std::fs::copy(blob.path(), blobs.join(blob.file_name())).unwrap();
+    // The image without its signature: whatever is not the image itself. cosign finds a
+    // signature by the image it names, not through the index.
+    let mut own = digests(&[manifest["config"].clone()]);
+    own.extend(layers);
+    own.push(blob(image.digest()));
+    let aside = dir.0.join("signature");
+    std::fs::create_dir(&aside).unwrap();
+    for file in std::fs::read_dir(&blobs).unwrap() {
+        let file = file.unwrap();
+        if !own.contains(&file.path()) {
+            std::fs::rename(file.path(), aside.join(file.file_name())).unwrap();
+        }
     }
-    refused("signature");
+    let signature = || std::fs::read_dir(&aside).unwrap().map(|f| f.unwrap());
+    assert!(signature().count() > 0, "the image had no signature");
+    refused("no signatures associated");
+
+    // The image next to another signed image, whose signature the index names. cosign accepts
+    // that one, so only the digest it reports is in the way.
+    let index = entry.join("index.json");
+    let good = std::fs::read(&index).unwrap();
+    std::fs::copy(python_entry.join("index.json"), &index).unwrap();
+    for file in std::fs::read_dir(python_entry.join("blobs/sha256")).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(file.path(), blobs.join(file.file_name())).unwrap();
+    }
+    refused(&format!("a signature for digest {}", python.digest()));
 
     // As it was, it boots: nothing else was in the way.
-    std::fs::write(&index_path, good).unwrap();
+    std::fs::write(&index, good).unwrap();
+    for file in signature() {
+        std::fs::copy(file.path(), blobs.join(file.file_name())).unwrap();
+    }
     summary(&offline_run(&dir, &repo, &args), (0, "succeeded"));
 }

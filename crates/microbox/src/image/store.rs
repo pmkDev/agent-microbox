@@ -6,26 +6,29 @@
 //! copy without a name, so a change to the store afterwards reaches no box.
 
 use std::collections::BTreeSet;
-use std::fs::{File, Permissions};
+use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, Stat};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::{
-    ImageRef, ImageVerifier, SIGNATURE_IDENTITY, SignatureIdentity, VerifyError, cosign, sha256_hex,
+    ImageRef, ImageVerifier, SIGNATURE_IDENTITY, SignatureIdentity, VerifyError, cosign,
+    hex_digest, sha256_hex,
 };
 use crate::events::{EVENT_SCHEMA_VERSION, RunId};
 use crate::tar::{BLOCK, Entry, EntryKind, header_for, padding, unnamed_file};
-use crate::toolchain::{BundleFetcher, Scratch, remove_abandoned_below};
+use crate::toolchain::{BundleFetcher, MAX_MANIFEST, Scratch, remove_abandoned_below};
 
-/// The largest manifest that is read; a real one is a few KiB.
-const MAX_MANIFEST: u64 = 1024 * 1024;
+/// Opens a regular file: a link is not followed, and a FIFO does not block.
+const REGULAR: OFlags = OFlags::RDONLY
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::CLOEXEC);
 /// Where `microbox fetch` downloads to, below the store, before an image gets its place.
 const PARTIAL: &str = ".partial";
 
@@ -251,6 +254,8 @@ impl ImageVerifier for ImageStore {
                 self.dir.display()
             )));
         }
+        only_regular_files(&entry)
+            .map_err(|e| VerifyError::new(format!("cannot read it in the image store: {e}")))?;
         cosign::verify_stored(&self.cosign, &entry, image, identity)
     }
 }
@@ -394,14 +399,6 @@ fn changed(digest: &str) -> String {
     format!("blob {digest} in the image store has another content: it was changed or is damaged")
 }
 
-fn hex_digest(hasher: Sha256) -> String {
-    hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 /// Opens the blob `digest` of the OCI layout `dir`, and gives the hex part of its digest. Only a
 /// regular file: a link is not followed, and a FIFO does not block the run.
 fn open_blob<'a>(dir: &Path, digest: &'a str) -> Result<(&'a str, File), String> {
@@ -409,8 +406,7 @@ fn open_blob<'a>(dir: &Path, digest: &'a str) -> Result<(&'a str, File), String>
     let hex = sha256_hex(digest)
         .ok_or_else(|| format!("`{}` is not a sha256 digest", digest.escape_debug()))?;
     let fail = |e: io::Error| format!("cannot read blob {digest} in the image store: {e}");
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file = rustix::fs::open(dir.join("blobs/sha256").join(hex), flags, Mode::empty())
+    let file = rustix::fs::open(dir.join("blobs/sha256").join(hex), REGULAR, Mode::empty())
         .map(File::from)
         .map_err(|e| fail(e.into()))?;
     if !file.metadata().map_err(fail)?.is_file() {
@@ -420,16 +416,54 @@ fn open_blob<'a>(dir: &Path, digest: &'a str) -> Result<(&'a str, File), String>
 }
 
 /// Lets every user read the new entry `dir`: cosign writes layers for its own user only, and the
-/// one who fills a store need not be the one who runs boxes. An image is public.
+/// one who fills a store need not be the one who runs boxes. An image is public. Who else can
+/// write to the store must not turn this against other files of the caller, so it goes through
+/// open files and never through a link of either kind.
 fn make_readable(dir: &Path) -> io::Result<()> {
-    std::fs::set_permissions(dir, Permissions::from_mode(0o755))?;
-    for entry in std::fs::read_dir(dir)? {
+    each_file(&open_dir(CWD, dir)?, &|file, stat| {
+        let is_dir = FileType::from_raw_mode(stat.st_mode) == FileType::Directory;
+        if !is_dir && stat.st_nlink != 1 {
+            return Err(io::Error::other("a file in it has a second name"));
+        }
+        let mode = Mode::from_raw_mode(if is_dir { 0o755 } else { 0o644 });
+        Ok(rustix::fs::fchmod(file, mode)?)
+    })
+}
+
+/// Fails unless the entry `dir` holds only directories and regular files that can be read.
+/// cosign reads all of them, and a FIFO would hold it until its timeout.
+fn only_regular_files(dir: &Path) -> io::Result<()> {
+    each_file(&open_dir(CWD, dir)?, &|_, _| Ok(()))
+}
+
+fn open_dir(parent: impl AsFd, name: impl rustix::path::Arg) -> io::Result<OwnedFd> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    Ok(rustix::fs::openat(parent, name, flags, Mode::empty())?)
+}
+
+/// Calls `visit` with the open `dir` and everything below it. Anything but a directory or a
+/// regular file is an error.
+fn each_file(dir: &OwnedFd, visit: &dyn Fn(&OwnedFd, &Stat) -> io::Result<()>) -> io::Result<()> {
+    visit(dir, &rustix::fs::fstat(dir)?)?;
+    for entry in rustix::fs::Dir::read_from(dir)? {
         let entry = entry?;
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            make_readable(&entry.path())?;
-        } else if kind.is_file() {
-            std::fs::set_permissions(entry.path(), Permissions::from_mode(0o644))?;
+        let name = entry.file_name();
+        if matches!(name.to_bytes(), b"." | b"..") {
+            continue;
+        }
+        let found = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        match FileType::from_raw_mode(found.st_mode) {
+            FileType::Directory => each_file(&open_dir(dir, name)?, visit)?,
+            FileType::RegularFile => {
+                let file = rustix::fs::openat(dir, name, REGULAR, Mode::empty())?;
+                visit(&file, &rustix::fs::fstat(&file)?)?;
+            }
+            _ => {
+                return Err(io::Error::other(format!(
+                    "`{}` is neither a file nor a directory",
+                    name.to_string_lossy().escape_debug()
+                )));
+            }
         }
     }
     Ok(())

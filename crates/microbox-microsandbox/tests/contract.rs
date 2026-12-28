@@ -15,6 +15,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/cosign_download.rs"]
+mod cosign_download;
 #[path = "contract/packages.rs"]
 mod packages;
 #[path = "contract/process_recorder.rs"]

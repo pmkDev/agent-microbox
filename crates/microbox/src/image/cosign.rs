@@ -148,12 +148,13 @@ pub(super) fn verify_stored(
     ];
     let stdout = cosign(program, &args, layout, Some(TRUSTED_ROOT), DEFAULT_TIMEOUT)?
         .map_err(|e| VerifyError::new(format!("cosign refused the signature: {e}")))?;
-    // cosign checks the image the layout names; here it must be the pinned one.
+    // cosign checks the image that the layout names, and whoever wrote the store wrote that name:
+    // only the digest in the report says which image the signature is for.
     check_output(&stdout, image, identity)
 }
 
-/// Runs `<program> <args> -- <image>`, with `input` on its stdin. Outer error: cosign could not be run to its end. Inner
-/// error: it failed, with its own reason. Otherwise its stdout.
+/// Runs `<program> <args> -- <image>`, with `input` on its stdin. Outer error: cosign could not be
+/// run to its end. Inner error: it failed, with its own reason. Otherwise its stdout.
 fn cosign(
     program: &Path,
     args: &[&str],
@@ -275,6 +276,13 @@ fn check_output(
         .ok_or_else(|| unreadable("no signatures listed"))?;
     for signature in signatures {
         let digest = signature["critical"]["image"]["docker-manifest-digest"].as_str();
+        if digest == Some("") {
+            // cosign up to 3.1.5, for a local copy.
+            return Err(VerifyError::new(
+                "cosign does not say which digest the signature is for; an image store needs \
+                 cosign 3.1.6 or newer",
+            ));
+        }
         if digest != Some(image.digest()) {
             return Err(VerifyError::new(format!(
                 "cosign reported a signature for digest {}, not the pinned {}",

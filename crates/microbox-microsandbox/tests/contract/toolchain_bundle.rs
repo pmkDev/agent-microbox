@@ -17,6 +17,7 @@ use microbox::{
 use microbox_microsandbox::MicrosandboxRuntime;
 use serde_json::Value;
 
+use super::cosign_download::fetch_cosign;
 use super::published::{PUBLISHED, Published};
 use super::{git, one_box_at_a_time, require_kvm, temp_dir};
 
@@ -38,34 +39,11 @@ const RELEASE_IDENTITY: SignatureIdentity = SignatureIdentity::new(
 const COSIGN_VERSION: &str = "v3.1.5";
 const COSIGN_SHA256: &str = "912502def4baf810eaf36b210a4f51e1da214f9f6d664e2a9a2154cfc67ee0d6";
 
-/// Downloads cosign to `$1` and writes `$1/anonymous`, which runs it in an empty home. A shell
-/// does all the writing: a test thread that forks while this process still has a program open
-/// for writing would make starting that program fail.
-const FETCH_COSIGN: &str = r#"
-rm -rf "$1" && mkdir -p "$1/home" && cd "$1"
-curl --fail --silent --show-error --location --retry 3 --output cosign \
-    "https://github.com/sigstore/cosign/releases/download/$2/cosign-linux-amd64"
-echo "$3  cosign" | sha256sum --check --strict
-printf '#!/bin/sh\nHOME="%s/home" exec "%s/cosign" "$@"\n' "$1" "$1" > anonymous
-chmod +x cosign anonymous
-"#;
-
 /// The real cosign without the host's registry logins: a bundle that is not public must fail
 /// here also on a host that could read it.
 fn cosign() -> &'static Path {
     static COSIGN: OnceLock<PathBuf> = OnceLock::new();
-    COSIGN.get_or_init(|| {
-        // One place below `target/`, so that repeated runs leave one copy.
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cosign");
-        let fetched = Command::new("sh")
-            .args(["-euc", FETCH_COSIGN, "sh"])
-            .arg(&dir)
-            .args([COSIGN_VERSION, COSIGN_SHA256])
-            .status()
-            .unwrap();
-        assert!(fetched.success(), "cannot fetch cosign {COSIGN_VERSION}");
-        dir.join("anonymous")
-    })
+    COSIGN.get_or_init(|| fetch_cosign(COSIGN_VERSION, COSIGN_SHA256).join("cosign"))
 }
 
 fn verifier() -> CosignVerifier {

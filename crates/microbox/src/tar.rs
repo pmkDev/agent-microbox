@@ -1,6 +1,6 @@
 //! Writing POSIX (ustar + pax) tar archives: the headers of the workspace, of prepared packages
-//! and of a stored image. Every entry belongs to 0:0 with mtime 0 and one of two file modes, so nothing of
-//! the host but names, contents and the executable bit reaches a box.
+//! and of a stored image. Every entry belongs to 0:0 with mtime 0 and one of two file modes, so
+//! nothing of the host but names, contents and the executable bit reaches a box.
 
 use std::fs::File;
 use std::io;

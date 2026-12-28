@@ -69,8 +69,8 @@ pub struct WorkspaceRequest {
 ///
 /// Order: open the event file (tagged throughout for a `--dev-image`), refuse a dev image in CI,
 /// load the effective policy, record `run_started`, look up the pinned toolchains, preflight,
-/// load the secrets, resolve the pinned image digest and check its signature identity, destroy
-/// leftovers of earlier runs, take the run's own copy of the packages, scanned for login state,
+/// load the secrets, destroy leftovers of earlier runs, resolve the pinned image digest and check
+/// its signature identity, take the run's own copy of the packages, scanned for login state,
 /// fetch and check the toolchain bundles, wait for a parallel slot, create the workspace and scan
 /// it, run the `pre-start` hooks, start the box, copy the toolchains, the packages and the
 /// workspace in, run the agent under the wall-clock and idle limits, collect the patch of a
@@ -150,10 +150,7 @@ pub fn run(mut request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome 
         };
         redactor = Redactor::new(&secrets);
         log.set_redactor(redactor.clone());
-        let image = match verify_image(&request, &run_id, &mut log) {
-            Ok(image) => image,
-            Err(status) => break 'status status,
-        };
+        // Before anything of this run needs disk: what a killed run left can be what fills it.
         if let Err(e) = lifecycle::cleanup_leftovers(&request.state_dir, runtime) {
             break 'status RunStatus::InternalError(e.to_string());
         }
@@ -162,6 +159,10 @@ pub fn run(mut request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome 
                 "cannot remove what an earlier run fetched: {e}"
             ));
         }
+        let image = match verify_image(&request, &run_id, &mut log) {
+            Ok(image) => image,
+            Err(status) => break 'status status,
+        };
         let packages = match prepare_packages(
             &request,
             limits.packages_bytes,

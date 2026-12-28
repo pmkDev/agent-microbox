@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use microbox::{
     BootImage, BundleFetcher, ExitCode, FetchReport, Fetched, ImageRef, ImageStore, ImageVerifier,
-    PinnedImages, PinnedToolchains, RunOutcome, RunRequest, SIGNATURE_IDENTITY, StoreError,
+    PinnedImages, PinnedToolchains, RunId, RunOutcome, RunRequest, SIGNATURE_IDENTITY, StoreError,
     ToolchainSupply, VerifyError, run,
 };
 use support::{
@@ -87,29 +87,42 @@ impl BundleFetcher for Registry {
     }
 }
 
-/// A `cosign` that accepts the signature of whatever `accepted` names, and records its arguments
-/// and its stdin.
-fn cosign(dir: &TempDir, accepted: &[&ImageRef]) -> PathBuf {
-    let output: Vec<serde_json::Value> = accepted
+/// What cosign 3.1.7 prints for a signature it accepts on a local copy: the digest is the
+/// signature's, and there is no subject or issuer.
+fn local_report(digests: &[&str]) -> String {
+    let signatures: Vec<serde_json::Value> = digests
         .iter()
-        .map(|image| {
+        .map(|digest| {
             serde_json::json!({
-                "critical": { "image": { "docker-manifest-digest": image.digest() } },
-                "optional": {
-                    "Subject": SIGNATURE_IDENTITY.identity(),
-                    "Issuer": SIGNATURE_IDENTITY.issuer(),
+                "critical": {
+                    "identity": { "docker-reference": "/a/store/entry" },
+                    "image": { "docker-manifest-digest": digest },
+                    "type": "https://sigstore.dev/cosign/sign/v1",
                 },
+                "optional": {},
             })
         })
         .collect();
+    serde_json::Value::from(signatures).to_string()
+}
+
+/// A `cosign` that accepts the signature of whatever `accepted` names, and records its arguments
+/// and its stdin. Like the real one, it reads every blob of the copy.
+fn cosign(dir: &TempDir, accepted: &[&ImageRef]) -> PathBuf {
+    let digests: Vec<&str> = accepted.iter().map(|image| image.digest()).collect();
+    cosign_that_prints(dir, &local_report(&digests))
+}
+
+fn cosign_that_prints(dir: &TempDir, report: &str) -> PathBuf {
     let answer = dir.path().join("cosign.json");
-    std::fs::write(&answer, serde_json::Value::from(output).to_string()).unwrap();
+    std::fs::write(&answer, report).unwrap();
     let record = dir.path().display();
     script(
         dir,
         "cosign",
         &format!(
-            "printf '%s\\n' \"$@\" > '{record}/args'\ncat > '{record}/stdin'\ncat '{}'",
+            "printf '%s\\n' \"$@\" > '{record}/args'\ncat > '{record}/stdin'\n\
+             for entry; do :; done\ncat \"$entry\"/blobs/sha256/* > /dev/null\ncat '{}'",
             answer.display()
         ),
     )
@@ -291,6 +304,40 @@ fn another_signed_image_in_its_place_is_refused() {
 }
 
 #[test]
+fn a_cosign_that_does_not_name_the_signed_digest_is_refused() {
+    // cosign 3.1.5 accepts a local copy without saying which image the signature is for.
+    let dir = TempDir::new("store-old-cosign");
+    let image = test_image();
+    let store = store_with(&dir, &image);
+    cosign_that_prints(&dir, &local_report(&[""]));
+    refuses(&dir, &store, &image, "3.1.6 or newer");
+}
+
+#[test]
+fn what_killed_runs_left_is_gone_before_a_run_copies_its_image() {
+    // Otherwise a disk that they filled would fail every later run before its cleanup.
+    let dir = TempDir::new("store-leftovers");
+    let image = test_image();
+    let store = store_with(&dir, &image);
+    let left = dir.path().join("state/toolchains");
+    let ids = [RunId::generate(), RunId::generate()];
+    for id in &ids {
+        std::fs::create_dir_all(left.join(id.as_str())).unwrap();
+    }
+    // The cosign of a killed process can make its directory again after the lock is gone.
+    std::fs::write(left.join(format!("{}.lock", ids[0])), "").unwrap();
+    std::fs::write(
+        blob(&store.entry(&claude(&image)), &sha256(CONFIG)),
+        "changed",
+    )
+    .unwrap();
+
+    refuses(&dir, &store, &image, "another content");
+
+    assert_eq!(std::fs::read_dir(&left).unwrap().count(), 0);
+}
+
+#[test]
 fn a_stored_image_with_any_changed_part_is_refused_although_its_signature_is_fine() {
     let image = test_image();
     let parts: [(&str, &[u8]); 3] = [
@@ -335,7 +382,7 @@ fn a_blob_that_is_no_regular_file_is_refused_and_does_not_hang_the_run() {
             ),
             _ => {}
         }
-        refuses(&dir, &store, &image, &layer);
+        refuses(&dir, &store, &image, layer.strip_prefix("sha256:").unwrap());
     }
 }
 
@@ -358,17 +405,16 @@ fn toolchains_come_from_the_store_too() {
     let image = test_image();
     let bundle = python_bundle();
     let python = ImageRef::parse(&bundle.reference()).unwrap();
+    let template = dir.path().join("template");
+    std::fs::write(&template, local_report(&["DIGEST"])).unwrap();
     let cosign = script(
         &dir,
         "cosign-for-both",
         // The last argument is the entry, whose name is the digest.
         &format!(
             "for entry; do :; done\ncat > /dev/null\n\
-             printf '[{{\"critical\":{{\"image\":{{\"docker-manifest-digest\":\"%s\"}}}},\
-             \"optional\":{{\"Subject\":\"{}\",\"Issuer\":\"{}\"}}}}]' \
-             \"$(basename \"$entry\" | tr - :)\"",
-            SIGNATURE_IDENTITY.identity(),
-            SIGNATURE_IDENTITY.issuer()
+             sed \"s/DIGEST/$(basename \"$entry\" | tr - :)/\" '{}'",
+            template.display()
         ),
     );
     let store = ImageStore::with_cosign(dir.path().join("store"), cosign);
@@ -484,6 +530,64 @@ fn fetch_puts_an_image_into_the_store_once_and_any_user_can_read_it() {
             }],
         })
     );
+}
+
+/// Swaps the download for `swapped` once it is checked, as another user who can write to the
+/// store's directory could.
+#[derive(Debug)]
+struct Swapped {
+    registry: Registry,
+    swapped: PathBuf,
+    cosign: PathBuf,
+}
+
+impl BundleFetcher for Swapped {
+    fn fetch(&self, image: &ImageRef, dir: &Path) -> Result<(), VerifyError> {
+        self.registry.fetch(image, dir)?;
+        // The stand-in cosign is the moment within the check at which it can be done reliably.
+        support::write_executable(
+            &self.cosign,
+            &format!(
+                "#!/bin/sh\ncat > /dev/null\nfor entry; do :; done\n\
+                 mv \"$entry\" \"$entry.good\"\n\
+                 cp -R \"$entry.good/.\" '{swapped}'\n\
+                 ln -s '{swapped}' \"$entry\"\n\
+                 printf '%s' '{report}'\n",
+                swapped = self.swapped.display(),
+                report = local_report(&[image.digest()]),
+            ),
+        );
+        Ok(())
+    }
+}
+
+#[test]
+fn fetch_never_opens_up_files_outside_the_store() {
+    let dir = TempDir::new("store-swap");
+    let registry = Registry::new(test_image());
+    let image = claude(&registry.image);
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let key = home.join("key");
+    std::fs::write(&key, "dummy-secret-0000").unwrap();
+    for (path, mode) in [(&key, 0o600), (&home, 0o700)] {
+        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+    }
+    let cosign = dir.path().join("cosign");
+    let store = ImageStore::with_cosign(dir.path().join("store"), &cosign);
+    let swapped = Swapped {
+        registry,
+        swapped: home.clone(),
+        cosign,
+    };
+
+    let error = store.fetch(&image, &swapped).unwrap_err();
+
+    assert!(matches!(error, StoreError::Unusable { .. }), "{error:?}");
+    for (path, mode) in [(&key, 0o600), (&home, 0o700)] {
+        let found = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(found, mode, "{}", path.display());
+    }
 }
 
 #[test]
