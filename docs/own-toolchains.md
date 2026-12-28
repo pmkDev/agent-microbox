@@ -121,9 +121,7 @@ Run `cargo test`, then open the pull request. `l1` and `images` must be green. `
 
 ## 4. Publish
 
-Merge. `images.yml` builds, checks, scans, signs and publishes on `main`. The new packages are private, so its job `runtime-ca` fails the first time.
-
-Make these packages public in their settings on GitHub, which cannot be undone: `microbox-base`, `microbox-claude`, and `microbox-toolchain-<name>` for each bundle. Then run the failed job again.
+Merge. `images.yml` builds, checks, scans, signs and publishes on `main`. Its job `runtime-ca` reads the new images without a login. If it fails because they are private, make these packages public in their settings on GitHub, which cannot be undone: `microbox-base`, `microbox-claude`, and `microbox-toolchain-<name>` for each bundle. Then run the failed job again.
 
 ## 5. Pin
 
