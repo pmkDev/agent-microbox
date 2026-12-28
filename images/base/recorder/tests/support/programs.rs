@@ -106,7 +106,8 @@ pub fn two_exits() -> Vec<u8> {
 }
 
 /// As [`two_exits`], but one thread starts `/bin/true` in place of the program, and the other
-/// calls `exit_group(7)`. Either the process ends with 7, or it goes on as `/bin/true`.
+/// calls `exit_group(7)`. The process ends with 7, or it goes on as `/bin/true`; rarely it is
+/// started as `/bin/true` and still ends with 7.
 pub fn exit_or_exec() -> Vec<u8> {
     elf(
         64,

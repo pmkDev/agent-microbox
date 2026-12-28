@@ -323,33 +323,60 @@ fn an_end_and_its_code_are_true_when_two_threads_race() {
         let of_it = exits.iter().filter(|e| e["start"] == start["seq"]);
         of_it.map(|e| e["outcome"].clone()).collect()
     };
+    let all = boxed.receiver.records();
+    println!("the last record: {}", all.last().unwrap());
+    // What a failure has to show: the records of the processes started just before and after.
+    let around = |run: &Value| {
+        let at = starts.iter().position(|s| s["seq"] == run["seq"]).unwrap();
+        let near = &starts[at.saturating_sub(3)..starts.len().min(at + 4)];
+        let of_near = |r: &&Value| {
+            near.iter()
+                .any(|s| r["seq"] == s["seq"] || r["start"] == s["seq"])
+        };
+        let lines = all.iter().filter(of_near).map(|r| format!("\n{r}"));
+        format!("{run}, among{}", lines.collect::<String>())
+    };
     for (name, _) in files {
         let runs = starts.iter().filter(|s| line(s) == format!("./{name}"));
         let runs: Vec<&Value> = runs.collect();
         let status = boxed.root(&format!("cat {name}.status"));
         let status: Vec<u64> = status.lines().map(|l| l.parse().unwrap()).collect();
         assert_eq!((runs.len(), status.len()), (500, 500));
-        let mut seen = BTreeSet::new();
+        let (mut seen, mut started_while_ending) = (BTreeSet::new(), 0);
         for (run, &status) in runs.iter().zip(&status) {
             seen.insert(status);
-            let outcomes = outcomes(run);
-            if status == 0 {
+            let next = starts.iter().find(|s| s["parent"] == run["seq"]);
+            if let Some(next) = next {
                 // It went on as another program: no end of its own, and that one's parent.
-                assert!(outcomes.is_empty(), "{run} did not end: {outcomes:?}");
-                let next = starts.iter().find(|s| s["parent"] == run["seq"]).unwrap();
+                assert_eq!(outcomes(run).len(), 0, "{status}: {}", around(run));
                 assert_eq!(
                     (line(next).as_str(), &next["replaced"]),
                     ("/bin/true", &true.into())
                 );
-            } else {
-                assert_eq!(outcomes.len(), 1, "{run}");
-                let code = &outcomes[0]["code"];
-                assert!(
-                    outcomes[0] == "unknown" || *code == status,
-                    "{status}: {outcomes:?}"
-                );
             }
+            let ends = outcomes(next.unwrap_or(run));
+            assert_eq!(ends.len(), 1, "{status}: {}", around(run));
+            let coded = ends[0]["code"] == status;
+            let unknown = ends[0] == "unknown";
+            let as_recorded = match (next.is_some(), status) {
+                (true, 0) => coded,
+                // The other thread's exit_group came first, but the kernel still started the
+                // program, and ended the process with that thread's code before it ran. Too rare
+                // to expect it here (#106); the recorder's own tests cover it.
+                (true, _) => {
+                    started_while_ending += 1;
+                    unknown
+                }
+                (false, 0) => false,
+                (false, _) => coded || unknown,
+            };
+            assert!(as_recorded, "{status}: {}", around(run));
         }
+        // About one run in 4,000 was seen. Many would mean starts that did not happen.
+        assert!(
+            started_while_ending <= 5,
+            "{name}: {started_while_ending} of 500 started while the process was ending"
+        );
         assert_eq!(seen.len(), 2, "{name}: only {seen:?}, no race");
     }
     assert_eq!(boxed.end()["lost"], 0);

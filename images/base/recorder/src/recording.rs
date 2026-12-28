@@ -61,7 +61,8 @@ pub struct Exit {
 pub enum Outcome {
     Code(u8),
     Signal(u32),
-    /// The process is gone without a reported exit call, for example after `kill -9`.
+    /// The process is gone and how is not known: without a reported exit call, for example after
+    /// `kill -9`, or with one that does not settle it.
     Unknown,
 }
 
@@ -108,8 +109,8 @@ struct Process {
     /// How many barriers there were before it became known.
     round: usize,
     /// When and how it said that it ends. Not final before the process is gone: every thread
-    /// that calls `exit_group` is reported, but the kernel keeps one code, and none of them if
-    /// another thread is starting a program just then.
+    /// that calls `exit_group` is reported, but the kernel keeps one code, and it can keep none
+    /// if another thread is starting a program just then.
     ending: Option<(u64, Outcome)>,
 }
 
@@ -493,7 +494,8 @@ impl Recording {
                 let before = self.processes.get(&pid).copied();
                 let seq = self.next();
                 self.starts += 1;
-                // Whatever was said about its end, it lives.
+                // Whatever was said about its end was not about this program. If the process was
+                // ending all the same, the program is gone before it runs: an unknown outcome.
                 let process = Process {
                     forked: before.is_some_and(|p| p.forked),
                     ..Process::new(Some(seq), true, before.map_or(round, |p| p.round))
