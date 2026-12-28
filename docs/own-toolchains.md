@@ -2,7 +2,7 @@
 
 microbox copies only [toolchain bundles](../images/README.md#toolchain-bundles) into a box that are pinned in its binary and signed by one identity (INV-04). A company that needs another toolchain, Java for example, builds its own microbox from a fork: with its bundles pinned and its own identity as the signer. The published release cannot be extended, and no option, variable or policy brings a bundle ([ADR-0015](adr/0015-own-toolchains-by-own-build.md)).
 
-The example is the company `acme`, which adds Java 21. Steps 2 to 5 were followed once, on 2026-12-28 with v0.3.0, in [a trial repository](https://github.com/pmkDev/agent-microbox-toolchain-trial). It is a copy, not a GitHub fork, and its registry path ends in the repository's name: [the change](https://github.com/pmkDev/agent-microbox-toolchain-trial/pull/1), [the pins](https://github.com/pmkDev/agent-microbox-toolchain-trial/pull/2).
+The example is the company `acme`, which adds Java 21. Steps 2 to 6 were followed once, on 2026-12-28 with v0.3.0, in [a trial repository](https://github.com/pmkDev/agent-microbox-toolchain-trial). It is a copy, not a GitHub fork, and its registry path ends in the repository's name: [the change](https://github.com/pmkDev/agent-microbox-toolchain-trial/pull/1), [the pins](https://github.com/pmkDev/agent-microbox-toolchain-trial/pull/2), [the release](https://github.com/pmkDev/agent-microbox-toolchain-trial/releases/tag/v0.3.0). Java ran there in the box tests, not yet with the released binary.
 
 ## What you take on
 
@@ -163,6 +163,11 @@ git fetch --no-tags https://github.com/pmkDev/agent-microbox refs/tags/vX.Y.Z
 git merge FETCH_HEAD
 ```
 
-Bring it to `main` with a merge commit, not squashed: a squash loses the common history, and the next release conflicts where this one was already merged.
+Bring it to `main` with a merge commit, the one exception from this repository's rule to squash: a squash loses the common history, and the next release conflicts where this one was already merged.
 
-Then run the command of step 2 again, because new files can name this repository. Keep your own two digest files. If anything under `images/` changed, `images.yml` publishes everything on the merge: pin as in step 5. Then tag.
+Then run the command of step 2 again, because new files can name this repository. Until your pins follow, keep your own:
+
+- the two digest files and `published.rs` of step 5. They name what you published, not what this repository did.
+- if the release brings a new Rust: its version in `.amp.toml` and the Rust image in `images/base/Dockerfile`. An L1 test wants both to be the same and pinned.
+
+If anything under `images/` changed, `images.yml` publishes everything on the merge: pin as in step 5, and take over the new versions there. Then tag.
