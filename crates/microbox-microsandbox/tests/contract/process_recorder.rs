@@ -310,13 +310,12 @@ fn a_program_lives_until_its_last_thread_ends() {
 #[test]
 fn an_end_and_its_code_are_true_when_two_threads_race() {
     // 500 runs each. The true end is what the shell sees.
-    let files: [(&str, &[u8]); 3] = [
+    let files: [(&str, &[u8]); 2] = [
         ("two-exits", &programs::two_exits()),
         ("exit-or-exec", &programs::exit_or_exec()),
-        ("next", &programs::slow_to_start()),
     ];
     let boxed = RecordedBox::start(true, &files);
-    let task = "chmod +x two-exits exit-or-exec next; for p in two-exits exit-or-exec; do i=0; \
+    let task = "chmod +x two-exits exit-or-exec; for p in two-exits exit-or-exec; do i=0; \
                 while [ $i -lt 500 ]; do ./$p; echo $?; i=$((i+1)); done > $p.status; done";
     assert_eq!(boxed.agent(task).unwrap().exit_code, 0);
     let (starts, exits) = (boxed.records("start"), boxed.records("exit"));
@@ -337,33 +336,43 @@ fn an_end_and_its_code_are_true_when_two_threads_race() {
         let lines = all.iter().filter(of_near).map(|r| format!("\n{r}"));
         format!("{run}, among{}", lines.collect::<String>())
     };
-    for name in ["two-exits", "exit-or-exec"] {
+    for (name, _) in files {
         let runs = starts.iter().filter(|s| line(s) == format!("./{name}"));
         let runs: Vec<&Value> = runs.collect();
         let status = boxed.root(&format!("cat {name}.status"));
         let status: Vec<u64> = status.lines().map(|l| l.parse().unwrap()).collect();
         assert_eq!((runs.len(), status.len()), (500, 500));
-        let mut seen = BTreeSet::new();
+        let (mut seen, mut started_while_ending) = (BTreeSet::new(), 0);
         for (run, &status) in runs.iter().zip(&status) {
             seen.insert(status);
-            let outcomes = outcomes(run);
-            if status == 0 {
+            let next = starts.iter().find(|s| s["parent"] == run["seq"]);
+            if let Some(next) = next {
                 // It went on as another program: no end of its own, and that one's parent.
-                assert!(outcomes.is_empty(), "0, but an end: {}", around(run));
-                let next = starts.iter().find(|s| s["parent"] == run["seq"]).unwrap();
+                assert_eq!(outcomes(run).len(), 0, "{status}: {}", around(run));
                 assert_eq!(
                     (line(next).as_str(), &next["replaced"]),
-                    ("./next", &true.into())
-                );
-            } else {
-                assert_eq!(outcomes.len(), 1, "{status}: {}", around(run));
-                let code = &outcomes[0]["code"];
-                assert!(
-                    outcomes[0] == "unknown" || *code == status,
-                    "{status}: {outcomes:?}"
+                    ("/bin/true", &true.into())
                 );
             }
+            let ends = outcomes(next.unwrap_or(run));
+            assert_eq!(ends.len(), 1, "{status}: {}", around(run));
+            let coded = ends[0]["code"] == status;
+            let unknown = ends[0] == "unknown";
+            let as_recorded = match (next.is_some(), status) {
+                (true, 0) => coded,
+                // The other thread's exit_group came first, but the kernel still started the
+                // program, and ended the process with that thread's code before it ran. Too rare
+                // to expect it here (#106); the recorder's own tests cover it.
+                (true, _) => {
+                    started_while_ending += 1;
+                    unknown
+                }
+                (false, 0) => false,
+                (false, _) => coded || unknown,
+            };
+            assert!(as_recorded, "{status}: {}", around(run));
         }
+        println!("{name}: {started_while_ending} started while the process was ending");
         assert_eq!(seen.len(), 2, "{name}: only {seen:?}, no race");
     }
     assert_eq!(boxed.end()["lost"], 0);

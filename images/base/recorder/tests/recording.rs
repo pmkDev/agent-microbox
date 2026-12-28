@@ -315,6 +315,24 @@ fn a_process_ends_only_when_it_is_gone() {
 }
 
 #[test]
+fn a_program_that_never_ran_because_its_process_was_ending_has_an_unknown_outcome() {
+    // One thread calls exit_group when another one is nearly done with execve: the kernel
+    // completes the start, then ends the process with the code 7. The same reports arrive when the
+    // code was dropped and the new program was killed, so nobody can tell (#106).
+    let mut recording = recording_of(&[200]);
+    let log = [
+        exec(1, RECORDER, 200, "two-threads"),
+        exit(2, 200, 7),
+        exec(3, 200, 200, "next"),
+    ]
+    .concat();
+    let mut records = feed(&mut recording, &log);
+    records.extend(all_gone(&mut recording, 4));
+    assert_eq!(starts(&records)[1], (2, Some(1), true, argv(&["next"])));
+    assert_eq!(exits(&records), [(2, Outcome::Unknown)]);
+}
+
+#[test]
 fn an_exit_code_two_threads_disagree_about_is_unknown() {
     // The kernel keeps the code of one of them, but reports both, in either order.
     for (codes, outcome) in [
