@@ -121,7 +121,7 @@ Run `cargo test`, then open the pull request. `l1` and `images` must be green. `
 
 ## 4. Publish
 
-Merge. `images.yml` builds, checks, scans, signs and publishes on `main`. Every host reads the packages without a login, so all of them must be public: `microbox-base`, `microbox-claude`, and `microbox-toolchain-<name>` for each bundle. Look at each one's settings on GitHub: a new package can start out private, and making it public cannot be undone. The job `runtime-ca` fails while `microbox-base` is private; run it again afterwards. It does not notice the others.
+Merge. `images.yml` builds, checks, scans, signs and publishes on `main`. This was only tried with packages that every host can read without a login, so make all of them public: `microbox-base`, `microbox-claude`, and `microbox-toolchain-<name>` for each bundle. Look at each one's settings on GitHub: a new package can start out private, and making it public cannot be undone. The job `runtime-ca` fails while `microbox-base` is private; run it again afterwards. It does not notice the others.
 
 ## 5. Pin
 
@@ -162,5 +162,7 @@ Merge the release into your fork, without taking over its tag, whose name your o
 git fetch --no-tags https://github.com/pmkDev/agent-microbox refs/tags/vX.Y.Z
 git merge FETCH_HEAD
 ```
+
+Bring it to `main` with a merge commit, not squashed: a squash loses the common history, and the next release conflicts where this one was already merged.
 
 Then run the command of step 2 again, because new files can name this repository. Keep your own two digest files. If anything under `images/` changed, `images.yml` publishes everything on the merge: pin as in step 5. Then tag.

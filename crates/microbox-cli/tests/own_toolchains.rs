@@ -10,14 +10,14 @@ use std::path::{Path, PathBuf};
 
 #[test]
 fn no_option_names_a_bundle_a_list_of_bundles_or_a_signer() {
-    // Every option of every command. `--toolchain` takes a name and an exact version, no image
-    // (`cli.rs`). A new option belongs here only if it cannot bring a toolchain into a box.
-    let (_, parser) = sources()
-        .into_iter()
-        .find(|(file, _)| file == "microbox-cli/src/args.rs")
-        .unwrap();
-    let options: BTreeSet<&str> = parser
-        .split('"')
+    // Every option that the command line knows. `--toolchain` takes a name and an exact version,
+    // no image (`cli.rs`). A new option belongs here only if it cannot bring a toolchain into a
+    // box.
+    let sources = sources();
+    let options: BTreeSet<&str> = sources
+        .iter()
+        .filter(|(file, _)| file.starts_with("microbox-cli/"))
+        .flat_map(|(_, code)| code.split('"'))
         .filter(|text| text.starts_with('-') && !text.contains(char::is_whitespace))
         .collect();
     assert_eq!(
@@ -43,7 +43,7 @@ fn no_option_names_a_bundle_a_list_of_bundles_or_a_signer() {
     );
 }
 
-/// The source files of every crate, without their unit tests.
+/// The source files and build scripts of every crate, without their unit tests.
 fn sources() -> Vec<(String, String)> {
     fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
         for entry in fs::read_dir(dir).unwrap() {
@@ -58,10 +58,11 @@ fn sources() -> Vec<(String, String)> {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut files = Vec::new();
     for entry in fs::read_dir(&crates).unwrap() {
-        let source = entry.unwrap().path().join("src");
-        if source.is_dir() {
-            walk(&source, &mut files);
+        let root = entry.unwrap().path();
+        if root.join("src").is_dir() {
+            walk(&root.join("src"), &mut files);
         }
+        files.extend(Some(root.join("build.rs")).filter(|script| script.is_file()));
     }
     files
         .iter()
@@ -77,20 +78,34 @@ fn sources() -> Vec<(String, String)> {
 
 #[test]
 fn the_environment_has_no_say_in_which_bundles_are_allowed() {
-    // Every place that reads the environment, when microbox runs or when it is built:
-    // what a child process keeps, the snapshot and the lookup of policy secrets in it, the state
-    // directory, and whether this is CI. A new one belongs here only if it cannot bring a
-    // toolchain into a box.
+    // Every place that reads the environment, when microbox runs or when it is built: whether this
+    // is CI, the state directory, what a child process keeps, and the snapshot in which policy
+    // secrets are looked up (`env`, and `vars` inside it). A new one belongs here only if it cannot
+    // bring a toolchain into a box.
+    let calls = [
+        "env::var",
+        "env::{",
+        "usestd::env;",
+        "env!(",
+        "non_empty(",
+        "env.get(",
+        "env.take(",
+        "self.vars",
+    ];
     let mut reads = Vec::new();
     for (file, code) in sources() {
-        for line in code.lines().map(str::trim) {
-            let reads_it = ["env::var", "env!(", "use std::env", "env::{", "env.get(", "env.take("]
-                .iter()
-                .any(|call| line.contains(call))
+        let code: String = code
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(|line| line.chars().filter(|c| !c.is_whitespace()))
+            .collect();
+        for call in calls {
+            for (at, _) in code.match_indices(call) {
+                let read = code[at..].split_inclusive(')').next().unwrap();
                 // Cargo sets these itself.
-                && !line.contains("env!(\"CARGO_");
-            if reads_it && !line.starts_with("//") {
-                reads.push(format!("{file}: {line}"));
+                if !read.starts_with("env!(\"CARGO_") {
+                    reads.push(format!("{file}: {read}"));
+                }
             }
         }
     }
@@ -98,11 +113,17 @@ fn the_environment_has_no_say_in_which_bundles_are_allowed() {
     assert_eq!(
         reads,
         [
-            "microbox-cli/src/main.rs: ci: std::env::var_os(\"CI\").is_some(),",
-            "microbox-cli/src/main.rs: let non_empty = |name| std::env::var_os(name).filter(|v| !v.is_empty());",
-            "microbox/src/child_env.rs: .filter_map(|key| std::env::var_os(key).map(|value| (*key, value))),",
-            "microbox/src/secrets.rs: let value = self.env.take(var).ok_or_else(|| SecretError::EnvMissing {",
-            "microbox/src/secrets/env.rs: Self::from_vars(std::env::vars())",
+            "microbox-cli/src/main.rs: env::var_os(\"CI\")",
+            "microbox-cli/src/main.rs: env::var_os(name)",
+            "microbox-cli/src/main.rs: non_empty(\"HOME\")",
+            "microbox-cli/src/main.rs: non_empty(\"XDG_STATE_HOME\")",
+            "microbox/src/child_env.rs: env::var_os(key)",
+            "microbox/src/secrets.rs: env.take(var)",
+            "microbox/src/secrets/env.rs: env::vars()",
+            "microbox/src/secrets/env.rs: self.vars)",
+            "microbox/src/secrets/env.rs: self.vars.get(name)",
+            "microbox/src/secrets/env.rs: self.vars.keys()",
+            "microbox/src/secrets/env.rs: self.vars.remove(name)",
         ]
     );
 }
