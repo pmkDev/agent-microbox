@@ -186,3 +186,34 @@ fn a_hanging_cosign_is_stopped_and_fails_closed() {
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(err.to_string().contains("did not finish"), "{err}");
 }
+
+#[test]
+fn signature_checks_at_the_same_time_take_turns() {
+    // cosign keeps Sigstore's keys in the user's home and fails when another cosign writes there
+    // at the same moment (#117). This one fails whenever another one runs.
+    let dir = TempDir::new("cosign-turns");
+    let busy = dir.path().join("busy");
+    let ok = fake_cosign(&dir, &read("verify-ok.stdout"), "", 0);
+    let program = dir.path().join("only-one");
+    support::write_executable(
+        &program,
+        &format!(
+            "#!/bin/sh\nmkdir '{busy}' || {{ echo 'Error: failed to persist metadata' >&2; exit 1; }}\n\
+             sleep 0.2\nrmdir '{busy}'\nexec '{ok}' \"$@\"\n",
+            busy = busy.display(),
+            ok = ok.display(),
+        ),
+    );
+    let verifier = CosignVerifier::with_program(program);
+
+    let checks: Vec<_> = std::thread::scope(|scope| {
+        let checks: Vec<_> = (0..4)
+            .map(|_| scope.spawn(|| verifier.verify(&image(), &SIGNATURE_IDENTITY)))
+            .collect();
+        checks.into_iter().map(|c| c.join().unwrap()).collect()
+    });
+
+    for check in checks {
+        check.unwrap();
+    }
+}
