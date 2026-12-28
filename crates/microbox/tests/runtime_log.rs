@@ -1,12 +1,17 @@
-//! L1: the runtime-log parser against real microsandbox 0.8.4 lines (ADR-0003, INV-50).
+//! L1: the runtime-log parser against real microsandbox 0.8.4 and 0.8.7 lines (ADR-0003, INV-50).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use microbox::{Denial, DenialKind, EgressAllowed, EgressEvent, RuntimeLogParser};
 
+/// Lines of microsandbox 0.8.4; [`fixture_of`] reads those of the pinned runtime.
 fn fixture(name: &str) -> String {
+    fixture_of("0.8.4", name)
+}
+
+fn fixture_of(version: &str, name: &str) -> String {
     let path = format!(
-        "{}/../../tests/fixtures/runtime-log/microsandbox-0.8.4/{name}",
+        "{}/../../tests/fixtures/runtime-log/microsandbox-{version}/{name}",
         env!("CARGO_MANIFEST_DIR")
     );
     std::fs::read_to_string(&path).unwrap()
@@ -87,6 +92,63 @@ fn tcp_and_tls_denials_carry_the_ip_and_port_and_the_sni_where_the_runtime_logs_
                 "169.254.169.254",
                 80,
                 "2026-12-01T21:56:41.590679Z"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn the_pinned_runtimes_lines_of_a_whole_box_yield_its_denials_and_allowed_connections() {
+    let allowed = |destination: &str, ip: &str, port, observed_at: &str| {
+        EgressEvent::Allowed(EgressAllowed {
+            destination: destination.to_owned(),
+            ip: ip.parse().unwrap(),
+            port,
+            observed_at: observed_at.to_owned(),
+        })
+    };
+    let host = "host.microsandbox.internal";
+
+    let events = parse(&fixture_of("0.8.7", "contract.log"));
+
+    assert_eq!(
+        events,
+        [
+            tcp("1.1.1.1", "1.1.1.1", 443, "2026-12-28T22:32:05.409690Z"),
+            // Both lines of a query carry the same timestamp in 0.8.7.
+            dns("not-allowed.example.com", "2026-12-28T22:32:59.486674Z"),
+            dns(
+                "secretdata-4f2a.exfil.example.net",
+                "2026-12-28T22:32:59.494526Z"
+            ),
+            dns("via-resolver.example.com", "2026-12-28T22:32:59.501343Z"),
+            allowed(
+                "example.org",
+                "172.66.157.237",
+                443,
+                "2026-12-28T22:32:59.552104Z"
+            ),
+            dns("example.com", "2026-12-28T22:32:59.690512Z"),
+            tcp("1.1.1.1", "1.1.1.1", 80, "2026-12-28T22:32:59.697837Z"),
+            tcp(
+                "denied-sni.example.com",
+                "172.66.157.237",
+                443,
+                "2026-12-28T22:32:59.724488Z"
+            ),
+            allowed(
+                "example.net",
+                "172.66.175.59",
+                443,
+                "2026-12-28T22:33:06.797663Z"
+            ),
+            allowed(host, "127.0.0.1", 35827, "2026-12-28T22:33:06.849509Z"),
+            allowed(host, "127.0.0.1", 35827, "2026-12-28T22:33:06.929685Z"),
+            allowed(
+                "example.net",
+                "172.66.175.59",
+                443,
+                "2026-12-28T22:33:07.006642Z"
             ),
         ]
     );

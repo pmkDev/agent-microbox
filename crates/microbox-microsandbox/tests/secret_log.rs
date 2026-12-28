@@ -2,8 +2,9 @@
 //!
 //! microsandbox 0.8.7 logs a blocked placeholder as a `WARN` tracing line of
 //! `microsandbox_network::engine::secrets::handler` (see `log_violation` in the
-//! `microsandbox-network` 0.8.7 sources). `secret-violation.log` holds the line the L2 contract
-//! test recorded, `tls-proxy-task-ended.log` the line that ends the blocked TLS proxy task; the
+//! `microsandbox-network` 0.8.7 sources). `secret-violation.log` (0.8.4) and `contract.log` (0.8.7)
+//! hold lines the L2 contract test recorded, `tls-proxy-task-ended.log` (0.8.4) the line that ends
+//! the blocked TLS proxy task; the
 //! synthesized lines below follow the same format, and the contract test asserts that this
 //! parser reads the live ones (INV-50).
 
@@ -133,9 +134,10 @@ fn lines_that_do_not_match_a_bound_secret_exactly_yield_nothing() {
     assert_eq!(parse_secret_violations(&lines, &secrets()), []);
 }
 
+/// Recorded lines: `name` is `<runtime version>/<file>`.
 fn fixture(name: &str) -> Vec<String> {
     let path = format!(
-        "{}/../../tests/fixtures/runtime-log/microsandbox-0.8.4/{name}",
+        "{}/../../tests/fixtures/runtime-log/microsandbox-{name}",
         env!("CARGO_MANIFEST_DIR")
     );
     std::fs::read_to_string(path)
@@ -152,12 +154,37 @@ fn the_recorded_violation_names_its_secret_and_the_sni_it_was_sent_to() {
         placeholder: "microbox-placeholder-MICROBOX_CONTRACT_TOKEN-00000000c0ffee00".to_owned(),
     }];
     assert_eq!(
-        parse_secret_violations(&fixture("secret-violation.log"), &secrets),
+        parse_secret_violations(&fixture("0.8.4/secret-violation.log"), &secrets),
         [SecretViolation {
             secret: "MICROBOX_CONTRACT_TOKEN".to_owned(),
             destination: "example.net".to_owned(),
             observed_at: "2026-12-02T10:13:07.524797Z".to_owned(),
         }]
+    );
+}
+
+#[test]
+fn the_pinned_runtimes_violations_are_read_from_the_log_of_a_whole_box() {
+    let secret = |name: &str, id: &str| SecretRef {
+        name: name.to_owned(),
+        placeholder: format!("microbox-placeholder-{name}-{id}"),
+    };
+    let violation = |name: &str, observed_at: &str| SecretViolation {
+        secret: name.to_owned(),
+        destination: "example.net".to_owned(),
+        observed_at: observed_at.to_owned(),
+    };
+    let (token, echo) = ("MICROBOX_CONTRACT_TOKEN", "MICROBOX_CONTRACT_ECHO");
+    let secrets = [
+        secret(token, "00000000c0ffee00"),
+        secret(echo, "00000000c0ffee01"),
+    ];
+    assert_eq!(
+        parse_secret_violations(&fixture("0.8.7/contract.log"), &secrets),
+        [
+            violation(token, "2026-12-28T22:33:06.820182Z"),
+            violation(echo, "2026-12-28T22:33:07.025022Z"),
+        ]
     );
 }
 
@@ -171,7 +198,7 @@ fn a_violation_without_destination_fields_is_named_by_the_proxy_task_it_ended() 
         "",
     );
     let mut lines = vec![warning.split(" protocol=").next().unwrap().to_owned()];
-    lines.extend(fixture("tls-proxy-task-ended.log"));
+    lines.extend(fixture("0.8.4/tls-proxy-task-ended.log"));
     assert_eq!(
         parse_secret_violations(&lines, &secrets()),
         [SecretViolation {

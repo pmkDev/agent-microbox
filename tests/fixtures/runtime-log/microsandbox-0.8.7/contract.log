@@ -1,0 +1,22 @@
+2026-12-28T22:32:05.409690Z DEBUG microsandbox_network::engine::tcp::deny: TLS egress denied by default policy sni=1.1.1.1 dst=1.1.1.1:443
+2026-12-28T22:32:21.773464Z DEBUG microsandbox_network::engine::icmp::relay: unprivileged ICMPv4 echo backend unavailable — external ICMPv4 relay disabled
+2026-12-28T22:32:21.773475Z DEBUG microsandbox_network::engine::icmp::relay: unprivileged ICMPv6 echo backend unavailable — external ICMPv6 relay disabled
+2026-12-28T22:32:59.486674Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=not-allowed.example.com
+2026-12-28T22:32:59.486674Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=not-allowed.example.com
+2026-12-28T22:32:59.494526Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=secretdata-4f2a.exfil.example.net
+2026-12-28T22:32:59.494526Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=secretdata-4f2a.exfil.example.net
+2026-12-28T22:32:59.501343Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=via-resolver.example.com
+2026-12-28T22:32:59.501343Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=via-resolver.example.com
+2026-12-28T22:32:59.552104Z DEBUG microsandbox_network::engine::tls::proxy: TLS intercept sni=example.org dst=172.66.157.237:443 guest_dst=172.66.157.237:443
+2026-12-28T22:32:59.690512Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=example.com
+2026-12-28T22:32:59.690512Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=example.com
+2026-12-28T22:32:59.697837Z DEBUG microsandbox_network::engine::tcp::proxy: TCP egress denied by domain policy dst=1.1.1.1:80 source="cache"
+2026-12-28T22:32:59.724488Z DEBUG microsandbox_network::engine::tls::proxy: TLS egress denied by domain policy sni=denied-sni.example.com dst=172.66.157.237:443
+2026-12-28T22:33:06.797663Z DEBUG microsandbox_network::engine::tls::proxy: TLS intercept sni=example.net dst=172.66.175.59:443 guest_dst=172.66.175.59:443
+2026-12-28T22:33:06.820182Z  WARN microsandbox_network::engine::secrets::handler: secret violation: placeholder detected where substitution or passthrough is not permitted action=block-and-log secret_env_var=MICROBOX_CONTRACT_TOKEN placeholder=microbox-placeholder-MICROBOX_CONTRACT_TOKEN-00000000c0ffee00 protocol=http/1.1 sni=example.net host=example.net method=GET path=/ location=header match_form=raw guest_dst=172.66.175.59:443 http2_stream_id=
+2026-12-28T22:33:06.820245Z DEBUG microsandbox_network::engine::tls::proxy: TLS proxy task ended dst=172.66.175.59:443 guest_dst=172.66.175.59:443 error=secret violation: request blocked by secret policy
+2026-12-28T22:33:06.849509Z DEBUG microsandbox_network::engine::tls::proxy: TLS intercept sni=host.microsandbox.internal dst=127.0.0.1:35827 guest_dst=172.16.0.5:35827
+2026-12-28T22:33:06.929685Z DEBUG microsandbox_network::engine::tls::proxy: TLS intercept sni=host.microsandbox.internal dst=127.0.0.1:35827 guest_dst=172.16.0.5:35827
+2026-12-28T22:33:07.006642Z DEBUG microsandbox_network::engine::tls::proxy: TLS intercept sni=example.net dst=172.66.175.59:443 guest_dst=172.66.175.59:443
+2026-12-28T22:33:07.025022Z  WARN microsandbox_network::engine::secrets::handler: secret violation: placeholder detected where substitution or passthrough is not permitted action=block-and-log secret_env_var=MICROBOX_CONTRACT_ECHO placeholder=microbox-placeholder-MICROBOX_CONTRACT_ECHO-00000000c0ffee01 protocol=http/1.1 sni=example.net host=example.net method=GET path=/ location=header match_form=raw guest_dst=172.66.175.59:443 http2_stream_id=
+2026-12-28T22:33:07.025083Z DEBUG microsandbox_network::engine::tls::proxy: TLS proxy task ended dst=172.66.175.59:443 guest_dst=172.66.175.59:443 error=secret violation: request blocked by secret policy

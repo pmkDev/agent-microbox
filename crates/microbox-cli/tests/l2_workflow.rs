@@ -90,7 +90,7 @@ fn any_other_file_needs_the_boxes_also_next_to_text() {
         // Text elsewhere can be part of an image, a fixture or a task.
         "images/README.md",
         "crates/microbox/README.md",
-        "tests/fixtures/runtime-log/microsandbox-0.8.4/README.md",
+        "tests/fixtures/runtime-log/microsandbox-0.8.7/README.md",
         "tests/l3/fixtures/off-by-one/repo/README.md",
         "tests/l3/tasks/off-by-one.toml",
         ".claude/skills/README.md",
