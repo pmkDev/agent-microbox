@@ -37,7 +37,7 @@ use crate::guest::{
     copy_in_command, login_state_command, new_box_name, parse_login_state, runtime_log_path,
 };
 use crate::plan::{BoxPlan, HostServicePlan};
-use crate::retry::{StartError, start_with_retries};
+use crate::retry::{DestroyError, ENDING, StartError, destroy_once_ended, start_with_retries};
 use crate::secret_log::{SecretRef, parse_secret_violations};
 
 /// How long a graceful stop may take before destroy gives up on it (destroy forces anyway).
@@ -647,28 +647,41 @@ async fn until_destroyed<T>(
     }
 }
 
-/// Destroys the sandbox `name` in its runtime home `home` and removes the home.
+/// Destroys the sandbox `name` in its runtime home `home` and removes the home. Waits for a box
+/// that is just ending.
 fn destroy_home(
     tokio: &tokio::runtime::Runtime,
     name: &str,
     home: &Path,
 ) -> Result<(), RuntimeError> {
     let context = box_context(home)?;
-    tokio.block_on(async {
-        match context.sandboxes().get(name).await {
-            Ok(sandbox) => match sandbox
-                .destroy_with(DestroyOptions {
-                    force: true,
-                    timeout: STOP_TIMEOUT,
-                })
-                .await
-            {
+    destroy_once_ended(ENDING, || {
+        tokio.block_on(async {
+            let sandbox = match context.sandboxes().get(name).await {
+                Ok(sandbox) => sandbox,
+                Err(MicrosandboxError::SandboxNotFound(_)) => return Ok(()),
+                Err(e) => return Err(err(&format!("cannot look up box {name}"))(e).into()),
+            };
+            let options = DestroyOptions {
+                force: true,
+                timeout: STOP_TIMEOUT,
+            };
+            match sandbox.destroy_with(options).await {
                 Ok(()) | Err(MicrosandboxError::SandboxNotFound(_)) => Ok(()),
-                Err(e) => Err(RuntimeError::new(format!("cannot destroy box {name}: {e}"))),
-            },
-            Err(MicrosandboxError::SandboxNotFound(_)) => Ok(()),
-            Err(e) => Err(RuntimeError::new(format!("cannot look up box {name}: {e}"))),
-        }
+                Err(e) => {
+                    // `Runtime` is the SDK's general error, so its text has to tell. `binary_l2`
+                    // fails when a new version words it differently.
+                    let unclear = matches!(&e, MicrosandboxError::Runtime(reason)
+                        if reason.contains("cannot prove runtime ownership"));
+                    let error = err(&format!("cannot destroy box {name}"))(e);
+                    Err(if unclear {
+                        DestroyError::MayBeEnding(error)
+                    } else {
+                        DestroyError::Final(error)
+                    })
+                }
+            }
+        })
     })?;
     drop(context);
     // The whole runtime home goes: catalog (with its WAL and free pages), logs, sandbox
