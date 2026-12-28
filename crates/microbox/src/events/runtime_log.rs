@@ -22,6 +22,7 @@ const DNS_DUPLICATE_WINDOW_MICROS: u64 = 1_000;
 
 const DNS_TARGET: &str = "microsandbox_network::engine::dns::forwarder";
 const TCP_TARGET: &str = "microsandbox_network::engine::tcp::proxy";
+const DENY_TARGET: &str = "microsandbox_network::engine::tcp::deny";
 const TLS_TARGET: &str = "microsandbox_network::engine::tls::proxy";
 
 /// What the runtime refused.
@@ -122,6 +123,7 @@ impl RuntimeLogParser {
         match line.target {
             DNS_TARGET => self.dns(&line),
             TCP_TARGET => self.tcp(&line),
+            DENY_TARGET => tls_denied(&line, "TLS egress denied by default policy sni="),
             TLS_TARGET => tls(&line),
             _ => None,
         }
@@ -187,15 +189,15 @@ impl RuntimeLogParser {
     }
 }
 
-/// `TLS egress denied by domain policy sni=<name> dst=<ip>:<port>`: a TLS connection whose SNI
-/// the policy does not allow (recorded by the L2 contract test). A TCP denial naming the SNI.
-fn tls_denied(line: &Line<'_>) -> Option<EgressEvent> {
-    let rest = line
-        .message
-        .strip_prefix("TLS egress denied by domain policy sni=")?;
-    let (sni, dst) = rest.split_once(" dst=")?;
-    let sni = hostname(sni)?;
+/// `<message><name> dst=<ip>:<port>`: a refused TLS connection, a TCP denial naming the SNI. The
+/// runtime has two messages for it: `TLS egress denied by domain policy sni=` when the policy does
+/// not allow the SNI, and `TLS egress denied by default policy sni=` when no rule can allow the
+/// address, whatever the SNI. Without an SNI it writes the address in its place.
+fn tls_denied(line: &Line<'_>, message: &str) -> Option<EgressEvent> {
+    let (sni, dst) = line.message.strip_prefix(message)?.split_once(" dst=")?;
     let dst = socket_addr(dst)?;
+    let is_address = sni.parse() == Ok(dst.ip());
+    let sni = if is_address { sni } else { hostname(sni)? };
     Some(EgressEvent::Denial(Denial {
         kind: DenialKind::Tcp,
         destination: sni.to_owned(),
@@ -209,7 +211,7 @@ fn tls_denied(line: &Line<'_>) -> Option<EgressEvent> {
 /// (0.8.4: `guest_dst=<ip>:<port>`), or a TLS denial ([`tls_denied`]).
 fn tls(line: &Line<'_>) -> Option<EgressEvent> {
     if line.message.starts_with("TLS egress denied ") {
-        return tls_denied(line);
+        return tls_denied(line, "TLS egress denied by domain policy sni=");
     }
     let rest = line.message.strip_prefix("TLS intercept ")?;
     let mut fields = rest.split(' ');

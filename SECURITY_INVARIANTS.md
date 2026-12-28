@@ -58,7 +58,7 @@ Test layers: **L1** unit (no KVM), **L2** integration (real VM, KVM required), *
 
 | ID | Invariant | Proven by |
 |---|---|---|
-| INV-50 | Every denial the runtime reports (DNS, TCP/TLS, secret violation) becomes a structured event on the host. Events are produced on the host only; nothing the guest writes is trusted as an event. | L2: contract test provokes each denial type |
+| INV-50 | Every denial the runtime reports (DNS, TCP/TLS, secret violation) becomes a structured event on the host. What it blocks without a report is named in [docs/limits.md](docs/limits.md#events-and-logging-limits). Events are produced on the host only; nothing the guest writes is trusted as an event. | L2: contract test provokes each denial type |
 | INV-51 | The event schema carries a version field. A breaking change bumps the version. | L1 |
 
 ## Process recorder
@@ -72,4 +72,4 @@ Only in boxes whose profile opens a host service ([ADR-0014](docs/adr/0014-proce
 
 ## Not covered (documented limits)
 
-See [docs/limits.md](docs/limits.md): malicious but valid patches (caught only by human PR review), non-DNS UDP and ICMP (blocked but not logged by the runtime), and anything an allowed destination does with the requests it legitimately receives.
+See [docs/limits.md](docs/limits.md): malicious but valid patches (caught only by human PR review), non-DNS UDP, ICMP, and under a policy without a hostname rule most TCP (blocked but not logged by the runtime), and anything an allowed destination does with the requests it legitimately receives.
