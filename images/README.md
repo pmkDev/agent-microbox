@@ -39,6 +39,8 @@ What every bundle keeps to:
 
 `toolchains/build.sh` builds a bundle, `toolchains/check.sh` checks its shape and runs `smoke.sh` and the project in `microbox-base`, `toolchains/scan.sh` scans it with Grype. A HIGH or CRITICAL vulnerability with a fix fails the job; an exception goes into [`.grype.yaml`](../.grype.yaml) in the repository root with its reason. The scan does not see what is linked into a program ([limits](../docs/limits.md#security-limits)).
 
+For a toolchain that this repository does not have, a company builds its own microbox: [Own toolchains](../docs/own-toolchains.md).
+
 ### Adding a bundle or a version
 
 A digest exists only after a publish on `main`, so this takes two tickets, each with its own pull request:
