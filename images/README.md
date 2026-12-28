@@ -26,7 +26,7 @@ A toolchain bundle is one language's tools in one exact version, copied into a b
 | `toolchains/node-22` | `ghcr.io/pmkdev/microbox-toolchain-node` | Node 22.24.0 from the official `node` image, npm 11.21.3 (not the image's 10.9.9, because of its vulnerabilities) and TypeScript 6.0.3 (`tsc`, `tsserver`). agent-microbox-platform pins Node 22 and this TypeScript. A project's own TypeScript in `node_modules` wins, as always with npm scripts. No corepack, and no headers for native addons. |
 | `toolchains/python-3.13` | `ghcr.io/pmkdev/microbox-toolchain-python` | Python 3.13.18 with pip and venv, from the official `python` image that agent-microbox-platform builds on, and the Debian libraries it needs. No Tk, no C compiler. |
 | `toolchains/rust-1.97` | `ghcr.io/pmkdev/microbox-toolchain-rust` | Rust 1.97.0 (`rustc`, `cargo`, `rustfmt`, `clippy`, `rustdoc`), the version agent-microbox-platform pins, for the target `x86_64-unknown-linux-gnu`. Debian's gcc and binutils with glibc's development files come along, because cargo needs a linker and many crates compile C code. They are on `PATH` as `cc`, `gcc`, `ar` and so on. No C++, no link-time optimisation of C, no `make`, `cmake` or `pkg-config`. There is no `rustup`: a `rust-toolchain.toml` is ignored and `cargo +<version>` does not work. |
-| `toolchains/rust-1.100` | the same | Rust 1.100.1, otherwise like `rust-1.97`. Not pinned in `toolchain-digests.json` yet, so no run can ask for it. |
+| `toolchains/rust-1.100` | the same | Rust 1.100.1, otherwise like `rust-1.97`. The debug information of its standard library is unpacked, because the scanner reads Rust's version there. Not pinned in `toolchain-digests.json` yet, so no run can ask for it. |
 
 What every bundle keeps to:
 
@@ -38,7 +38,7 @@ What every bundle keeps to:
 - `smoke.sh` shows as the user `agent`, without a network, that the tools work.
 - `project/` is a small project whose `test.sh` builds and tests it offline. `check.sh` runs it in a container, the L2 tests in a box.
 
-`toolchains/build.sh` builds a bundle, `toolchains/check.sh` checks its shape and runs `smoke.sh` and the project in `microbox-base`, `toolchains/scan.sh` scans it with Grype. The scanner does not recognise Rust 1.100 by itself, so the script checks the version in the standard library, adds Rust to the SBOM and has Grype look it up separately. A HIGH or CRITICAL vulnerability with a fix fails the job; an exception goes into [`.grype.yaml`](../.grype.yaml) in the repository root with its reason. The scan does not see what is linked into a program ([limits](../docs/limits.md#security-limits)).
+`toolchains/build.sh` builds a bundle, `toolchains/check.sh` checks its shape and runs `smoke.sh` and the project in `microbox-base`, `toolchains/scan.sh` scans it with Grype. A HIGH or CRITICAL vulnerability with a fix fails the job; an exception goes into [`.grype.yaml`](../.grype.yaml) in the repository root with its reason. The scan does not see what is linked into a program ([limits](../docs/limits.md#security-limits)).
 
 ### Adding a bundle or a version
 

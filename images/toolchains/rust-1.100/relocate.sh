@@ -24,6 +24,9 @@ done
 # They need a debugger, which the bundle has not.
 rm -f "$home"/bin/rust-gdb "$home"/bin/rust-gdbgui "$home"/bin/rust-lldb
 bring_libraries "$home" "$home/lib" "$home/bin" "$home/lib"
+# Syft and Grype know Rust by the compiler's version in the debug information of the standard
+# library. Rust 1.100 compresses it, and they search the file as it is; ../scan.sh would fail.
+objcopy --decompress-debug-sections "$home"/lib/rustlib/*/lib/libstd-*.so
 
 triple="$(gcc -dumpmachine)"
 major="$(gcc -dumpversion)"
