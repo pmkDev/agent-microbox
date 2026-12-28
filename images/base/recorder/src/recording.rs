@@ -109,8 +109,8 @@ struct Process {
     /// How many barriers there were before it became known.
     round: usize,
     /// When and how it said that it ends. Not final before the process is gone: every thread
-    /// that calls `exit_group` is reported, but the kernel keeps one code, and it can keep none
-    /// if another thread is starting a program just then.
+    /// that calls `exit_group` or crashes is reported, but the kernel keeps one code or signal,
+    /// and it can keep none if another thread is starting a program just then.
     ending: Option<(u64, Outcome)>,
 }
 
@@ -128,11 +128,12 @@ impl Process {
 
     fn end(&mut self, time_ms: u64, outcome: Outcome) {
         let (first_ms, before) = self.ending.unwrap_or((time_ms, outcome));
-        let outcome = match (before, outcome) {
-            (Outcome::Code(a), Outcome::Code(b)) if a != b => Outcome::Unknown,
-            // A crash is certain; the signal is the end of the whole process.
-            (_, Outcome::Signal(_)) => outcome,
-            _ => before,
+        // Two threads said different things. The kernel keeps one and does not say which, not
+        // even for a crash: it reports that before it looks whether an exit call came first.
+        let outcome = if before == outcome {
+            outcome
+        } else {
+            Outcome::Unknown
         };
         self.ending = Some((first_ms, outcome));
     }
