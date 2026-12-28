@@ -16,10 +16,10 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Plain-text pins (Claude Code, Grype). The line above a pin is `# renovate: datasource=<datasource> depName=<name>`, optionally followed by ` versioning=<versioning>`; the pin is `NAME=value` or `ARG NAME=value`, value optionally in double quotes.",
-      "managerFilePatterns": ["/\\.sh$/", "/(^|/)Dockerfile$/"],
+      "description": "Plain-text pins (Claude Code, Grype, cargo-deny). The line above a pin is `# renovate: datasource=<datasource> depName=<name>`, optionally followed by ` versioning=<versioning>`; the pin is `NAME=value`, `NAME: value` or `ARG NAME=value`, value optionally in double quotes.",
+      "managerFilePatterns": ["/\\.sh$/", "/(^|/)Dockerfile$/", "/^\\.github/workflows/[^/]+\\.ya?ml$/"],
       "matchStrings": [
-        "#\\s*renovate:\\s*datasource=(?<datasource>\\S+)\\s+depName=(?<depName>\\S+)(?:\\s+versioning=(?<versioning>\\S+))?\\s*\\n[^\\n]*?=\\s*\"?(?<currentValue>[^\"\\s]+)\"?"
+        "#\\s*renovate:\\s*datasource=(?<datasource>\\S+)\\s+depName=(?<depName>\\S+)(?:\\s+versioning=(?<versioning>\\S+))?\\s*\\n[^\\n]*?[:=]\\s*\"?(?<currentValue>[^\"\\s]+)\"?"
       ],
       "versioningTemplate": "{{#if versioning}}{{{versioning}}}{{else}}semver-coerced{{/if}}"
     },
