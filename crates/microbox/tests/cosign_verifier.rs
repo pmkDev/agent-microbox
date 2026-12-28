@@ -129,7 +129,7 @@ fn a_success_for_another_digest_is_refused() {
 fn a_success_naming_another_subject_or_issuer_is_refused() {
     for (from, to) in [
         (
-            "\"Subject\":\"https://github.com/pmkDev/",
+            "\"Subject\":\"https://github.com/pmkDev/agent-microbox/",
             "\"Subject\":\"https://github.com/someone-else/",
         ),
         (

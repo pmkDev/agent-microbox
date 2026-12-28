@@ -1,5 +1,6 @@
-//! When a box start is tried again: only after the download of its image broke off. Plain data
-//! without SDK types; [`crate::sdk`] tells the two kinds of failure apart.
+//! When a step on a box is tried again: a start after the download of its image broke off, and a
+//! destroy while the box's process may be ending. Plain data without SDK types; [`crate::sdk`]
+//! tells the kinds of failure apart.
 
 use std::time::{Duration, Instant};
 
@@ -7,6 +8,11 @@ use microbox::RuntimeError;
 
 /// The pauses between the attempts to start a box, so there is one attempt more than pauses.
 const PAUSES: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(8)];
+
+/// How long a destroy waits for a box that is just ending. The kernel took 0.4 s to free a killed
+/// box with 600 MB in use.
+pub(crate) const ENDING: Duration = Duration::from_secs(10);
+const ENDING_PAUSE: Duration = Duration::from_millis(100);
 
 /// Why one attempt to start a box failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,9 +72,99 @@ pub(crate) fn start_with_retries<T>(
     }
 }
 
+/// Why one attempt to destroy a box failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DestroyError {
+    /// The runtime could not tell whether the box still runs. So it is while the box's process
+    /// is ending: its first thread is gone, but another one still holds the box's lock.
+    MayBeEnding(RuntimeError),
+    /// Anything else.
+    Final(RuntimeError),
+}
+
+impl From<RuntimeError> for DestroyError {
+    fn from(error: RuntimeError) -> Self {
+        Self::Final(error)
+    }
+}
+
+/// Calls `attempt` until it succeeds or fails for good. No attempt begins once `patience` has
+/// passed; one that runs is not interrupted.
+pub(crate) fn destroy_once_ended(
+    patience: Duration,
+    mut attempt: impl FnMut() -> Result<(), DestroyError>,
+) -> Result<(), RuntimeError> {
+    let give_up = Instant::now() + patience;
+    loop {
+        match attempt() {
+            Ok(()) => return Ok(()),
+            Err(DestroyError::Final(error)) => return Err(error),
+            Err(DestroyError::MayBeEnding(error)) => {
+                if Instant::now() + ENDING_PAUSE >= give_up {
+                    return Err(RuntimeError::new(format!(
+                        "{error} (tried for {} s; the box may still run)",
+                        patience.as_secs()
+                    )));
+                }
+                std::thread::sleep(ENDING_PAUSE);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Destroys a box whose attempts fail with `error` the first `failures` times and take `each`;
+    /// returns the outcome and how many attempts ran.
+    fn destroy(
+        patience: Duration,
+        error: &DestroyError,
+        failures: usize,
+        each: Duration,
+    ) -> (Result<(), RuntimeError>, usize) {
+        let mut attempts = 0;
+        let outcome = destroy_once_ended(patience, || {
+            attempts += 1;
+            std::thread::sleep(each);
+            if attempts > failures {
+                Ok(())
+            } else {
+                Err(error.clone())
+            }
+        });
+        (outcome, attempts)
+    }
+
+    fn ending() -> DestroyError {
+        DestroyError::MayBeEnding(RuntimeError::new("cannot prove ownership"))
+    }
+
+    #[test]
+    fn a_box_that_is_ending_is_destroyed_once_it_ended() {
+        let destroyed = destroy(ENDING, &ending(), 2, Duration::ZERO);
+        assert_eq!(destroyed, (Ok(()), 3));
+    }
+
+    #[test]
+    fn a_box_that_does_not_end_in_time_is_reported() {
+        // The attempts' own time counts: a second one would begin too late.
+        let patience = Duration::from_millis(300);
+        let (outcome, attempts) = destroy(patience, &ending(), usize::MAX, patience);
+        let error = outcome.map_err(|e| e.to_string()).err().unwrap_or_default();
+        assert!(error.starts_with("cannot prove ownership"), "{error}");
+        assert!(error.contains("may still run"), "{error}");
+        assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn any_other_failure_to_destroy_is_reported_at_once() {
+        let refused = RuntimeError::new("permission denied");
+        let error = DestroyError::Final(refused.clone());
+        let failed = destroy(ENDING, &error, 1, Duration::ZERO);
+        assert_eq!(failed, (Err(refused), 1));
+    }
 
     fn broke_off() -> StartError {
         StartError::DownloadBrokeOff(RuntimeError::new("connection reset"))

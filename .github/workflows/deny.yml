@@ -1,0 +1,48 @@
+# Supply chain: known vulnerabilities, yanked crates, licences and origin of every crate
+# (deny.toml), for both workspaces. The daily run finds what became known since the last change.
+name: deny
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "37 5 * * *" # daily, 05:37 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deny-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # renovate: datasource=crate depName=cargo-deny
+  CARGO_DENY_VERSION: "0.22.3"
+
+jobs:
+  deny:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The only third-party action: fetching the repository. Pinned by commit SHA.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Built from crates.io with its own lockfile, at a pinned version.
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny --version "$CARGO_DENY_VERSION"
+
+      # index-failure: a yanked crate must not slip through because the index could not be read.
+      - name: Workspace
+        run: cargo deny --locked check -D index-failure
+
+      # The same rules. It has only a few of the crates, so not every exception is needed here.
+      - name: Process recorder
+        if: ${{ !cancelled() }}
+        working-directory: images/base/recorder
+        run: >-
+          cargo deny --locked --config ../../../deny.toml check
+          -D index-failure -A advisory-not-detected -A license-exception-not-encountered

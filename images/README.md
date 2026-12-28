@@ -40,12 +40,14 @@ What every bundle keeps to:
 
 `toolchains/build.sh` builds a bundle, `toolchains/check.sh` checks its shape and runs `smoke.sh` and the project in `microbox-base`, `toolchains/scan.sh` scans it with Grype. A HIGH or CRITICAL vulnerability with a fix fails the job; an exception goes into [`.grype.yaml`](../.grype.yaml) in the repository root with its reason. The scan does not see what is linked into a program ([limits](../docs/limits.md#security-limits)).
 
+For a toolchain that this repository does not have, a company builds its own microbox: [Own toolchains](../docs/own-toolchains.md).
+
 ### Adding a bundle or a version
 
 A digest exists only after a publish on `main`, so this takes two tickets, each with its own pull request:
 
 1. **Ticket "add":** add the directory and its name to the matrix of `toolchains` and of `publish-toolchains` in `images.yml` (an L1 test compares them). A lockfile of its project goes into [`.amp.toml`](../.amp.toml). Review: the source is an official image pinned by digest or a download checked against a pinned hash; nothing is fetched at run time; the list of libraries is what the tools need; the scan is clean.
-2. **After the merge** `images.yml` publishes and signs the bundle and writes its digest to the job summary. A new package on GHCR starts out private: the maintainer makes it public once, or no host can fetch it.
+2. **After the merge** `images.yml` publishes and signs the bundle and writes its digest to the job summary. A new package on GHCR can start out private: then the maintainer makes it public once, or no host can fetch it.
 3. **Ticket "pin", blocked by the first:** add the line from the job summary to [`toolchain-digests.json`](toolchain-digests.json). Review: the digest is the one of the job summary, and `cosign verify` accepts it with the identity [below](#release), and the L2 test of the published bundles runs it in a box: add it to `PUBLISHED` in `crates/microbox-microsandbox/tests/support/published.rs`, or an L1 test fails. The file has a single `commit`: the publish run whose digests were added last, so set it to yours. An older pin, such as Python's, can come from another run, so the job summary of the run at `commit` can show a different digest for it.
 
 A new version of a toolchain with a pinned one keeps the old directory until no consumer names the old version. Removing a version from `toolchain-digests.json` ends its use with the next release.
@@ -118,7 +120,8 @@ Few pull requests are open at a time: a new one that waits for a review opens on
 | Images of a toolchain bundle | Only a new digest behind the same version, and new versions of the second image of `rust-1.97`, which only supplies Debian packages | Review. A new toolchain version is a ticket: [Adding a bundle or a version](#adding-a-bundle-or-a-version). |
 | Files checked with `ADD --checksum` (patchelf, npm, TypeScript, rustfmt, clippy) | Nothing | Raise version and hash by hand. |
 | Grype in `toolchains/scan.sh` | The new version | Update `grype_sha256`, or the scan fails. |
-| Crates | One pull request for all minor and patch versions: `Cargo.toml` and `Cargo.lock`, for a crate the process recorder also uses in both workspaces | Review. A test fails when the two lock files disagree and says how to repair it. |
+| cargo-deny in `.github/workflows/deny.yml` | The new version | Nothing for a minor or patch version. |
+| Crates | One pull request for all minor and patch versions: `Cargo.toml` and `Cargo.lock`, for a crate the process recorder also uses in both workspaces | Review. A test fails when the two lock files disagree and says how to repair it. cargo-deny fails for a licence or an advisory that `deny.toml` has no exception for. |
 | microsandbox runtime | After a tick in the dependency dashboard, one pull request with the crates (`microsandbox`, `microsandbox-image`, `oci-client`, `reqwest`), `MSB_VERSION` in the workflows and `PINNED_RUNTIME_VERSION` (INV-03) | Finish it: `oci-client` and `reqwest` in the versions the new SDK uses, the version in the tests, the runtime-log fixtures, the docs and the review of [ADR-0011](../docs/adr/0011-runtime-channel-msb.md). |
 
 After the merge of an image change, `images.yml` publishes new digests on `main`. `image-digests.json` and `toolchain-digests.json` are not Renovate's: a person copies the digests from the job summary in a second pull request ([Release](#release)).

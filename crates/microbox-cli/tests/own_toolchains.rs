@@ -1,0 +1,131 @@
+//! L1: a company adds its own toolchains by building its own microbox (ADR-0016), so a run of a
+//! finished one still has no way to bring a bundle (INV-04). A project policy is covered by
+//! `crates/microbox/tests/toolchains.rs`; here are the command line and the environment.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[test]
+fn no_option_names_a_bundle_a_list_of_bundles_or_a_signer() {
+    // Every option that the command line knows. `--toolchain` takes a name and an exact version,
+    // no image (`cli.rs`). `--store` takes a directory, whose bundles pass the same checks against
+    // the pins of this build (`image_store.rs`). A new option belongs here only if it cannot bring
+    // a toolchain into a box.
+    let sources = sources();
+    let options: BTreeSet<&str> = sources
+        .iter()
+        .filter(|(file, _)| file.starts_with("microbox-cli/"))
+        .flat_map(|(_, code)| code.split('"'))
+        .filter(|text| text.starts_with('-') && !text.contains(char::is_whitespace))
+        .collect();
+    assert_eq!(
+        options.into_iter().collect::<Vec<_>>(),
+        [
+            "--all",
+            "--base",
+            "--dev-image",
+            "--events-dir",
+            "--help",
+            "--image",
+            "--json",
+            "--keepassxc-db",
+            "--packages",
+            "--profile",
+            "--secret-source",
+            "--state-dir",
+            "--store",
+            "--task",
+            "--toolchain",
+            "--type",
+            "-h",
+        ]
+    );
+}
+
+/// The source files and build scripts of every crate, without their unit tests.
+fn sources() -> Vec<(String, String)> {
+    fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, files);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    for entry in fs::read_dir(&crates).unwrap() {
+        let root = entry.unwrap().path();
+        if root.join("src").is_dir() {
+            walk(&root.join("src"), &mut files);
+        }
+        files.extend(Some(root.join("build.rs")).filter(|script| script.is_file()));
+    }
+    files
+        .iter()
+        .map(|file| {
+            let text = fs::read_to_string(file).unwrap();
+            // Unit tests are the last item of a file.
+            let code = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
+            let name = file.strip_prefix(&crates).unwrap();
+            (name.to_str().unwrap().to_owned(), code.to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn the_environment_has_no_say_in_which_bundles_are_allowed() {
+    // Every place that reads the environment, when microbox runs or when it is built: whether this
+    // is CI, the state directory, what a child process keeps, and the snapshot in which policy
+    // secrets are looked up (`env`, and `vars` inside it). A new one belongs here only if it cannot
+    // bring a toolchain into a box.
+    let calls = [
+        "env::var",
+        "env::{",
+        "usestd::env;",
+        "env!(",
+        "non_empty(",
+        "env.get(",
+        "env.take(",
+        "self.vars",
+    ];
+    let mut reads = Vec::new();
+    for (file, code) in sources() {
+        let code: String = code
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(|line| line.chars().filter(|c| !c.is_whitespace()))
+            .collect();
+        for call in calls {
+            for (at, _) in code.match_indices(call) {
+                let read = code[at..].split_inclusive(')').next().unwrap();
+                // Cargo sets these itself.
+                if !read.starts_with("env!(\"CARGO_") {
+                    reads.push(format!("{file}: {read}"));
+                }
+            }
+        }
+    }
+    reads.sort();
+    assert_eq!(
+        reads,
+        [
+            "microbox-cli/src/main.rs: env::var_os(\"CI\")",
+            "microbox-cli/src/main.rs: env::var_os(name)",
+            "microbox-cli/src/main.rs: non_empty(\"HOME\")",
+            "microbox-cli/src/main.rs: non_empty(\"XDG_STATE_HOME\")",
+            "microbox/src/child_env.rs: env::var_os(key)",
+            "microbox/src/secrets.rs: env.take(var)",
+            "microbox/src/secrets/env.rs: env::vars()",
+            "microbox/src/secrets/env.rs: self.vars)",
+            "microbox/src/secrets/env.rs: self.vars.get(name)",
+            "microbox/src/secrets/env.rs: self.vars.keys()",
+            "microbox/src/secrets/env.rs: self.vars.remove(name)",
+        ]
+    );
+}

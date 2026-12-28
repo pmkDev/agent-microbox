@@ -391,7 +391,7 @@ It ends at the first failure: 9 (`image_rejected`) or 11 (`toolchain_rejected`) 
 
 ### `microbox stop --all`
 
-`--all` is required (stopping single boxes is not supported). `stop --all` destroys every box the state directory knows, running or left over (INV-41). A run whose box is stopped ends with `internal_error` ("stopped by `microbox stop --all`"). Exit code 0 when every box is gone, 1 when one could not be destroyed (it stays tracked). `--json` prints `{"schema_version":1,"stopped":["<box id>",…],"failed":[{"box_id":…,"error":…}]}`; otherwise a count and the failures go to stderr.
+`--all` is required (stopping single boxes is not supported). `stop --all` destroys every box the state directory knows, running or left over (INV-41). For a box whose process is just ending, for example after a kill, it keeps trying for up to 10 s per box and destroys the box once it has ended; otherwise it reports that the box may still run. The clean-up before a run and the end of a run do the same. A run whose box is stopped ends with `internal_error` ("stopped by `microbox stop --all`"). Exit code 0 when every box is gone, 1 when one could not be destroyed (it stays tracked). `--json` prints `{"schema_version":1,"stopped":["<box id>",…],"failed":[{"box_id":…,"error":…}]}`; otherwise a count and the failures go to stderr.
 
 ### `microbox events`
 
@@ -481,7 +481,7 @@ A run can ask for language toolchains by name and **exact** version (INV-04, [AD
 
 `commit` is the `main` commit whose publish run gave the digests added last; a digest pinned before that stays as it is.
 
-Today it pins `node@22.24.0`, `python@3.13.18` and `rust@1.97.0` ([content](../images/README.md#toolchain-bundles)). How a bundle is added and reviewed: [images/README.md](../images/README.md#toolchain-bundles).
+Today it pins `node@22.24.0`, `python@3.13.18` and `rust@1.97.0` ([content](../images/README.md#toolchain-bundles)). How a bundle is added and reviewed: [images/README.md](../images/README.md#toolchain-bundles). How a company adds its own: [own toolchains](own-toolchains.md).
 
 ## Prepared packages
 
