@@ -1,0 +1,56 @@
+# cargo-deny: known vulnerabilities, licences and origin of every crate, for the workspace and for
+# the process recorder's own one (images/base/recorder). CI: .github/workflows/deny.yml. An
+# exception that nothing needs any more is an error too, so it goes when its reason does.
+
+[graph]
+# The targets we build for: the binary (release.yml) and the recorder (images/base/Dockerfile).
+targets = ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"]
+all-features = true
+
+[advisories]
+# Every RustSec advisory and every yanked crate is an error. An exception names the advisory and
+# why it does not reach us.
+yanked = "deny"
+unused-ignored-advisory = "deny"
+ignore = [
+    { id = "RUSTSEC-2026-0620", reason = "wrong results only in the AVX-512 backend, which curve25519-dalek 4.1.3 builds on nightly Rust only: we build on stable. The crate comes in through microsandbox (age, x25519-dalek), and x25519 is not affected at all." },
+]
+
+[licenses]
+# Permissive licences: they fit distributing microbox under Apache-2.0. Any other licence needs an
+# exception for the one crate that has it.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+exceptions = [
+    # Public domain dedication: no conditions. Through microsandbox.
+    { crate = "notify", allow = ["CC0-1.0"] },
+    # Mozilla's list of root certificates: data, not code, under a permissive data licence.
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+    # Weak copyleft per file: only changes to this crate's own files would have to be published,
+    # and we use it unchanged. Through microsandbox (dirs).
+    { crate = "option-ext", allow = ["MPL-2.0"] },
+]
+# The allowlist is a policy, not an inventory: a licence nothing uses yet is fine.
+unused-allowed-license = "allow"
+unused-license-exception = "deny"
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+# The workspace's own crates name each other by path, without a version.
+allow-wildcard-paths = true
+
+[sources]
+# crates.io only: no crate can quietly come from git or from another registry.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

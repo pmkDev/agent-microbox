@@ -89,7 +89,7 @@ Only for boxes with a host service ([ADR-0014](adr/0014-process-recorder.md)).
 ## Platform limits
 
 - **KVM is required.** No KVM, no box: plain container platforms and hosts without nested virtualization cannot run boxes. There is no weaker fallback. ([ADR-0007](adr/0007-no-kvm-no-box.md))
-- **One runtime version.** The host's microsandbox must equal the pinned version (0.8.4) or the CLI aborts; moving it takes a reviewed PR that passes the contract test. ([ADR-0002](adr/0002-microsandbox-behind-an-adapter.md))
+- **One runtime version.** The host's microsandbox must equal the pinned version (0.8.4) or the CLI aborts; moving it takes a reviewed PR that passes the contract test. An L1 test fails while the crates, the workflows and the pinned version differ. ([ADR-0002](adr/0002-microsandbox-behind-an-adapter.md))
 - **microsandbox cloud is not supported.** The adapter builds the SDK with the `local` and `net` features only. TLS inspection, the outbound proxy and host sockets are local-only there, and secret values would be sent to the provider.
 - **WSL2** is planned after the PoC (M5) and depends on nested virtualization on the developer machine.
 - **Copy-in costs time and disk.** The workspace is copied into the box on every run (M0: 150k files / 1.8 GB in about 40 s) and counts against the box disk limit. A zero-copy overlay workspace is a later optimization. ([ADR-0009](adr/0009-copy-in-workspace.md))

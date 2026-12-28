@@ -283,7 +283,7 @@ fn only_the_adapter_crate_depends_on_the_sdk() {
         if name == ADAPTER_MANIFEST {
             assert!(
                 deps.iter()
-                    .any(|d| d.starts_with("microsandbox = { version = \"=0.8.4\"")),
+                    .any(|d| d.starts_with("microsandbox = { version = \"=")),
                 "the adapter must pin the SDK exactly (ADR-0002): {deps:?}"
             );
         } else {
