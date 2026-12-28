@@ -589,3 +589,61 @@ fn events_errors_with_json_print_the_error_object() {
     json_error(&out, 1, "internal_error");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn store_options_that_make_no_sense_are_usage_errors() {
+    for args in [
+        &["run", "--task", "x", "--store"][..],
+        &["run", "--task", "x", "--store", ""],
+        &["run", "--task", "x", "--store", "a", "--store", "b"],
+        // A dev image has no signature that a store could keep.
+        &["run", "--task", "x", "--store", "a", "--dev-image", "local"],
+        &["fetch", "--image", "microbox-claude"],
+        &["fetch", "--store", "a"],
+        &["fetch", "--store", "a", "--toolchain", "python"],
+        &[
+            "fetch",
+            "--store",
+            "a",
+            "--image",
+            "microbox-claude",
+            "--base",
+            "HEAD",
+        ],
+    ] {
+        let out = microbox(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+    }
+}
+
+#[test]
+fn fetch_names_the_pinned_images_and_toolchains_and_downloads_nothing_for_an_unknown_one() {
+    let dir = temp_dir("fetch-unknown");
+    let store = dir.join("store");
+    for (unknown, code, status, known) in [
+        (
+            ["--image", "no-such-image"],
+            9,
+            "image_rejected",
+            "microbox-claude",
+        ),
+        (
+            ["--toolchain", "python@0.0.1"],
+            11,
+            "toolchain_rejected",
+            "python@3",
+        ),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_microbox"))
+            .args(["fetch", "--json", "--image", "microbox-base"])
+            .args(unknown)
+            .arg("--store")
+            .arg(&store)
+            .output()
+            .unwrap();
+        let error = json_error(&out, code, status);
+        assert!(error["error"].as_str().unwrap().contains(known), "{error}");
+        assert!(!store.exists());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

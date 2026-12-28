@@ -111,6 +111,7 @@ fn a_project_installs_its_packages_offline_from_the_folder_copied_into_the_box()
                 choice: ImageChoice::Dev(image),
                 pinned: images,
                 verifier: Arc::new(CosignVerifier::new()),
+                store: None,
                 ci: false,
             },
             toolchains: ToolchainSupply {

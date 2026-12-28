@@ -130,6 +130,7 @@ fn request_in(dir: &Path, repo: &Path, task: &str, profiles: &[&str]) -> RunRequ
             choice: ImageChoice::Pinned(IMAGE.to_owned()),
             pinned: pinned(),
             verifier: Arc::new(CosignVerifier::new()),
+            store: None,
             ci: std::env::var_os("CI").is_some(),
         },
         toolchains: ToolchainSupply {

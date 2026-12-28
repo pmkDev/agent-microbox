@@ -31,9 +31,10 @@ pub use events::{
 };
 pub use hooks::{DEFAULT_HOOK_TIMEOUT, HookCommand, HookKind};
 pub use image::{
-    BootImage, CosignFetcher, CosignVerifier, ImageChoice, ImageRef, ImageRefError, ImageRejection,
-    ImageRequest, ImageVerifier, PinnedImages, PinnedImagesError, SIGNATURE_IDENTITY,
-    SignatureIdentity, VerifyError,
+    ArchiveError, BootImage, CosignFetcher, CosignVerifier, FetchReport, Fetched, ImageArchive,
+    ImageChoice, ImageRef, ImageRefError, ImageRejection, ImageRequest, ImageStore, ImageVerifier,
+    PinnedImages, PinnedImagesError, SIGNATURE_IDENTITY, SignatureIdentity, StoreError,
+    VerifyError,
 };
 pub use lifecycle::{LifecycleError, StopReport, cleanup_leftovers, running_boxes, stop_all};
 pub use limits::{LimitKind, Limits};

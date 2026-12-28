@@ -5,7 +5,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use microbox::{BootImage, BoxSpec, RuntimeError, SecretValue};
+use microbox::{BootImage, BoxSpec, ImageArchive, RuntimeError, SecretValue};
 
 /// How much longer than the setup and wall-clock limits together the runtime lets a box live.
 /// The host enforces both itself (INV-40); this is only a backstop for a host that is gone.
@@ -24,6 +24,9 @@ pub struct BoxPlan {
     /// Image reference to boot: `<repository>@sha256:<hex>` for a verified image, the
     /// `--dev-image` reference otherwise.
     pub image: String,
+    /// The checked copy of `image` from the image store. The runtime then boots this one and
+    /// downloads nothing (ADR-0015).
+    pub image_archive: Option<ImageArchive>,
     /// Hostnames the egress policy allows, as exact domain rules in policy order. Everything
     /// else is denied, DNS included (INV-10, INV-14). Never IP, CIDR or `allow@dns` rules.
     pub allowed_hosts: Vec<String>,
@@ -141,13 +144,15 @@ impl BoxPlan {
             port: service.port,
             ca_cert: service.upstream_ca.path().to_owned(),
         });
-        let image = match &spec.image {
-            BootImage::Verified(image) => image.to_string(),
-            BootImage::Dev(reference) => reference.clone(),
+        let (image, image_archive) = match &spec.image {
+            BootImage::Verified(image) => (image.to_string(), None),
+            BootImage::Stored { image, archive } => (image.to_string(), Some(archive.clone())),
+            BootImage::Dev(reference) => (reference.clone(), None),
         };
         Ok(Self {
             name: name.to_owned(),
             image,
+            image_archive,
             tls_intercept: !allowed_hosts.is_empty()
                 || host_service.is_some()
                 || !secrets.is_empty(),
