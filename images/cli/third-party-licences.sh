@@ -7,8 +7,9 @@
 # For a crate whose licence file it does not recognise, or that ships none, it puts in the
 # standard text, which has `<year>` and `<owner>` where the notice belongs, and says nothing.
 # So this script adds, word for word, every licence file with a copyright notice that is not in
-# the list yet (but none for a licence that the list does not use), the files on code that a crate took from others and, for a crate without a
-# licence file whose text has such a gap, the copyright lines of its sources.
+# the list yet (but none for a licence that the list does not use), the files on code that a
+# crate took from others and, for a crate without a licence file whose text has such a gap, the
+# copyright lines of its sources.
 # Needs jq. deny.yml runs it on every pull request, so an update cannot first fail in a release.
 set -euo pipefail
 
@@ -51,11 +52,13 @@ cargo metadata --locked --format-version 1 --filter-platform "$target" \
 
 heading() {
     printf '\n%s\n%s\n\n' "$(printf '=%.0s' {1..80})" "$1"
+    echo "$1" >> "$work/headings"
 }
 
 # Lines with a copyright notice, without the comment signs and spaces around them.
 notices() {
-    { grep -hoiIE '(copyright|©).*(19|20)[0-9]{2}.*' "$@" || true; } \
+    # grep's 1 is "no such line"; 2 is an error.
+    { grep -hoiIE '(copyright|©).*(19|20)[0-9]{2}.*' "$@" || [ "$?" -eq 1 ]; } \
         | sed -E 's@[[:space:]]*(\*/)?[[:space:]]*$@@' | sort -u
 }
 
@@ -69,7 +72,7 @@ while IFS= read -r crate; do
     generic=false
     if grep -qxF "$crate" "$work/generic"; then generic=true; fi
 
-    find "$dir" -type f \( -iname 'licen[cs]e*' -o -iname 'copying*' -o -iname 'notice*' \
+    find "$dir" -type f \( -iname 'licen[cs]e*' -o -iname 'copying*' -o -iname 'copyright*' -o -iname 'notice*' \
         -o -iname '*third*party*' \) ! -name '*.rs' | sort > "$work/files"
     while IFS= read -r file; do
         name="${file#"$dir"/}"
@@ -104,4 +107,4 @@ while IFS= read -r crate; do
 done < "$work/crates" > "$work/added"
 
 cat "$work/list" "$work/added" > "$out"
-echo "$out: $(wc -l < "$work/crates") crates, $(grep -cE '^={80}$' "$work/added") files or notices added"
+echo "$out: $(wc -l < "$work/crates") crates, $(wc -l < "$work/headings") files or notices added"
