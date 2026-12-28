@@ -1,7 +1,7 @@
 //! L2 adapter contract test (INV-01, INV-10, INV-14, INV-15, INV-20, INV-23, INV-30, INV-50,
 //! and the host service of ADR-0012):
 //! drives [`SandboxRuntime`] with the real microsandbox runtime and pins the behaviour the fake
-//! runtime of the L1 tests assumes. Needs KVM and microsandbox 0.8.4 on the host and **fails**
+//! runtime of the L1 tests assumes. Needs KVM and microsandbox 0.8.7 on the host and **fails**
 //! without them (ADR-0007). Run: `cargo test -p microbox-microsandbox --features l2 --test
 //! contract -- --nocapture`.
 //!
@@ -74,7 +74,7 @@ fn one_box_at_a_time() -> MutexGuard<'static, ()> {
 }
 
 /// The virtiofs tag of the runtime's own control channel, mounted at `/.msb` by microsandbox
-/// 0.8.4 (`microsandbox_protocol::RUNTIME_FS_TAG`): the host writes the TLS CA and scripts into
+/// 0.8.7 (`microsandbox_protocol::RUNTIME_FS_TAG`): the host writes the TLS CA and scripts into
 /// it and reads the guest agent's heartbeat from it. It is the only host share a box has.
 const RUNTIME_CHANNEL_TAG: &str = "msb_runtime";
 
@@ -188,7 +188,7 @@ fn runtime_channel_contract(boxed: &LiveBox<'_>) -> PathBuf {
     assert_eq!(boxed.probe(&format!("rm -f /.msb/{marker}")).exit_code, 0);
     assert!(!backing.join(&marker).exists());
 
-    // The runtime caps guest writes (16 MiB quota in 0.8.4).
+    // The runtime caps guest writes (16 MiB quota in 0.8.7).
     let fill = boxed.probe(
         "dd if=/dev/zero of=/.msb/microbox-fill bs=1048576 count=32 2>&1; echo rc=$?; \
          ls -l /.msb/microbox-fill; rm -f /.msb/microbox-fill",
@@ -418,7 +418,7 @@ fn request_with_header(boxed: &LiveBox<'_>, url: &str, header: &str, value: &str
 ///
 /// 1. The placeholder in the bound header arrives there as the value.
 /// 2. The placeholder in another header to the bound host arrives unchanged (microsandbox
-///    0.8.4 passes a placeholder through to its bound host outside the substitution headers).
+///    0.8.7 passes a placeholder through to its bound host outside the substitution headers).
 /// 3. The placeholder in the bound header to an allowed but unbound host is blocked as a
 ///    secret violation (asserted with the runtime log) and reaches no server of ours.
 fn substitution_contract(boxed: &LiveBox<'_>, echo: &EchoServer) {
@@ -1104,8 +1104,9 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
     );
 
     // INV-23: destroy is idempotent and leaves no secret residue. Positive control first: the
-    // runtime does persist the value in the box's own home (catalog database), so the scan
-    // below would see it.
+    // runtime does persist the value in the box's own home, so the scan below would see it. It
+    // does so in its file store there only, not in the host's credential store and not in the
+    // catalog database.
     let home = box_home(&msb_home(), id.as_str());
     let persisted = files_containing(&home, SECRET_VALUE.as_bytes());
     println!("--- files holding the secret value while the box runs: {persisted:?}");
@@ -1113,6 +1114,12 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
         !persisted.is_empty(),
         "the residue scan has no positive control: the value is not in {}",
         home.display()
+    );
+    let store = home.join("secrets");
+    assert!(
+        persisted.iter().all(|file| file.starts_with(&store)),
+        "a secret value outside {}: {persisted:?}",
+        store.display()
     );
     assert!(
         !files_containing(&home, ECHO_VALUE.as_bytes()).is_empty(),

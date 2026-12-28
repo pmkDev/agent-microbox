@@ -1,6 +1,6 @@
 //! L2: `microbox::run` with the real microsandbox adapter and the published, signed microbox
 //! images (INV-02 stays fully on: pinned digest plus cosign identity check, no `--dev-image`).
-//! Needs KVM, microsandbox 0.8.4 and `cosign`, for the recorded run also `sudo` without a
+//! Needs KVM, microsandbox 0.8.7 and `cosign`, for the recorded run also `sudo` without a
 //! password and a free port 8443, and fails without them (INV-01).
 //!
 //! These tests need `images/image-digests.json` to pin `microbox-base`; without it every test

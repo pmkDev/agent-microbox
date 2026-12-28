@@ -42,7 +42,7 @@ fn a_runtime_version_other_than_the_pinned_one_aborts_the_run() {
         outcome.status,
         RunStatus::PreflightFailed(PreflightError::RuntimeVersionMismatch {
             found: "0.8.5".to_owned(),
-            pinned: "0.8.4".to_owned(),
+            pinned: "0.8.7".to_owned(),
         })
     );
     assert_eq!(outcome.exit_code().code(), 3);

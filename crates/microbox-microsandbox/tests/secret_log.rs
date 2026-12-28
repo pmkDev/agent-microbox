@@ -1,8 +1,8 @@
 //! L1: secret violations read from the runtime log. No KVM needed.
 //!
-//! microsandbox 0.8.4 logs a blocked placeholder as a `WARN` tracing line of
+//! microsandbox 0.8.7 logs a blocked placeholder as a `WARN` tracing line of
 //! `microsandbox_network::engine::secrets::handler` (see `log_violation` in the
-//! `microsandbox-network` 0.8.4 sources). `secret-violation.log` holds the line the L2 contract
+//! `microsandbox-network` 0.8.7 sources). `secret-violation.log` holds the line the L2 contract
 //! test recorded, `tls-proxy-task-ended.log` the line that ends the blocked TLS proxy task; the
 //! synthesized lines below follow the same format, and the contract test asserts that this
 //! parser reads the live ones (INV-50).

@@ -7,10 +7,10 @@
 //! from several threads at once (`exec` on one, `destroy` on the limit watcher).
 //!
 //! Each box runs in its own runtime home ([`box_home`]): its own catalog database, sandbox
-//! directory and TLS CA, sharing only the image cache (not even that with an image from the image
-//! store, ADR-0015). The runtime persists secret values in
-//! its catalog (`db/msb.db`, SQLite, where deleted rows can linger in free pages and the WAL),
-//! so `destroy` removes the whole home and with it every copy (INV-23).
+//! directory, secret store and TLS CA, sharing only the image cache (not even that with an image
+//! from the image store, ADR-0015). The runtime persists secret values: in files below the box's
+//! home, never in the host's credential store, which outlives a box ([`check_secret_store`]). So
+//! `destroy` removes the whole home and with it every copy (INV-23).
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -26,7 +26,7 @@ use microbox::{
 use microsandbox::sandbox::{DestroyOptions, PullPolicy};
 use microsandbox::{
     Context, ExecEvent, ExecHandle, Image, ImageHandle, LocalContext, LogLevel, MicrosandboxError,
-    NetworkPolicy, Sandbox,
+    NetworkPolicy, Sandbox, SecretStoreMode, SecretStoreStatus,
 };
 use microsandbox_image::ImageError;
 use oci_client::errors::OciDistributionError;
@@ -298,12 +298,20 @@ fn box_context(home: &Path, image_cache: ImageCache) -> Result<LocalContext, Run
         })
         .clone()
         .map_err(|e| RuntimeError::new(format!("microsandbox runtime not found: {e}")))?;
-    LocalContext::builder()
-        .home(home)
-        .cache_dir(match image_cache {
+    context_at(
+        home,
+        &match image_cache {
             ImageCache::Shared => config.cache_dir(),
             ImageCache::OfTheBox => own_image_cache(home),
-        })
+        },
+    )
+}
+
+fn context_at(home: &Path, cache: &Path) -> Result<LocalContext, RuntimeError> {
+    LocalContext::builder()
+        .home(home)
+        .cache_dir(cache)
+        .secret_store(SecretStoreMode::File)
         .build()
         .map_err(err("cannot set up the box's runtime home"))
 }
@@ -330,6 +338,22 @@ async fn load_archive(
             "the runtime loaded another image than {image} from the image store"
         )))
     }
+}
+
+/// Refuses a secret store outside the box's own runtime home `home`: only what is in there is
+/// sure to be gone after `destroy` (INV-23). `MSB_SECRET_STORE` and an administrator's
+/// `managed.json` win over what [`context_at`] asks for.
+fn check_secret_store(status: &SecretStoreStatus, home: &Path) -> Result<(), RuntimeError> {
+    let in_home = status.file_dir.as_deref() == Some(home.join("secrets").as_path());
+    if status.mode == SecretStoreMode::File && in_home {
+        return Ok(());
+    }
+    Err(RuntimeError::new(format!(
+        "the runtime is configured to keep secrets outside the box's own directory ({:?}, set by \
+         {:?}); microbox needs `MSB_SECRET_STORE` unset or `file`, and no other store in \
+         microsandbox's managed.json (INV-23)",
+        status.mode, status.source
+    )))
 }
 
 impl MicrosandboxRuntime {
@@ -469,6 +493,12 @@ async fn create(
                 })
                 .rate_limiter(|r| r.egress(|b| b.bandwidth(egress_bytes, Duration::from_secs(1))))
         });
+    if !plan.secrets.is_empty() {
+        let status = context
+            .secret_store_status()
+            .map_err(err("cannot read where the runtime keeps secrets"))?;
+        check_secret_store(&status, home)?;
+    }
     for secret in &plan.secrets {
         let secret = secret.clone();
         builder = builder.secret(move |s| {
@@ -742,8 +772,8 @@ fn destroy_home(
         })
     })?;
     drop(context);
-    // The whole runtime home goes: catalog (with its WAL and free pages), logs, sandbox
-    // directory, TLS CA (INV-23).
+    // The whole runtime home goes: catalog (with its WAL and free pages), secret store, logs,
+    // sandbox directory, TLS CA (INV-23).
     match std::fs::remove_dir_all(home) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -813,6 +843,45 @@ fn check(what: &str, code: i32, stderr: &str) -> Result<(), RuntimeError> {
         Err(RuntimeError::new(format!(
             "{what} exited with {code} in the box: {stderr}"
         )))
+    }
+}
+
+#[cfg(test)]
+mod secret_store_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use microsandbox::SecretStoreSource;
+
+    use super::*;
+
+    #[test]
+    fn a_box_keeps_its_secrets_below_its_own_home() {
+        let home = std::env::temp_dir().join(format!("microbox-store-{}", std::process::id()));
+        let context = context_at(&home, &home.join("cache")).unwrap();
+        let status = context.secret_store_status().unwrap();
+        assert_eq!(status.mode, SecretStoreMode::File);
+        assert_eq!(status.file_dir, Some(home.join("secrets")));
+        check_secret_store(&status, &home).unwrap();
+        assert!(!home.exists(), "setting up the context wrote to the disk");
+    }
+
+    #[test]
+    fn a_secret_store_outside_the_home_of_the_box_is_refused() {
+        let home = Path::new("/msb/mb/0123456789abcdef");
+        let status = |mode, file_dir: Option<&str>| SecretStoreStatus {
+            mode,
+            source: SecretStoreSource::Env,
+            source_path: None,
+            file_dir: file_dir.map(PathBuf::from),
+        };
+        for elsewhere in [
+            status(SecretStoreMode::Keyring, None),
+            status(SecretStoreMode::File, None),
+            status(SecretStoreMode::File, Some("/msb/secrets")),
+        ] {
+            let error = check_secret_store(&elsewhere, home).unwrap_err();
+            assert!(error.to_string().contains("MSB_SECRET_STORE"), "{error}");
+        }
     }
 }
 
@@ -1069,14 +1138,33 @@ mod download_tests {
     }
 
     #[test]
-    fn an_answer_of_the_registry_is_never_tried_again() {
-        for status in [401, 403, 404, 429, 500, 503] {
+    fn a_refusal_of_the_registry_is_never_tried_again() {
+        for status in [401, 403, 404] {
             let registry =
                 TestRegistry::start(&status.to_string(), &[Layer::Status(status), Layer::Whole]);
             let error = registry.start_box().unwrap_err().to_string();
             assert!(!error.contains("attempt"), "{status}: {error}");
             assert_eq!(registry.layer_requests(), 1, "{status}: {error}");
         }
+    }
+
+    #[test]
+    fn a_passing_error_of_the_registry_is_tried_again_by_the_runtime() {
+        for status in [500, 503] {
+            let registry =
+                TestRegistry::start(&status.to_string(), &[Layer::Status(status), Layer::Whole]);
+            assert_eq!(registry.start_box(), Ok(()), "{status}");
+            assert_eq!(registry.layer_requests(), 2, "{status}");
+        }
+    }
+
+    #[test]
+    fn an_error_of_the_registry_that_stays_ends_the_start() {
+        let registry = TestRegistry::start("stays", &[Layer::Status(503)]);
+        let error = registry.start_box().unwrap_err().to_string();
+        // The runtime's own six requests, and no new box for them.
+        assert!(!error.contains("attempt"), "{error}");
+        assert_eq!(registry.layer_requests(), 6, "{error}");
     }
 
     #[test]

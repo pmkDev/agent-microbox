@@ -11,7 +11,7 @@
 //! The task's checks run agent-written code on the host, so they are a separate test,
 //! `l3_checks`, run in a CI step without the token: this process holds it in its environment.
 //!
-//! Needs KVM, microsandbox 0.8.4, `cosign` and `CLAUDE_CODE_OAUTH_TOKEN` (a Claude Code
+//! Needs KVM, microsandbox 0.8.7, `cosign` and `CLAUDE_CODE_OAUTH_TOKEN` (a Claude Code
 //! `setup-token`) and fails without them. CI: `.github/workflows/l3.yml` (`e2e` environment,
 //! `main` and manual dispatch only). `MICROBOX_L3_OUT` must name a directory: each task's
 //! summary, events, patch and output go to `$MICROBOX_L3_OUT/<task>/`.

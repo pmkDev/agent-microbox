@@ -94,7 +94,7 @@ fn tcp_and_tls_denials_carry_the_ip_and_port_and_the_sni_where_the_runtime_logs_
 
 #[test]
 fn ip_only_denials_get_the_name_from_preceding_dns_answers() {
-    // microsandbox 0.8.4 does not log DNS answers; the caller feeds the answers it knows.
+    // microsandbox 0.8.7 does not log DNS answers; the caller feeds the answers it knows.
     let mut parser = RuntimeLogParser::new();
     parser.learn_name("172.66.147.243".parse().unwrap(), "blocked.example.net");
 

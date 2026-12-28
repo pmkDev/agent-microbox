@@ -29,3 +29,7 @@ INV-30 says the box has no host mount ([ADR-0009](0009-copy-in-workspace.md): th
 - INV-30 reads "no host mount except the runtime channel `/.msb` (this ADR)"; `docs/limits.md` lists it as an accepted limit.
 - Guest root can store up to the quota on the host while the box runs; the directory is removed with the box home on destroy (INV-23) and by the cleanup of leftovers (INV-42).
 - **Revisit on every runtime upgrade** (the pinned version moves only through a reviewed PR, INV-03): if the runtime offers a read-only or no control channel, use it and drop the exception.
+
+## Reviews
+
+- **0.8.7 (2026-12-28):** unchanged. The runtime still always mounts the read-write share `msb_runtime` with the 16 MiB quota (`microsandbox-runtime`, `runner/vm.rs`), and neither the SDK nor its configuration can remove it or make it read-only. The contract test still holds for every property above.

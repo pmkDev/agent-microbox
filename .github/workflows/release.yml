@@ -281,7 +281,7 @@ jobs:
             echo "COPY --from=$IMAGE:$TAG@$DIGEST /usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt /usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt"
             echo '```'
             echo
-            echo "The host or image that runs it also needs KVM, the microsandbox runtime \`msb\` 0.8.4 (INV-03), \`cosign\` and \`git\`."
+            echo "The host or image that runs it also needs KVM, the microsandbox runtime \`msb\` 0.8.7 (INV-03), \`cosign\` and \`git\`."
             echo
             echo "The licences of the third-party crates in the binary, and where to get their source, are in \`THIRD-PARTY-LICENSES.txt\`, in the image and attached to this release. Pass that file on when you pass on the binary."
             echo
