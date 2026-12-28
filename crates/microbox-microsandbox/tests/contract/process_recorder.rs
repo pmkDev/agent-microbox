@@ -372,7 +372,11 @@ fn an_end_and_its_code_are_true_when_two_threads_race() {
             };
             assert!(as_recorded, "{status}: {}", around(run));
         }
-        println!("{name}: {started_while_ending} started while the process was ending");
+        // About one run in 4,000 was seen. Many would mean starts that did not happen.
+        assert!(
+            started_while_ending <= 5,
+            "{name}: {started_while_ending} of 500 started while the process was ending"
+        );
         assert_eq!(seen.len(), 2, "{name}: only {seen:?}, no race");
     }
     assert_eq!(boxed.end()["lost"], 0);
