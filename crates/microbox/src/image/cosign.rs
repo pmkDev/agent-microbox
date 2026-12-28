@@ -1,7 +1,9 @@
 //! The production [`ImageVerifier`] and [`BundleFetcher`]: both run the `cosign` CLI, without a
 //! shell and with fixed arguments, and fail closed on anything but a clear success.
 
-use std::io::{Read, Write};
+use std::fs::{DirBuilder, File};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::thread::JoinHandle;
@@ -11,12 +13,15 @@ use serde_json::Value;
 
 use super::{ImageRef, ImageVerifier, SignatureIdentity, VerifyError};
 use crate::child_env;
+use crate::shared_lock::lock_within;
 use crate::toolchain::BundleFetcher;
 
 /// How long one `cosign verify` may take (it talks to the registry and the transparency log).
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long one `cosign save` may take: it downloads a whole toolchain bundle.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long a check waits for its turn. One takes seconds, so this is enough for several.
+const TURN_WAIT: Duration = Duration::from_secs(30);
 /// At most this much of cosign's stdout (JSON) and stderr (reason) is read.
 const MAX_STDOUT: u64 = 1024 * 1024;
 const MAX_STDERR: u64 = 64 * 1024;
@@ -71,10 +76,43 @@ impl ImageVerifier for CosignVerifier {
             "--certificate-oidc-issuer",
             identity.issuer(),
         ];
+        // The lock only prevents collisions, so a check that cannot get it goes on without it: at
+        // worst cosign fails, and the image is refused.
+        let turn = turn();
         let stdout = cosign(&self.program, &args, &image.to_string(), None, self.timeout)?
-            .map_err(|e| VerifyError::new(format!("cosign refused the signature: {e}")))?;
+            .map_err(|e| {
+                let without_turn = turn.as_ref().err().map(|why| {
+                    format!(
+                        " (another check may have run at the same time, without the lock: {why})"
+                    )
+                });
+                VerifyError::new(format!(
+                    "cosign refused the signature: {e}{}",
+                    without_turn.unwrap_or_default()
+                ))
+            })?;
         check_output(&stdout, image, identity)
     }
+}
+
+/// This check's turn at Sigstore's keys, until it is dropped. cosign keeps them in
+/// `~/.sigstore`, writes there when they are missing or outdated, and fails when another cosign
+/// writes at the same moment.
+fn turn() -> io::Result<File> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    // An empty or relative one would leave the lock wherever the run was started.
+    let home = home
+        .filter(|home| home.is_absolute())
+        .ok_or_else(|| io::Error::other("HOME is no absolute path"))?;
+    let dir = home.join(".sigstore");
+    let lock = dir.join("microbox.lock");
+    // Only for this user, as cosign creates it: it holds the keys that decide.
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .and_then(|()| lock_within(&lock, TURN_WAIT))
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", lock.display())))
 }
 
 /// Fetches toolchain bundles with `cosign save --dir <dir> -- <name>@<digest>`, which writes the

@@ -20,6 +20,7 @@ mod preflight;
 mod run;
 mod runtime;
 mod secrets;
+mod shared_lock;
 mod tar;
 mod time;
 mod toolchain;

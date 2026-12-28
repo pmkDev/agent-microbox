@@ -6,6 +6,7 @@
 mod support;
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use microbox::{CosignVerifier, ImageRef, ImageVerifier, SIGNATURE_IDENTITY};
@@ -185,4 +186,84 @@ fn a_hanging_cosign_is_stopped_and_fails_closed() {
 
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(err.to_string().contains("did not finish"), "{err}");
+}
+
+#[test]
+fn signature_checks_at_the_same_time_take_turns() {
+    // cosign keeps Sigstore's keys in the user's home and fails when another cosign writes there
+    // at the same moment (#117). This one fails whenever another one runs.
+    let dir = TempDir::new("cosign-turns");
+    let busy = dir.path().join("busy");
+    let ok = fake_cosign(&dir, &read("verify-ok.stdout"), "", 0);
+    let program = dir.path().join("only-one");
+    support::write_executable(
+        &program,
+        &format!(
+            "#!/bin/sh\nmkdir '{busy}' || {{ echo 'Error: failed to persist metadata' >&2; exit 1; }}\n\
+             sleep 0.2\nrmdir '{busy}'\nexec '{ok}' \"$@\"\n",
+            busy = busy.display(),
+            ok = ok.display(),
+        ),
+    );
+    let verifier = CosignVerifier::with_program(program);
+
+    let checks: Vec<_> = std::thread::scope(|scope| {
+        let checks: Vec<_> = (0..4)
+            .map(|_| scope.spawn(|| verifier.verify(&image(), &SIGNATURE_IDENTITY)))
+            .collect();
+        checks.into_iter().map(|c| c.join().unwrap()).collect()
+    });
+
+    for check in checks {
+        check.unwrap();
+    }
+}
+
+/// Set for [`refused_check`] when it runs in a process of its own: the `cosign` to use.
+const COSIGN: &str = "MICROBOX_TEST_COSIGN";
+
+/// No test by itself: [`refusal_with_home`] runs it with another `HOME`, which a test cannot
+/// change in its own process.
+#[test]
+fn refused_check() {
+    if let Some(program) = std::env::var_os(COSIGN) {
+        let refused = CosignVerifier::with_program(program).verify(&image(), &SIGNATURE_IDENTITY);
+        println!("{}", refused.unwrap_err());
+    }
+}
+
+/// The error of a check that cosign refuses, started in `dir` with `home`.
+fn refusal_with_home(dir: &TempDir, home: &Path) -> String {
+    let program = fake_cosign(dir, "", &read("unsigned.stderr"), 1);
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["refused_check", "--exact", "--nocapture"])
+        .env("HOME", home)
+        .env(COSIGN, program)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn a_check_without_the_lock_goes_on_and_its_refusal_says_so() {
+    let dir = TempDir::new("cosign-no-lock");
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+
+    let refusal = refusal_with_home(&dir, &home);
+    assert!(refusal.contains("no signatures found"), "{refusal}");
+    assert!(!refusal.contains("without the lock"), "{refusal}");
+    assert!(home.join(".sigstore/microbox.lock").is_file());
+
+    std::fs::remove_dir_all(home.join(".sigstore")).unwrap();
+    std::fs::write(home.join(".sigstore"), "no directory").unwrap();
+    for home in [home.as_path(), Path::new("")] {
+        let refusal = refusal_with_home(&dir, home);
+        assert!(refusal.contains("no signatures found"), "{refusal}");
+        assert!(refusal.contains("without the lock"), "{refusal}");
+    }
+    // Where it was started stays clean.
+    assert!(!dir.path().join(".sigstore").exists());
 }
