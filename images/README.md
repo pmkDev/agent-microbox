@@ -56,7 +56,7 @@ A new version of a toolchain with a pinned one keeps the old directory until no 
 | Script | Proves |
 |---|---|
 | `check-no-login-state.sh <image>` | INV-24: no agent login or credential files (e.g. `~/.claude/.credentials.json`, `~/.codex/auth.json`) in the image; scans the exported filesystem from the host |
-| `check-cli-image.sh <image> <sha256>` | The CLI image holds only `usr/local/bin/microbox`, executable, with the sha256 of the binary the release build produced |
+| `check-cli-image.sh <image> <sha256>` | The CLI image holds only `usr/local/bin/microbox` and the third-party licences; the binary is executable, with the sha256 of the binary the release build produced; the licences are not empty |
 | `check-ca-trust.sh <image>` | INV-15 (image side): with a test CA at `/.msb/tls/ca.pem`, curl, git (and node) trust it as `agent`; without it they reject the certificate; an unprivileged start with an untrusted CA is refused. INV-60 (image side): the image holds the process recorder, for root only, and a command that cannot be recorded does not start. In an image with Claude Code: `agent` can read the managed settings and cannot change them |
 
 The `runtime-ca` job in `.github/workflows/images.yml` checks INV-15 against real microsandbox (KVM): allowed HTTPS succeeds, not-allowed HTTPS fails.
@@ -78,11 +78,15 @@ The CLI boots only digests listed in [`image-digests.json`](image-digests.json) 
 
 ## CLI image
 
-`ghcr.io/pmkdev/microbox-cli` carries the `microbox` binary for consumers that embed the CLI in their own image (e.g. a Kubernetes Job image). It is `FROM scratch` with one file, `/usr/local/bin/microbox` (linux x86_64, dynamically linked against glibc and `libgcc_s`; built on `ubuntu-24.04`, so it needs glibc >= 2.39, e.g. Debian trixie or Ubuntu 24.04; the release notes state the exact minimum): no shell, no libc, no runtime, so it does not run on its own. It contains only the CLI: the image or host that runs it must provide KVM, the microsandbox runtime `msb` **0.8.4** (the CLI aborts on any other version, INV-03), `cosign` (agent image verification, INV-02) and `git`. The agent image digests in `image-digests.json` at the tagged commit are compiled into the binary.
+`ghcr.io/pmkdev/microbox-cli` carries the `microbox` binary for consumers that embed the CLI in their own image (e.g. a Kubernetes Job image). It is `FROM scratch` with the program `/usr/local/bin/microbox` (linux x86_64, dynamically linked against glibc and `libgcc_s`; built on `ubuntu-24.04`, so it needs glibc >= 2.39, e.g. Debian trixie or Ubuntu 24.04; the release notes state the exact minimum): no shell, no libc, no runtime, so it does not run on its own. It contains only the CLI: the image or host that runs it must provide KVM, the microsandbox runtime `msb` **0.8.4** (the CLI aborts on any other version, INV-03), `cosign` (agent image verification, INV-02) and `git`. The agent image digests in `image-digests.json` at the tagged commit are compiled into the binary.
+
+The only other file is `/usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt`: the crates the binary is built with, each with its licence and a link to its source, which MPL-2.0 asks for (`option-ext`). `cli/third-party-licences.sh` writes it from `Cargo.lock` with [cargo-about](https://github.com/EmbarkStudios/cargo-about) (`cli/about.toml`, `cli/about.hbs`): in the release build, which also puts it on the GitHub release as a file, and in `deny.yml` on every pull request, to see that it still can. Whoever passes on the binary passes this file on too.
+
+For a crate whose licence file cargo-about does not recognise, or that ships none, the list has the standard text of the licence, without the crate's copyright notice. So the script adds at the end every licence file of a crate with a notice that is not in the list (but none for a licence it offers as an alternative), and every file whose name says that it is on code of third parties. For a crate without a licence file whose text has a gap for the notice, it adds the copyright lines in the sources; `cookie-factory` and `sea-bae` have none. Not covered: Rust's own standard library, and code that a crate took from others and names only in a source file, not in a licence file (`futures-channel` and `tracing-subscriber` do so).
 
 `.github/workflows/release.yml`:
 
-- Tag `vX.Y.Z` pushed on a commit of `main`, equal to the workspace version in `Cargo.toml`: the `build` job (read-only) compiles the binary on `ubuntu-24.04` and produces the SBOM (SPDX, from `Cargo.lock`); `publish` packages exactly those bytes (sha256 checked), checks the image, pushes `:vX.Y.Z` and `:sha-<commit>`, attaches provenance and SBOM attestations and signs keyless with cosign; `release` creates the GitHub release whose notes record the digest, the binary's sha256, the minimum glibc and the verification commands. Any other tag, or a commit not on `main`, fails before anything is published.
+- Tag `vX.Y.Z` pushed on a commit of `main`, equal to the workspace version in `Cargo.toml`: the `build` job (read-only) compiles the binary on `ubuntu-24.04` and produces the SBOM (SPDX, from `Cargo.lock`) and the third-party licences; `publish` packages exactly those bytes (sha256 checked), checks the image, pushes `:vX.Y.Z` and `:sha-<commit>`, attaches provenance and SBOM attestations and signs keyless with cosign; `release` creates the GitHub release whose notes record the digest, the binary's sha256, the minimum glibc and the verification commands. Any other tag, or a commit not on `main`, fails before anything is published.
 - Manual dispatch: dry run on any ref; builds and checks the binary and the image, publishes nothing.
 
 Signature identity of the CLI image (one per release tag):
@@ -102,9 +106,10 @@ gh attestation verify oci://ghcr.io/pmkdev/microbox-cli@sha256:<digest> --repo p
 
 ```dockerfile
 COPY --from=ghcr.io/pmkdev/microbox-cli:vX.Y.Z@sha256:<digest> /usr/local/bin/microbox /usr/local/bin/microbox
+COPY --from=ghcr.io/pmkdev/microbox-cli:vX.Y.Z@sha256:<digest> /usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt /usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt
 ```
 
-The L1 test `crates/microbox-cli/tests/release_artefact.rs` checks that every Dockerfile here builds only from digests, that the CLI image is `FROM scratch` plus the binary, that every workflow action is pinned by commit, that each write permission of the release workflow belongs to one job, and that this identity is documented.
+The L1 test `crates/microbox-cli/tests/release_artefact.rs` checks that every Dockerfile here builds only from digests, that the CLI image is `FROM scratch` plus the binary and the third-party licences, that these may name every licence `deny.toml` allows, that every workflow action is pinned by commit, that each write permission of the release workflow belongs to one job, and that this identity is documented.
 
 ## Updating versions
 
@@ -119,7 +124,7 @@ Few pull requests are open at a time: a new one that waits for a review opens on
 | Images of a toolchain bundle | Only a new digest behind the same version, and new versions of the Rust bundle's second image, which only supplies Debian packages | Review. A new toolchain version is a ticket: [Adding a bundle or a version](#adding-a-bundle-or-a-version). |
 | Files checked with `ADD --checksum` (patchelf, npm, TypeScript, rustfmt, clippy) | Nothing | Raise version and hash by hand. |
 | Grype in `toolchains/scan.sh` | The new version | Update `grype_sha256`, or the scan fails. |
-| cargo-deny in `.github/workflows/deny.yml` | The new version | Nothing for a minor or patch version. |
+| cargo-deny in `.github/workflows/deny.yml`, cargo-about in `images/cli/third-party-licences.sh` | The new version | Nothing for a minor or patch version. |
 | Crates | One pull request for all minor and patch versions: `Cargo.toml` and `Cargo.lock`, for a crate the process recorder also uses in both workspaces | Review. A test fails when the two lock files disagree and says how to repair it. cargo-deny fails for a licence or an advisory that `deny.toml` has no exception for. |
 | microsandbox runtime | After a tick in the dependency dashboard, one pull request with the crates (`microsandbox`, `microsandbox-image`, `oci-client`, `reqwest`), `MSB_VERSION` in the workflows and `PINNED_RUNTIME_VERSION` (INV-03) | Finish it: `oci-client` and `reqwest` in the versions the new SDK uses, the version in the tests, the runtime-log fixtures, the docs and the review of [ADR-0011](../docs/adr/0011-runtime-channel-msb.md). |
 
