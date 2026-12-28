@@ -532,12 +532,12 @@ fn fetch_puts_an_image_into_the_store_once_and_any_user_can_read_it() {
     );
 }
 
-/// Swaps the download for `swapped` once it is checked, as another user who can write to the
-/// store's directory could.
+/// Changes the download with the shell command `swap` once it is checked, as another user who can
+/// write to the store's directory could.
 #[derive(Debug)]
 struct Swapped {
     registry: Registry,
-    swapped: PathBuf,
+    swap: String,
     cosign: PathBuf,
 }
 
@@ -549,11 +549,9 @@ impl BundleFetcher for Swapped {
             &self.cosign,
             &format!(
                 "#!/bin/sh\ncat > /dev/null\nfor entry; do :; done\n\
-                 mv \"$entry\" \"$entry.good\"\n\
-                 cp -R \"$entry.good/.\" '{swapped}'\n\
-                 ln -s '{swapped}' \"$entry\"\n\
+                 {swap}\n\
                  printf '%s' '{report}'\n",
-                swapped = self.swapped.display(),
+                swap = self.swap,
                 report = local_report(&[image.digest()]),
             ),
         );
@@ -563,31 +561,83 @@ impl BundleFetcher for Swapped {
 
 #[test]
 fn fetch_never_opens_up_files_outside_the_store() {
-    let dir = TempDir::new("store-swap");
+    for (name, swap) in [
+        (
+            "a symbolic link to a directory",
+            "mv \"$entry\" \"$entry.good\"; cp -R \"$entry.good/.\" 'HOME'; ln -s 'HOME' \"$entry\"",
+        ),
+        (
+            "a second name of a file",
+            "ln -f 'HOME/key' \"$entry/oci-layout\"",
+        ),
+    ] {
+        let dir = TempDir::new("store-swap");
+        let registry = Registry::new(test_image());
+        let image = claude(&registry.image);
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let key = home.join("key");
+        std::fs::write(&key, "dummy-secret-0000").unwrap();
+        for (path, mode) in [(&key, 0o600), (&home, 0o700)] {
+            std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+        }
+        let cosign = dir.path().join("cosign");
+        let store = ImageStore::with_cosign(dir.path().join("store"), &cosign);
+        let swapped = Swapped {
+            registry,
+            swap: swap.replace("HOME", home.to_str().unwrap()),
+            cosign,
+        };
+
+        let error = store.fetch(&image, &swapped).unwrap_err();
+
+        assert!(
+            matches!(error, StoreError::Unusable { .. }),
+            "{name}: {error:?}"
+        );
+        for (path, mode) in [(&key, 0o600), (&home, 0o700)] {
+            let found = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(found, mode, "{name}: {}", path.display());
+        }
+    }
+}
+
+#[test]
+fn fetch_never_cleans_up_outside_the_store() {
+    let dir = TempDir::new("store-partial-link");
     let registry = Registry::new(test_image());
     let image = claude(&registry.image);
-    let home = dir.path().join("home");
-    std::fs::create_dir(&home).unwrap();
-    let key = home.join("key");
-    std::fs::write(&key, "dummy-secret-0000").unwrap();
-    for (path, mode) in [(&key, 0o600), (&home, 0o700)] {
-        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
-    }
-    let cosign = dir.path().join("cosign");
-    let store = ImageStore::with_cosign(dir.path().join("store"), &cosign);
-    let swapped = Swapped {
-        registry,
-        swapped: home.clone(),
-        cosign,
-    };
+    let store = empty_store(&dir, &registry.image);
+    let run_id = "20261228T120000Z-0123456789abcdef";
+    // What git keeps of a live run's worktree is named like this, with no lock file beside it.
+    let of_a_run = dir.path().join("worktrees").join(run_id);
+    std::fs::create_dir_all(&of_a_run).unwrap();
+    let store_dir = dir.path().join("store");
+    std::fs::create_dir(&store_dir).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("worktrees"), store_dir.join(".partial")).unwrap();
 
-    let error = store.fetch(&image, &swapped).unwrap_err();
+    let error = store.fetch(&image, &registry).unwrap_err();
 
     assert!(matches!(error, StoreError::Unusable { .. }), "{error:?}");
-    for (path, mode) in [(&key, 0o600), (&home, 0o700)] {
-        let found = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(found, mode, "{}", path.display());
-    }
+    assert!(of_a_run.is_dir());
+}
+
+#[test]
+fn fetch_creates_no_file_through_a_link_in_place_of_a_lock_file() {
+    let dir = TempDir::new("store-lock-link");
+    let registry = Registry::new(test_image());
+    let image = claude(&registry.image);
+    let store = empty_store(&dir, &registry.image);
+    let outside = dir.path().join("outside");
+    let partial = dir.path().join("store/.partial");
+    std::fs::create_dir_all(&partial).unwrap();
+    let lock = partial.join("20261228T120000Z-0123456789abcdef.lock");
+    std::os::unix::fs::symlink(&outside, lock).unwrap();
+
+    let error = store.fetch(&image, &registry).unwrap_err();
+
+    assert!(matches!(error, StoreError::Unusable { .. }), "{error:?}");
+    assert!(!outside.exists());
 }
 
 #[test]

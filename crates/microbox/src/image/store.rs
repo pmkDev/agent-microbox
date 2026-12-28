@@ -179,7 +179,7 @@ impl ImageStore {
         }
         std::fs::create_dir_all(&self.dir).map_err(unusable)?;
         let partial = self.dir.join(PARTIAL);
-        remove_abandoned_below(&partial).map_err(unusable)?;
+        remove_abandoned_downloads(&partial).map_err(unusable)?;
         let scratch = Scratch::create(&partial, &RunId::generate()).map_err(unusable)?;
         // A store of its own, so that the new image is checked before anyone can see it here.
         let staged = Self::with_cosign(scratch.dir(), &self.cosign);
@@ -413,6 +413,16 @@ fn open_blob<'a>(dir: &Path, digest: &'a str) -> Result<(&'a str, File), String>
         return Err(fail(io::Error::other("not a regular file")));
     }
     Ok((hex, file))
+}
+
+/// Removes what killed fetches left in `partial`, through the open directory: a link in its place,
+/// also one put there meanwhile, must not turn the cleanup against other files of the caller.
+fn remove_abandoned_downloads(partial: &Path) -> io::Result<()> {
+    match open_dir(CWD, partial) {
+        Ok(dir) => remove_abandoned_below(Path::new(&format!("/proc/self/fd/{}", dir.as_raw_fd()))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Lets every user read the new entry `dir`: cosign writes layers for its own user only, and the

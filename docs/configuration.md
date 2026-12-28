@@ -206,7 +206,7 @@ on_violation = [
 
 | Event | Runs | Receives on stdin | Effect |
 |---|---|---|---|
-| `pre_start` | after preflight, secrets and image check, cleanup of leftovers, toolchain checks, the parallel slot, workspace creation and the login-state scan of the workspace; before the box starts | the `run_started` record | may block the start |
+| `pre_start` | after preflight, secrets, cleanup of leftovers, image check, toolchain checks, the parallel slot, workspace creation and the login-state scan of the workspace; before the box starts | the `run_started` record | may block the start |
 | `on_violation` | once per `denial` and `secret_violation` record, after the box is destroyed so a hook never delays its teardown | that record | notify only |
 
 The TOML keys are `pre_start` and `on_violation`; `hook_result` events and messages call them `pre-start` and `on-violation`.
@@ -453,7 +453,7 @@ The agent's own egress is a different matter: a profile that allows hostnames st
 
 #### Sigstore's keys
 
-`crates/microbox/src/image/sigstore-trusted-root.json` holds the public keys and certificates with which a run checks a signature without network ([ADR-0015](adr/0015-image-store.md)). It is Sigstore's own file, `targets/trusted_root.json` of [sigstore/root-signing](https://github.com/sigstore/root-signing), unchanged. Old keys stay in it with their period, so it only has to be raised when Sigstore signs with a new one. Then `microbox fetch` refuses a newly published image that `cosign verify` accepts, and the L2 test of the image store fails in the pull request that pins it.
+`crates/microbox/src/image/sigstore-trusted-root.json` holds the public keys and certificates with which a run checks a signature without network ([ADR-0015](adr/0015-image-store.md)). It is Sigstore's own file, `targets/trusted_root.json` of [sigstore/root-signing](https://github.com/sigstore/root-signing), unchanged. Old keys stay in it with their period, so it only has to be raised when Sigstore signs with a new one. Then `microbox fetch` refuses a newly published image that `cosign verify` accepts, and the L2 test of the image store fails in the pull request that pins it if it is one of those the test uses (`microbox-base`, `python`).
 
 To raise it, let cosign fetch and check the file (it follows Sigstore's signed metadata), then copy it:
 
