@@ -1,0 +1,10 @@
+[package]
+name = "words"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+shout = { path = "shout" }
+
+[workspace]
+members = ["shout"]
