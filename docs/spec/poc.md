@@ -1,6 +1,6 @@
 # Spec: agent-microbox proof of concept
 
-Status: draft
+Status: implemented
 Date: 2026-12-01
 Revised: 2026-12-01 after the M0 spike (#4): workspace by copy-in instead of a read-only mount with overlay; DNS only for allowed names; TLS interception mandatory for hostname allows; corrected logging coverage.
 Revised: 2026-12-02 after implementation: event schema v1 and exit codes as built (see Implementation Decisions); the runtime channel `/.msb` accepted as the one exception to INV-30 ([ADR-0011](../adr/0011-runtime-channel-msb.md)); image login state scan in the booted box, OOM residue untested and residue after a CLI crash until the next run accepted as limits.
