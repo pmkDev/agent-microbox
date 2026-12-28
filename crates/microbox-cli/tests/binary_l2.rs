@@ -10,10 +10,10 @@
 //! `.github/workflows/l2.yml`.
 //!
 //! Also here, as they need the real process: the idle limit (INV-40), the project policy from
-//! the base commit after the agent edited it (INV-11), `stop --all` of a running box (INV-41),
-//! a run recorded by the process recorder (INV-60), what the agent may do with Claude Code's
-//! managed settings, an image download that breaks off, and runs from an image store on a host
-//! without network (INV-02, INV-04, ADR-0015).
+//! the base commit after the agent edited it (INV-11), `stop --all` of a running box and of one
+//! that is just ending (INV-41), a run recorded by the process recorder (INV-60), what the agent
+//! may do with Claude Code's managed settings, an image download that breaks off, and runs from
+//! an image store on a host without network (INV-02, INV-04, ADR-0015).
 //! Run: `cargo test -p microbox-cli --features l2 --test binary_l2 -- --test-threads=1`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -317,6 +317,81 @@ fn box_homes() -> Vec<PathBuf> {
     homes
 }
 
+/// Waits until the run records its box in the state directory, which it does once the box started.
+fn wait_for_box(dir: &Dir) {
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while box_records(dir).is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the run never recorded a running box"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// The processes that hold the file `path` open.
+fn holders(path: &Path) -> Vec<String> {
+    let open = |pid: &Path| {
+        let files = std::fs::read_dir(pid.join("fd")).into_iter().flatten();
+        files
+            .flatten()
+            .any(|f| std::fs::read_link(f.path()).is_ok_and(|to| to == path))
+    };
+    let processes = std::fs::read_dir("/proc").unwrap().flatten();
+    processes
+        .filter(|p| p.file_name().to_string_lossy().parse::<u32>().is_ok() && open(&p.path()))
+        .map(|p| p.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn stop_all_waits_for_a_box_that_is_just_ending() {
+    // A killed box's process looks dead while one of its threads still holds the box's lock.
+    // Here the test holds that lock for 2 s after the process is gone (#64).
+    let dir = Dir::new("stop-ending");
+    let repo = repo(&dir, &[]);
+    let homes_before = box_homes();
+    let mut run = microbox_command(&dir, &repo, IMAGE, &["--task", "sleep 600"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for_box(&dir);
+    let home = box_homes()
+        .into_iter()
+        .find(|h| h.is_dir() && !homes_before.contains(h))
+        .unwrap();
+    let locks = std::fs::read_dir(home.join("run/locks")).unwrap().flatten();
+    let held: Vec<PathBuf> = locks
+        .map(|l| l.path().canonicalize().unwrap())
+        .filter(|l| l.extension().is_some_and(|x| x == "lock") && !holders(l).is_empty())
+        .collect();
+    let [lock] = &held[..] else {
+        panic!("not one lock: {held:?}");
+    };
+    run.kill().unwrap();
+    run.wait().unwrap();
+    let _ = Command::new("kill").arg("-9").args(holders(lock)).status();
+    let file = std::fs::File::open(lock).unwrap();
+    file.lock().unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        drop(file);
+    });
+
+    let started = Instant::now();
+    let stop = Command::new(env!("CARGO_BIN_EXE_microbox"))
+        .args(["stop", "--all", "--json"])
+        .args(["--state-dir".as_ref(), dir.state().as_os_str()])
+        .output()
+        .unwrap();
+    println!("--- microbox stop --all: {stop:?}, {:?}", started.elapsed());
+    release.join().unwrap();
+    assert_eq!(stop.status.code(), Some(0), "{stop:?}");
+    assert!(box_records(&dir).is_empty());
+    assert_eq!(box_homes(), homes_before, "a box home is left behind");
+}
+
 #[test]
 fn stop_all_destroys_a_running_box_and_its_run_ends() {
     // INV-41: `microbox stop --all` destroys every running box immediately.
@@ -330,15 +405,7 @@ fn stop_all_destroys_a_running_box_and_its_run_ends() {
         .spawn()
         .unwrap();
 
-    // The run records its box in the state directory once the box has started.
-    let deadline = Instant::now() + Duration::from_secs(300);
-    while box_records(&dir).is_empty() {
-        assert!(
-            Instant::now() < deadline,
-            "the run never recorded a running box"
-        );
-        std::thread::sleep(Duration::from_millis(500));
-    }
+    wait_for_box(&dir);
     // Let the image scan and the copy-in finish, so that the agent runs when the box goes.
     std::thread::sleep(Duration::from_secs(20));
 
