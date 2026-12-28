@@ -9,8 +9,10 @@
 
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+
+use rustix::fs::OFlags;
 
 /// An exclusive lock on a lock file, held until dropped or released.
 #[derive(Debug)]
@@ -50,12 +52,14 @@ impl OwnerLock {
 
     /// Takes over the lock file `path` if no live owner holds it, creating it when it is
     /// missing (state from before lock files existed, or a crash between the two). `None` when
-    /// a live owner holds it.
+    /// a live owner holds it. A link at `path` is an error, so no file appears where it points,
+    /// and a FIFO there does not block.
     pub fn claim_abandoned(path: &Path) -> io::Result<Option<Self>> {
         let file = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
+            .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
             .open(path)?;
         if file.try_lock().is_err() {
             return Ok(None);

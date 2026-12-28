@@ -1,7 +1,7 @@
 //! The production [`ImageVerifier`] and [`BundleFetcher`]: both run the `cosign` CLI, without a
 //! shell and with fixed arguments, and fail closed on anything but a clear success.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::thread::JoinHandle;
@@ -71,7 +71,7 @@ impl ImageVerifier for CosignVerifier {
             "--certificate-oidc-issuer",
             identity.issuer(),
         ];
-        let stdout = cosign(&self.program, &args, image, self.timeout)?
+        let stdout = cosign(&self.program, &args, &image.to_string(), None, self.timeout)?
             .map_err(|e| VerifyError::new(format!("cosign refused the signature: {e}")))?;
         check_output(&stdout, image, identity)
     }
@@ -112,27 +112,63 @@ impl BundleFetcher for CosignFetcher {
             .ok_or_else(|| VerifyError::new(format!("the path {} is not UTF-8", dir.display())))?;
         // cosign's own limit is 3 minutes; the host's below is the one that counts.
         let args = ["save", "--timeout", "10m", "--dir", dir];
-        cosign(&self.program, &args, bundle, FETCH_TIMEOUT)?
+        let bundle = bundle.to_string();
+        cosign(&self.program, &args, &bundle, None, FETCH_TIMEOUT)?
             .map(|_| ())
             .map_err(|e| VerifyError::new(format!("cosign could not fetch it: {e}")))
     }
 }
 
-/// Runs `<program> <args> -- <image>`. Outer error: cosign could not be run to its end. Inner
-/// error: it failed, with its own reason. Otherwise its stdout.
+/// The keys the offline check trusts (ADR-0015): Sigstore's own `trusted_root.json`, as its TUF
+/// repository signs it. Compiled in like the pinned digests, and raised with them.
+const TRUSTED_ROOT: &str = include_str!("sigstore-trusted-root.json");
+
+/// Verifies the signature of `image` as `cosign save` wrote both to `layout`, without network.
+/// The same check of the same identity as [`CosignVerifier`]'s, but with the keys in
+/// [`TRUSTED_ROOT`] instead of those Sigstore hands out today.
+pub(super) fn verify_stored(
+    program: &Path,
+    layout: &Path,
+    image: &ImageRef,
+    identity: &SignatureIdentity,
+) -> Result<(), VerifyError> {
+    let layout = layout
+        .to_str()
+        .ok_or_else(|| VerifyError::new(format!("the path {} is not UTF-8", layout.display())))?;
+    let args = [
+        "verify",
+        "--certificate-identity",
+        identity.identity(),
+        "--certificate-oidc-issuer",
+        identity.issuer(),
+        // Not a file that somebody else could change.
+        "--trusted-root",
+        "/dev/stdin",
+        "--local-image",
+    ];
+    let stdout = cosign(program, &args, layout, Some(TRUSTED_ROOT), DEFAULT_TIMEOUT)?
+        .map_err(|e| VerifyError::new(format!("cosign refused the signature: {e}")))?;
+    // cosign checks the image that the layout names, and whoever wrote the store wrote that name:
+    // only the digest in the report says which image the signature is for.
+    check_output(&stdout, image, identity)
+}
+
+/// Runs `<program> <args> -- <image>`, with `input` on its stdin. Outer error: cosign could not be
+/// run to its end. Inner error: it failed, with its own reason. Otherwise its stdout.
 fn cosign(
     program: &Path,
     args: &[&str],
-    image: &ImageRef,
+    image: &str,
+    input: Option<&'static str>,
     timeout: Duration,
 ) -> Result<Result<Vec<u8>, String>, VerifyError> {
     // Empty environment plus the allowlist (PATH, HOME, TMPDIR, locale): no secret the CLI
     // read from its own environment reaches cosign (INV-22).
     let mut child = child_env::command(program)
         .args(args)
-        // `ImageRef` cannot start with `-`; the separator makes sure of it anyway.
-        .args(["--", &image.to_string()])
-        .stdin(Stdio::null())
+        // Whatever it starts with, it is no option.
+        .args(["--", image])
+        .stdin(input.map_or_else(Stdio::null, |_| Stdio::piped()))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -142,6 +178,13 @@ fn cosign(
                 program.display()
             ))
         })?;
+    if let Some((mut pipe, input)) = child.stdin.take().zip(input) {
+        // On a thread, so that a cosign that reads nothing still runs into the timeout. A cosign
+        // that ended without reading it all says why itself.
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(input.as_bytes());
+        });
+    }
     let stdout = read_in_background(child.stdout.take(), MAX_STDOUT);
     let stderr = read_in_background(child.stderr.take(), MAX_STDERR);
     let success = wait(&mut child, timeout)?;
@@ -233,6 +276,13 @@ fn check_output(
         .ok_or_else(|| unreadable("no signatures listed"))?;
     for signature in signatures {
         let digest = signature["critical"]["image"]["docker-manifest-digest"].as_str();
+        if digest == Some("") {
+            // cosign up to 3.1.5, for a local copy.
+            return Err(VerifyError::new(
+                "cosign does not say which digest the signature is for; an image store needs \
+                 cosign 3.1.6 or newer",
+            ));
+        }
         if digest != Some(image.digest()) {
             return Err(VerifyError::new(format!(
                 "cosign reported a signature for digest {}, not the pinned {}",
