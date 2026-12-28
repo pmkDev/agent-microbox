@@ -13,7 +13,8 @@
 //! the base commit after the agent edited it (INV-11), `stop --all` of a running box and of one
 //! that is just ending (INV-41), a run recorded by the process recorder (INV-60), what the agent
 //! may do with Claude Code's managed settings, an image download that breaks off, and runs from
-//! an image store on a host without network (INV-02, INV-04, ADR-0015).
+//! an image store on a host without network (INV-02, INV-04, ADR-0015), and the refusal of a
+//! secret store outside the box (INV-23).
 //! Run: `cargo test -p microbox-cli --features l2 --test binary_l2 -- --test-threads=1`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -99,6 +100,27 @@ fn exit_4_policy_rejected_for_a_wildcard_in_the_project_policy() {
     let summary = summary(&output, (4, "policy_rejected"));
     let events = events(&summary);
     assert!(of_type(&events, "run_started").is_empty(), "{events:?}");
+}
+
+#[test]
+fn a_secret_store_outside_the_box_is_refused() {
+    // INV-23: the variable wins over what the adapter asks the runtime for.
+    let dir = Dir::new("secret-store");
+    let repo = repo(&dir, &[]);
+    let homes_before = box_homes();
+    let args = ["--task", "true", "--profile", "llm-anthropic"];
+    let env = [
+        ("CLAUDE_CODE_OAUTH_TOKEN", "dummy-secret-0000"),
+        ("MSB_SECRET_STORE", "keyring"),
+    ];
+
+    let output = microbox_run(&dir, &repo, IMAGE, &args, &env);
+
+    let summary = summary(&output, (1, "internal_error"));
+    let error = summary["error"].as_str().unwrap();
+    assert!(error.contains("INV-23"), "{summary}");
+    assert!(box_records(&dir).is_empty());
+    assert_eq!(box_homes(), homes_before, "a box home is left behind");
 }
 
 #[test]

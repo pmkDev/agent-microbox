@@ -34,4 +34,4 @@ Facts from microsandbox 0.8.4 that shape the entry:
 - A consumer ships its own profile in this repository (a reviewed PR) with a fixed port and CA path, and mounts the CA at that path on the host.
 - What the service does with the requests it receives is outside the box's protection, as for any allowed destination ([limits](../limits.md)). It runs on the host's loopback, so its exposure is the consumer's responsibility.
 - The runtime terminates TLS on the port, so plain TCP or HTTP to it does not reach the service as such; the host can read the traffic, as for every intercepted destination (ADR-0010).
-- **Revisit on every runtime upgrade**: the contract test pins reachability on the configured port only, denial of another loopback port, verification against the scoped CA and the blocked placeholder.
+- **Revisit on every runtime upgrade**: the contract test pins reachability on the configured port only, denial of another loopback port, verification against the scoped CA and the blocked placeholder. 0.8.7 (2026-12-28): unchanged, the contract test passes.

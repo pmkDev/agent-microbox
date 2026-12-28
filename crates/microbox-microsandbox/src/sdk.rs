@@ -10,7 +10,8 @@
 //! directory, secret store and TLS CA, sharing only the image cache (not even that with an image
 //! from the image store, ADR-0015). The runtime persists secret values: in files below the box's
 //! home, never in the host's credential store, which outlives a box ([`check_secret_store`]). So
-//! `destroy` removes the whole home and with it every copy (INV-23).
+//! `destroy` removes the whole home and with it every copy that has a name (INV-23); the SDK's
+//! nameless temporary file goes with the processes that hold it (docs/limits.md).
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -856,6 +857,11 @@ mod secret_store_tests {
 
     #[test]
     fn a_box_keeps_its_secrets_below_its_own_home() {
+        // It wins over the choice this test is about, and a test cannot unset it (`unsafe`).
+        assert!(
+            std::env::var_os("MSB_SECRET_STORE").is_none(),
+            "run this test without MSB_SECRET_STORE in the environment"
+        );
         let home = std::env::temp_dir().join(format!("microbox-store-{}", std::process::id()));
         let context = context_at(&home, &home.join("cache")).unwrap();
         let status = context.secret_store_status().unwrap();
@@ -1150,7 +1156,7 @@ mod download_tests {
 
     #[test]
     fn a_passing_error_of_the_registry_is_tried_again_by_the_runtime() {
-        for status in [500, 503] {
+        for status in [429, 500, 503] {
             let registry =
                 TestRegistry::start(&status.to_string(), &[Layer::Status(status), Layer::Whole]);
             assert_eq!(registry.start_box(), Ok(()), "{status}");
@@ -1181,7 +1187,7 @@ mod download_tests {
     }
 
     #[test]
-    fn a_certificate_that_does_not_verify_is_never_tried_again() {
+    fn a_certificate_that_does_not_verify_starts_no_new_box() {
         let mut registry = TestRegistry::start("certificate", &[Layer::Whole]);
         let key = rcgen::KeyPair::generate().unwrap();
         let cert = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()])
@@ -1203,8 +1209,11 @@ mod download_tests {
         let config = Arc::new(config);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         registry.port = listener.local_addr().unwrap().port();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&connections);
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
+                counter.fetch_add(1, Ordering::SeqCst);
                 let conn = rustls::ServerConnection::new(Arc::clone(&config)).unwrap();
                 let mut tls = rustls::StreamOwned::new(conn, stream);
                 let _ = tls.read(&mut [0u8; 1024]);
@@ -1212,6 +1221,9 @@ mod download_tests {
         });
         let error = registry.pull(false).unwrap_err();
         assert!(matches!(error, StartError::Final(_)), "{error:?}");
+        // The runtime takes it for a connection that cannot be made and repeats it itself: six
+        // times for the login and six for the manifest. No connection ever gets through.
+        assert_eq!(connections.load(Ordering::SeqCst), 12, "{error:?}");
     }
 
     /// A box home whose own image cache holds the archive of [`test_image`] from an image store.
