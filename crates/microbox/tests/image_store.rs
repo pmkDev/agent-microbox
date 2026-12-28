@@ -473,6 +473,14 @@ fn empty_store(dir: &TempDir, image: &Bundle) -> ImageStore {
     ImageStore::with_cosign(dir.path().join("store"), cosign(dir, &[&claude(image)]))
 }
 
+/// Creates the directory of [`empty_store`] with `mode`, whatever the umask.
+fn store_dir(dir: &TempDir, mode: u32) -> PathBuf {
+    let store_dir = dir.path().join("store");
+    std::fs::create_dir(&store_dir).unwrap();
+    std::fs::set_permissions(&store_dir, PermissionsExt::from_mode(mode)).unwrap();
+    store_dir
+}
+
 /// The names in the store's directory, and whether a download is left in it.
 fn listing(store_dir: &Path) -> (Vec<String>, bool) {
     let names = |dir: &Path| -> Vec<String> {
@@ -612,9 +620,8 @@ fn fetch_never_cleans_up_outside_the_store() {
     // What git keeps of a live run's worktree is named like this, with no lock file beside it.
     let of_a_run = dir.path().join("worktrees").join(run_id);
     std::fs::create_dir_all(&of_a_run).unwrap();
-    let store_dir = dir.path().join("store");
-    std::fs::create_dir(&store_dir).unwrap();
-    std::os::unix::fs::symlink(dir.path().join("worktrees"), store_dir.join(".partial")).unwrap();
+    let partial = store_dir(&dir, 0o755).join(".partial");
+    std::os::unix::fs::symlink(dir.path().join("worktrees"), partial).unwrap();
 
     let error = store.fetch(&image, &registry).unwrap_err();
 
@@ -623,21 +630,56 @@ fn fetch_never_cleans_up_outside_the_store() {
 }
 
 #[test]
-fn fetch_creates_no_file_through_a_link_in_place_of_a_lock_file() {
-    let dir = TempDir::new("store-lock-link");
-    let registry = Registry::new(test_image());
-    let image = claude(&registry.image);
-    let store = empty_store(&dir, &registry.image);
-    let outside = dir.path().join("outside");
-    let partial = dir.path().join("store/.partial");
-    std::fs::create_dir_all(&partial).unwrap();
-    let lock = partial.join("20261228T120000Z-0123456789abcdef.lock");
-    std::os::unix::fs::symlink(&outside, lock).unwrap();
+fn fetch_refuses_a_store_that_another_user_can_change() {
+    for (name, mode, partial_mode) in [
+        ("group", 0o775, None),
+        ("everyone", 0o757, None),
+        ("downloads", 0o755, Some(0o777)),
+    ] {
+        let dir = TempDir::new(&format!("store-shared-{name}"));
+        let registry = Registry::new(test_image());
+        let image = claude(&registry.image);
+        let store = empty_store(&dir, &registry.image);
+        let store_dir = store_dir(&dir, mode);
+        if let Some(mode) = partial_mode {
+            let partial = store_dir.join(".partial");
+            std::fs::create_dir(&partial).unwrap();
+            std::fs::set_permissions(partial, PermissionsExt::from_mode(mode)).unwrap();
+        }
 
-    let error = store.fetch(&image, &registry).unwrap_err();
+        let error = store.fetch(&image, &registry).unwrap_err().to_string();
 
-    assert!(matches!(error, StoreError::Unusable { .. }), "{error:?}");
-    assert!(!outside.exists());
+        assert!(error.contains("chmod go-w"), "{name}: {error}");
+        assert_eq!(registry.downloads(), 0, "{name}");
+    }
+}
+
+#[test]
+fn a_lock_file_that_is_a_link_or_a_fifo_creates_nothing_and_does_not_hang_the_fetch() {
+    for kind in ["link", "fifo"] {
+        let dir = TempDir::new(&format!("store-lock-{kind}"));
+        let registry = Registry::new(test_image());
+        let image = claude(&registry.image);
+        let store = empty_store(&dir, &registry.image);
+        let outside = dir.path().join("outside");
+        let partial = store_dir(&dir, 0o755).join(".partial");
+        std::fs::create_dir(&partial).unwrap();
+        std::fs::set_permissions(&partial, PermissionsExt::from_mode(0o755)).unwrap();
+        let lock = partial.join("20261228T120000Z-0123456789abcdef.lock");
+        if kind == "link" {
+            std::os::unix::fs::symlink(&outside, lock).unwrap();
+        } else {
+            assert!(Command::new("mkfifo").arg(lock).status().unwrap().success());
+        }
+
+        let error = store.fetch(&image, &registry).unwrap_err();
+
+        assert!(
+            matches!(error, StoreError::Unusable { .. }),
+            "{kind}: {error:?}"
+        );
+        assert!(!outside.exists(), "{kind}");
+    }
 }
 
 #[test]

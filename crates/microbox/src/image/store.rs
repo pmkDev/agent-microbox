@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -177,9 +178,12 @@ impl ImageStore {
         if entry.exists() && self.check(image).is_ok() {
             return Ok(Fetched::Present);
         }
-        std::fs::create_dir_all(&self.dir).map_err(unusable)?;
         let partial = self.dir.join(PARTIAL);
-        remove_abandoned_downloads(&partial).map_err(unusable)?;
+        // Not at `.partial`: a link there would lead outside the store.
+        for (dir, flags) in [(&self.dir, OFlags::empty()), (&partial, OFlags::NOFOLLOW)] {
+            writable_by_caller_only(dir, flags).map_err(unusable)?;
+        }
+        remove_abandoned_below(&partial).map_err(unusable)?;
         let scratch = Scratch::create(&partial, &RunId::generate()).map_err(unusable)?;
         // A store of its own, so that the new image is checked before anyone can see it here.
         let staged = Self::with_cosign(scratch.dir(), &self.cosign);
@@ -415,20 +419,30 @@ fn open_blob<'a>(dir: &Path, digest: &'a str) -> Result<(&'a str, File), String>
     Ok((hex, file))
 }
 
-/// Removes what killed fetches left in `partial`, through the open directory: a link in its place,
-/// also one put there meanwhile, must not turn the cleanup against other files of the caller.
-fn remove_abandoned_downloads(partial: &Path) -> io::Result<()> {
-    match open_dir(CWD, partial) {
-        Ok(dir) => remove_abandoned_below(Path::new(&format!("/proc/self/fd/{}", dir.as_raw_fd()))),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    }
+/// Creates `dir` if it is missing, and fails if another user could change what is in it. A fetch
+/// writes, renames and deletes below it by path, and cosign follows links there: whoever can put
+/// one in place would turn that against other files of the caller.
+fn writable_by_caller_only(dir: &Path, flags: OFlags) -> io::Result<()> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o755)
+        .create(dir)?;
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | flags;
+    let stat = rustix::fs::fstat(rustix::fs::open(dir, flags, Mode::empty())?)?;
+    let others = Mode::WGRP | Mode::WOTH;
+    let problem = if stat.st_uid != rustix::process::geteuid().as_raw() {
+        "belongs to another user"
+    } else if Mode::from_raw_mode(stat.st_mode).intersects(others) {
+        "can be written by other users; `chmod go-w` it"
+    } else {
+        return Ok(());
+    };
+    Err(io::Error::other(format!("{} {problem}", dir.display())))
 }
 
 /// Lets every user read the new entry `dir`: cosign writes layers for its own user only, and the
-/// one who fills a store need not be the one who runs boxes. An image is public. Who else can
-/// write to the store must not turn this against other files of the caller, so it goes through
-/// open files and never through a link of either kind.
+/// one who fills a store need not be the one who runs boxes. An image is public. It goes through
+/// open files and never through a link of either kind, so it reaches no other file of the caller.
 fn make_readable(dir: &Path) -> io::Result<()> {
     each_file(&open_dir(CWD, dir)?, &|file, stat| {
         let is_dir = FileType::from_raw_mode(stat.st_mode) == FileType::Directory;
