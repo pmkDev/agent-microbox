@@ -2,7 +2,7 @@
 
 microbox copies only [toolchain bundles](../images/README.md#toolchain-bundles) into a box that are pinned in its binary and signed by one identity (INV-04). A company that needs another toolchain, Java for example, builds its own microbox from a fork: with its bundles pinned and its own identity as the signer. The published release cannot be extended, and no option, variable or policy brings a bundle ([ADR-0015](adr/0015-own-toolchains-by-own-build.md)).
 
-The example is the company `acme`, which adds Java 21.
+The example is the company `acme`, which adds Java 21. Steps 2 to 5 were followed once like this, on 2026-12-28 with v0.3.0, in [a trial repository](https://github.com/pmkDev/agent-microbox-toolchain-trial): [the change](https://github.com/pmkDev/agent-microbox-toolchain-trial/pull/1), [the pins](https://github.com/pmkDev/agent-microbox-toolchain-trial/pull/2).
 
 ## What you take on
 
