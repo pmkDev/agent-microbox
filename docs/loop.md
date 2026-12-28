@@ -13,7 +13,7 @@ Hostnames only, never wildcards, IPs or `all` (INV-10); a denial that names only
 
 ## The first loop
 
-Two real tasks, one decision of each kind. The workflow's logs expire, so what they showed is recorded here.
+Two real tasks: one hostname allowed, two rejected. The workflow's logs expire, so what they showed is recorded here.
 
 ### Allowed: `registry.npmjs.org`
 
@@ -40,4 +40,4 @@ job-radar's runs asked for nothing that had to be refused. The rejections come f
 | `pypi.org` | the agent ran pyright | Rejected. The packages that the lockfiles name are already in the box, checked against their hashes. With the index open, an agent could install anything else, and the index would receive what a box sends it. |
 | `github.com` | the agent ran a test that needs a download | Rejected. Anyone can publish on GitHub and read there what others send, so the hostname is far wider than one download. AMP leaves the tests that need such a download [out of a box's checks](https://github.com/pmkDev/agent-microbox-platform/blob/main/docs/own-repository.md#what-the-checks-leave-out); its CI runs them. |
 
-The task did not need either: the patch passed all seven checks and was merged after a review and two more commits. A box of AMP is offline on purpose ([AMP's ADR-0020](https://github.com/pmkDev/agent-microbox-platform/blob/main/docs/adr/0020-package-fetch.md)), and AMP refuses a repository that opens a hostname itself ([ADR-0018](https://github.com/pmkDev/agent-microbox-platform/blob/main/docs/adr/0018-repository-config.md#amendment-2026-12-25-a-repository-has-no-hooks-and-opens-no-hosts)). So these rejections are written down here and not, as in step 3, in that repository's `.microbox.toml`.
+The task did not need either: the patch passed all seven checks and was merged after a review and two more commits. A box of AMP is offline on purpose ([AMP's ADR-0020](https://github.com/pmkDev/agent-microbox-platform/blob/main/docs/adr/0020-package-fetch.md)), and AMP refuses a repository that opens a hostname itself ([ADR-0018](https://github.com/pmkDev/agent-microbox-platform/blob/main/docs/adr/0018-repository-config.md#amendment-2026-12-25-a-repository-has-no-hooks-and-opens-no-hosts)). That repository has no `.microbox.toml` to hold the comment of step 3, so the rejections are written down here.
