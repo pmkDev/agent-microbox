@@ -44,7 +44,7 @@ What every bundle keeps to:
 
 A digest exists only after a publish on `main`, so this takes two tickets, each with its own pull request:
 
-1. **Ticket "add":** add the directory and its name to the matrix of `toolchains` and of `publish-toolchains` in `images.yml` (an L1 test compares them). Review: the source is an official image pinned by digest or a download checked against a pinned hash; nothing is fetched at run time; the list of libraries is what the tools need; the scan is clean.
+1. **Ticket "add":** add the directory and its name to the matrix of `toolchains` and of `publish-toolchains` in `images.yml` (an L1 test compares them). A lockfile of its project goes into [`.amp.toml`](../.amp.toml). Review: the source is an official image pinned by digest or a download checked against a pinned hash; nothing is fetched at run time; the list of libraries is what the tools need; the scan is clean.
 2. **After the merge** `images.yml` publishes and signs the bundle and writes its digest to the job summary. A new package on GHCR starts out private: the maintainer makes it public once, or no host can fetch it.
 3. **Ticket "pin", blocked by the first:** add the line from the job summary to [`toolchain-digests.json`](toolchain-digests.json). Review: the digest is the one of the job summary, and `cosign verify` accepts it with the identity [below](#release), and the L2 test of the published bundles runs it in a box: add it to `PUBLISHED` in `crates/microbox-microsandbox/tests/support/published.rs`, or an L1 test fails. The file has a single `commit`: the publish run whose digests were added last, so set it to yours. An older pin, such as Python's, can come from another run, so the job summary of the run at `commit` can show a different digest for it.
 
@@ -115,7 +115,7 @@ Few pull requests are open at a time: a new one that waits for a review opens on
 |---|---|---|
 | Debian, Rust and Node images (`FROM` lines of `base/` and `claude/`) | Tag and digest | Review Rust and major versions. A new Rust for `base/` needs its toolchain bundle first ([why](../docs/amp.md#versions)), so it arrives only after a tick in the dependency dashboard. A new Debian release (after trixie) is never proposed. |
 | `CLAUDE_CODE_VERSION` | The new version | Nothing for a minor or patch version. The build fails if the installed version differs from the pin. |
-| Images of a toolchain bundle | Only a new digest behind the same version, and new versions of the Rust bundle's second image, which only supplies Debian packages | Review. A new toolchain version is a ticket: [Adding a bundle or a version](#adding-a-bundle-or-a-version). |
+| Images of a toolchain bundle | Only a new digest behind the same version, and new versions of the second image of `rust-1.97`, which only supplies Debian packages | Review. A new toolchain version is a ticket: [Adding a bundle or a version](#adding-a-bundle-or-a-version). |
 | Files checked with `ADD --checksum` (patchelf, npm, TypeScript, rustfmt, clippy) | Nothing | Raise version and hash by hand. |
 | Grype in `toolchains/scan.sh` | The new version | Update `grype_sha256`, or the scan fails. |
 | Crates | One pull request for all minor and patch versions: `Cargo.toml` and `Cargo.lock`, for a crate the process recorder also uses in both workspaces | Review. A test fails when the two lock files disagree and says how to repair it. |

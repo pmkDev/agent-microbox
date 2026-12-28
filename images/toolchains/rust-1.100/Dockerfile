@@ -6,7 +6,7 @@
 # rust:1.100.1-slim-trixie (multi-arch index digest) of 2026-12-19. The Rust toolchain comes from
 # it, and its Debian packages: gcc, binutils and glibc's development files. Renovate raises the
 # digest behind this version. When the scan finds a vulnerability that only the image of a newer
-# Rust has fixed, take the packages from that one, as ../rust-1.97/Dockerfile does.
+# Rust has fixed, take the packages from that one, as ../rust-1.97/Dockerfile does, with its rule in renovate.json.
 FROM docker.io/library/rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS build
 
 # What the bundle is called in images/toolchain-digests.json. The build fails unless the
