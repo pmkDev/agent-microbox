@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 #[test]
 fn no_option_names_a_bundle_a_list_of_bundles_or_a_signer() {
     // Every option that the command line knows. `--toolchain` takes a name and an exact version,
-    // no image (`cli.rs`), and `--store` a directory whose bundles pass the same checks against the
-    // pins of this build (`image_store.rs`). A new option belongs here only if it cannot bring a toolchain into a
-    // box.
+    // no image (`cli.rs`). `--store` takes a directory, whose bundles pass the same checks against
+    // the pins of this build (`image_store.rs`). A new option belongs here only if it cannot bring
+    // a toolchain into a box.
     let sources = sources();
     let options: BTreeSet<&str> = sources
         .iter()

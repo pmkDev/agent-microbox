@@ -10,7 +10,7 @@ The [spec for repository runs](https://github.com/pmkDev/agent-microbox-platform
 ## Decision
 
 - **A company builds its own microbox from a fork.** There it changes the signature identity to its own repository's, adds its bundles, publishes and pins them. The path is documented in [own-toolchains.md](../own-toolchains.md).
-- **The CLI gets nothing new:** no option, no environment variable, no file on the host and no policy key names a bundle, a list of bundles or a signer. The image store of [ADR-0015](0015-image-store.md) only holds what the build pins. INV-02 and INV-04 stay as they are. In a fork, "this repository" in them is the fork.
+- **The CLI gets nothing new:** no option, no environment variable, no file on the host and no policy key names a bundle, a list of bundles or a signer. From the image store of [ADR-0015](0015-image-store.md), a run takes only what the build pins. INV-02 and INV-04 stay as they are. In a fork, "this repository" in them is the fork.
 - **One identity for everything.** A company's build accepts only what the company signed, so its fork also builds the agent images and the bundles it keeps from here.
 
 ## Consequences
