@@ -81,9 +81,9 @@ fn sources() -> Vec<(String, String)> {
 #[test]
 fn the_environment_has_no_say_in_which_bundles_are_allowed() {
     // Every place that reads the environment, when microbox runs or when it is built: whether this
-    // is CI, the state directory, what a child process keeps, and the snapshot in which policy
-    // secrets are looked up (`env`, and `vars` inside it). A new one belongs here only if it cannot
-    // bring a toolchain into a box.
+    // is CI, the state directory, what a child process keeps, where the lock for signature checks
+    // lies, and the snapshot in which policy secrets are looked up (`env`, and `vars` inside it).
+    // A new one belongs here only if it cannot bring a toolchain into a box.
     let calls = [
         "env::var",
         "env::{",
@@ -120,6 +120,7 @@ fn the_environment_has_no_say_in_which_bundles_are_allowed() {
             "microbox-cli/src/main.rs: non_empty(\"HOME\")",
             "microbox-cli/src/main.rs: non_empty(\"XDG_STATE_HOME\")",
             "microbox/src/child_env.rs: env::var_os(key)",
+            "microbox/src/image/cosign.rs: env::var_os(\"HOME\")",
             "microbox/src/secrets.rs: env.take(var)",
             "microbox/src/secrets/env.rs: env::vars()",
             "microbox/src/secrets/env.rs: self.vars)",

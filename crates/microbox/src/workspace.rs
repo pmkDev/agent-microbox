@@ -12,15 +12,16 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::patch::ValidatedPatch;
+use crate::shared_lock::lock_within;
 use crate::tar::{BLOCK, Entry, EntryKind, header_for, padding};
 
 /// A failure while preparing, archiving, removing or applying to a checkout.
@@ -304,9 +305,6 @@ const WORKTREES_LOCK: &str = "microbox-worktrees.lock";
 /// How long a run waits for its turn. A turn takes milliseconds, so whoever needs longer hangs.
 const WORKTREES_LOCK_WAIT: Duration = Duration::from_secs(10);
 
-/// How often a waiting run tries again.
-const WORKTREES_LOCK_TICK: Duration = Duration::from_millis(10);
-
 /// One run's turn at the `git worktree` commands of a repository. Other runs, in this or
 /// another process, wait until it is dropped.
 ///
@@ -346,44 +344,6 @@ impl Turn {
             (e, _) => e,
         })
     }
-}
-
-fn lock_within(path: &Path, wait: Duration) -> io::Result<File> {
-    let file = open_lock_file(path)?;
-    let deadline = Instant::now() + wait;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(WORKTREES_LOCK_TICK);
-            }
-            Err(TryLockError::WouldBlock) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!("another run still holds it after {} s", wait.as_secs()),
-                ));
-            }
-            Err(TryLockError::Error(e)) => return Err(e),
-        }
-    }
-}
-
-/// Creates the lock file, or opens the one that is there. Opens nothing but a regular file: a
-/// FIFO would block, and a symlink leads elsewhere.
-fn open_lock_file(path: &Path) -> io::Result<File> {
-    match OpenOptions::new().write(true).create_new(true).open(path) {
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-        created => return created,
-    }
-    if !path.symlink_metadata()?.is_file() {
-        return Err(io::Error::other("not a regular file"));
-    }
-    // Another user's file may be read-only for this one, which is enough for a lock on a local
-    // file system. NFS wants it writable, so that comes first.
-    OpenOptions::new()
-        .write(true)
-        .open(path)
-        .or_else(|_| File::open(path))
 }
 
 /// The directory whose files are tracked by the repository at `path`, a checkout or a git
