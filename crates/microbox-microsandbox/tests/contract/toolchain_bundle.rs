@@ -155,6 +155,7 @@ fn run_with(toolchains: Vec<Toolchain>, pinned: PinnedToolchains, task: &str) ->
                 choice: ImageChoice::Pinned("microbox-base".to_owned()),
                 pinned: PinnedImages::builtin().unwrap(),
                 verifier: Arc::new(verifier()),
+                store: None,
                 ci: true,
             },
             toolchains: supply,

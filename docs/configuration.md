@@ -316,9 +316,9 @@ Part of the public interface: numbers never change, new codes are only added. `-
 | 6 | `patch_rejected` | The patch from the box broke a patch rule (INV-32). A `patch_rejected` event names reason and paths; no patch file is written. |
 | 7 | `agent_failed` | The agent inside the box exited non-zero; the exit code is in `error`. No patch is collected. In a box with a [host service](#host-service), 125 is also what the process recorder exits with when it could not record the run; the agent's own exit code can be 125 too. |
 | 8 | `hook_blocked` | A `pre_start` hook blocked the start (exit 2), failed (any other exit, signal, spawn failure) or timed out (INV-13). No box was started. |
-| 9 | `image_rejected` | The image was refused (INV-02): the name has no pinned digest in this build, its cosign signature identity is not this repository's `images.yml` on `main` (unsigned, wrongly signed, `cosign` missing or failing), or `--dev-image` was given while `CI` is set. An `image_rejected` event names the image and the reason. No box was started. |
+| 9 | `image_rejected` | The image was refused (INV-02): the name has no pinned digest in this build, its cosign signature identity is not this repository's `images.yml` on `main` (unsigned, wrongly signed, `cosign` missing or failing), it is missing or changed in the [image store](#image-store), or `--dev-image` was given while `CI` is set. An `image_rejected` event names the image and the reason. No box was started. |
 | 10 | `login_state_found` | Agent login state was found (INV-24): in the workspace copy or the [packages folder](#prepared-packages) (no box was started) or in the image (the box was destroyed before the workspace was copied in and before the agent ran). A `login_state_found` event names location and paths. |
-| 11 | `toolchain_rejected` | A toolchain was refused (INV-04): its version has no pinned bundle in this build (the error lists the available ones), or its bundle has a wrong signature identity or digest, or cannot be fetched. A `toolchain_rejected` event names the toolchain and the reason. No box was started. |
+| 11 | `toolchain_rejected` | A toolchain was refused (INV-04): its version has no pinned bundle in this build (the error lists the available ones), or its bundle has a wrong signature identity or digest, or cannot be fetched or is not in the image store. A `toolchain_rejected` event names the toolchain and the reason. No box was started. |
 | 12 | `packages_rejected` | The [packages folder](#prepared-packages) was refused (INV-05): it is missing or not a directory, it holds a link or a special file, it changed while it was copied, or it is larger than `packages_bytes`. A `packages_rejected` event names the entry and the reason. No box was started. |
 
 ### Login state
@@ -338,7 +338,8 @@ The **workspace copy** (the clean worktree of the base commit; its top-level `.g
 microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>]
              [--keepassxc-db <file>] [--secret-source <NAME>=<source>]... [--state-dir <dir>]
              [--image <name> | --dev-image <reference>]
-             [--toolchain <name>@<version>]... [--packages <folder>] [--json]
+             [--toolchain <name>@<version>]... [--packages <folder>] [--store <dir>] [--json]
+microbox fetch --store <dir> [--image <name>]... [--toolchain <name>@<version>]... [--json]
 microbox stop --all [--state-dir <dir>] [--json]
 microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
 microbox --help
@@ -361,6 +362,7 @@ microbox --help
 | `--dev-image <reference>` | Boot a local, unverified image instead (any reference, a tag is fine; same value rules). Mutually exclusive with `--image`. Prints a loud warning on stderr, tags every event of the run with `"dev_image": true`, and is refused with `image_rejected` (exit 9) whenever the `CI` environment variable is set, whatever its value (empty included). |
 | `--toolchain <name>@<version>` | Copy this toolchain into the box; repeatable, once per name. See [Toolchains](#toolchains). |
 | `--packages <folder>` | Copy this folder of packages, which you have downloaded and checked, into the box; at most once. See [Prepared packages](#prepared-packages). |
+| `--store <dir>` | Take the agent image and the toolchains from this [image store](#image-store) and nothing from the network; at most once. Not with `--dev-image`. |
 | `--json` | Print a one-line JSON summary on stdout instead of the human output (a few lines on stderr: the result, the event file, the patch file). |
 
 The `--json` summary:
@@ -372,6 +374,20 @@ The `--json` summary:
 `status` is one of `succeeded`, `policy_rejected`, `preflight_failed`, `hook_blocked`, `agent_failed`, `limit_reached`, `patch_rejected`, `image_rejected`, `login_state_found`, `toolchain_rejected`, `packages_rejected`, `internal_error`. `error` is `null` on success. `events_file` is `null` only when no event file could be created. `patch_file` is the validated patch, or `null` for an empty diff (a successful, empty result) and for every unsuccessful run. The patch is validated against the effective `patch_bytes` limit (default 1 MiB, narrowable or raisable with a `reason` in `[limits]`). The CLI only writes the patch file; it never applies it.
 
 Before a run starts its box it destroys leftovers of earlier runs (INV-23, INV-42): boxes whose run ended without destroying them (crash, kill, failed destroy), and boxes the runtime still holds host-side state for although no live process owns them (a CLI killed after the box started but before it was recorded; with microsandbox: a box runtime home `<microsandbox home>/mb/<id>` whose lock file `mb/<id>.lock` nobody holds). A leftover that cannot be destroyed, or a runtime that cannot list its leftovers, fails the run with `internal_error` before any box starts. The run's workspace worktree is removed on every exit path in the process (success, agent failure, limit, error, panic); a run holds the lock file `<worktrees dir>/<run_id>.lock` while its worktree exists, and the next run removes worktrees named like a run id whose lock nobody holds (a killed CLI) and unregisters them from the repository. Toolchain bundles a killed run was fetching (`<state-dir>/toolchains/<run_id>`) are removed the same way.
+
+### `microbox fetch`
+
+Puts pinned images and toolchain bundles into an [image store](#image-store), from which `microbox run --store` runs without network. Starts no box and needs neither KVM nor the runtime.
+
+- `--store <dir>`: required; created if missing.
+- `--image <name>`, `--toolchain <name>@<version>`: what to fetch, by the names a run uses; repeatable, at least one of them. All names are looked up before the first download.
+- `--json`: one line on stdout. `result` is `new`, or `present` when the store already held an entry that passed the checks:
+
+```json
+{"schema_version":1,"stored":[{"name":"microbox-base","image":"ghcr.io/pmkdev/microbox-base@sha256:...","result":"new"}]}
+```
+
+It ends at the first failure: 9 (`image_rejected`) or 11 (`toolchain_rejected`) for a name without a pin, a failed download or an image that does not pass the checks; 1 (`internal_error`) when the store cannot be written. What was fetched before that stays.
 
 ### `microbox stop --all`
 
@@ -393,7 +409,7 @@ Without `--json`, the events and the grouped denials are printed as text for hum
 
 ### Errors with `--json`
 
-When a command fails before it has a result of its own (arguments that do not parse, no state directory, the runtime adapter or the built-in pinned digests cannot be set up, `events` cannot find or read its event file), `--json` prints one line with the same `schema_version`, `status` (the exit code's name), `exit_code` and `error` fields on stdout, and the error on stderr:
+When a command fails before it has a result of its own (arguments that do not parse, no state directory, the runtime adapter or the built-in pinned digests cannot be set up, `fetch` fails, `events` cannot find or read its event file), `--json` prints one line with the same `schema_version`, `status` (the exit code's name), `exit_code` and `error` fields on stdout, and the error on stderr:
 
 ```json
 {"schema_version":1,"status":"usage","exit_code":2,"error":"unknown option `--bogus` for `run`"}
@@ -418,12 +434,42 @@ Every value must be pinned by lowercase `sha256` digest without a tag, and its l
 
 **Order:** a `--dev-image` in CI is refused right after the event file is created (nothing else runs). Otherwise the image is checked after preflight and loading the secrets, before leftovers are cleaned up, the `pre_start` hooks run and a box starts: the name is looked up in the pinned digests, then `cosign verify --certificate-identity <identity> --certificate-oidc-issuer <issuer> -- <repository>@<digest>` runs (no shell, fixed arguments, `cosign` from `PATH`, 120 s timeout, an empty environment plus the child allowlist `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, so proxy variables do not reach it). The image passes only when cosign exits 0 and every signature it reports is for exactly the pinned digest and, where it names them, for the expected subject and issuer. A missing `cosign`, a timeout or unreadable output fails closed. The box then boots exactly the verified `<repository>@<digest>`, never a tag. The verdict is recorded as `image_verified`, `image_unverified` (dev image) or `image_rejected`; like every event and the outcome, these pass the redactor (INV-22).
 
+### Image store
+
+Without `--store`, every run asks Sigstore and the registry and downloads what the runtime does not hold yet. With `--store <dir>`, it takes the agent image and the toolchains from that directory and starts on a host without any network ([ADR-0015](adr/0015-image-store.md)):
+
+```sh
+microbox fetch --store /srv/microbox-store --image microbox-claude --toolchain python@3.13.18   # with network
+microbox run --store /srv/microbox-store --toolchain python@3.13.18 --task "..."                # without
+```
+
+- **What it trusts:** the digests and Sigstore's keys, both compiled into the binary, and `cosign` from `PATH`. Not the store: each run checks the signature of what it takes (`cosign verify --local-image` with the identity above) and compares the manifest, the config and every layer with the pinned digest. It boots its own copy of the bytes it compared.
+- **What is refused:** an image that is missing, changed, not signed or signed by someone else, and a blob that is a link or a special file: `image_rejected` (9) before a box starts, for a toolchain `toolchain_rejected` (11). A run never falls back to the network. The runtime can also refuse a checked image that it cannot unpack (`internal_error`).
+- **Layout:** one directory `sha256-<hex>` per pinned digest, as `cosign save` writes it. A run only reads the store, which can be mounted read-only. `fetch` makes a new entry readable for every user and downloads to `.partial/` first.
+- **Upkeep:** a new microbox release can pin new digests, so fetch again with the new binary. Entries it no longer pins are never used and can be deleted; microbox deletes none.
+- **Cost:** [limits](limits.md#platform-limits).
+
+The agent's own egress is a different matter: a profile that allows hostnames still needs the network.
+
+#### Sigstore's keys
+
+`crates/microbox/src/image/sigstore-trusted-root.json` holds the public keys and certificates with which a run checks a signature without network ([ADR-0015](adr/0015-image-store.md)). It is Sigstore's own file, `targets/trusted_root.json` of [sigstore/root-signing](https://github.com/sigstore/root-signing), unchanged. Old keys stay in it with their period, so it only has to be raised when Sigstore signs with a new one. Then `microbox fetch` refuses a newly published image that `cosign verify` accepts, and the L2 test of the image store fails in the pull request that pins it.
+
+To raise it, let cosign fetch and check the file (it follows Sigstore's signed metadata), then copy it:
+
+```sh
+cosign initialize
+cp ~/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json crates/microbox/src/image/sigstore-trusted-root.json
+```
+
+Review: the same command gives the same file on the reviewer's machine.
+
 ## Toolchains
 
 A run can ask for language toolchains by name and **exact** version (INV-04, [ADR-0013](adr/0013-toolchain-bundles.md)): the caller with `--toolchain python@3.13.18`, a repository with `[toolchains.python]` in its [project policy](#project-policy-consuming-repo-microboxtoml). Without either, the box gets none. A profile has no such key.
 
 - **What is available** is pinned in `images/toolchain-digests.json`, compiled into the binary. Any other version ends the run before a box starts (`toolchain_rejected`, exit 11) and lists the available ones. Neither side can name an image, a registry or a digest.
-- **Check:** as for [images](#images), with the same signature identity. The bundle is then fetched with `cosign save` (10 min timeout), and the host compares its manifest and its layer with the pinned digest.
+- **Check:** as for [images](#images), with the same signature identity. The bundle is then fetched with `cosign save` (10 min timeout), and the host compares its manifest and its layer with the pinned digest. With `--store` both come from the [image store](#image-store).
 - **In the box:** each toolchain has its own directory `/opt/microbox/toolchains/<name>/<version>`. It belongs to root and the agent cannot change it. Its `bin` is first on `PATH`, also in login shells. Toolchains combine freely.
 - **Limits:** the copy counts towards the `setup` limit and the box disk; the download does not. Times: [limits](limits.md#platform-limits).
 

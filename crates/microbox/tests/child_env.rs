@@ -192,6 +192,7 @@ fn probe(dir: &Path) {
             choice: ImageChoice::Pinned("microbox-claude".to_owned()),
             pinned: pinned_images(),
             verifier: Arc::new(CosignVerifier::with_program(dir.join("cosign"))),
+            store: None,
             ci: false,
         },
         toolchains: support::no_toolchains(),

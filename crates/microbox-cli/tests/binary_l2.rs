@@ -1,7 +1,8 @@
 //! L2 smoke tests of the real `microbox` process on a host with KVM, the microsandbox runtime
 //! and `cosign`: one run per documented exit code that a run can end with there, each checked
 //! through its `--json` summary and event file. Fails without KVM (INV-01). The recorded
-//! run also needs `sudo` without a password and a free port 8443.
+//! run also needs `sudo` without a password and a free port 8443, the runs without network
+//! `sudo`, `unshare` and `setpriv`.
 //!
 //! Exit codes covered elsewhere: 1 (`internal_error`), 2 (`usage`) and 3 (`preflight_failed`,
 //! impossible on a KVM host with the pinned runtime) by the L1 binary tests in `tests/cli.rs`;
@@ -11,7 +12,8 @@
 //! Also here, as they need the real process: the idle limit (INV-40), the project policy from
 //! the base commit after the agent edited it (INV-11), `stop --all` of a running box (INV-41),
 //! a run recorded by the process recorder (INV-60), what the agent may do with Claude Code's
-//! managed settings, and an image download that breaks off.
+//! managed settings, an image download that breaks off, and runs from an image store on a host
+//! without network (INV-02, INV-04, ADR-0015).
 //! Run: `cargo test -p microbox-cli --features l2 --test binary_l2 -- --test-threads=1`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -23,7 +25,7 @@ mod recorded_run;
 #[path = "l2_support/registry.rs"]
 mod registry;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -487,4 +489,169 @@ fn a_run_ends_after_three_image_downloads_that_broke_off() {
     assert!(broken.len() >= 3, "{broken:?}");
     assert!(box_records(&dir).is_empty());
     assert_eq!(box_homes(), homes_before, "a box home is left behind");
+}
+
+const PYTHON: &str = "python@3.13.18";
+
+/// `microbox fetch` of [`IMAGE`] and [`PYTHON`] into `store`: what it did with each.
+fn fetch(store: &Path) -> Vec<String> {
+    let started = Instant::now();
+    let output = Command::new(env!("CARGO_BIN_EXE_microbox"))
+        .args(["fetch", "--json", "--image", IMAGE, "--toolchain", PYTHON])
+        .arg("--store")
+        .arg(store)
+        .output()
+        .unwrap();
+    println!("microbox fetch took {:?}: {output:?}", started.elapsed());
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let summary: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let stored = summary["stored"].as_array().unwrap();
+    assert_eq!(stored[0]["image"], published(IMAGE));
+    stored
+        .iter()
+        .map(|s| s["result"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// `command` in a network namespace that holds nothing but a loopback, as this user and with
+/// this process's `PATH` and `HOME`.
+fn without_network(command: &Command) -> Command {
+    let id = |flag| {
+        let output = Command::new("id").arg(flag).output().unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let mut offline = Command::new("sudo");
+    offline
+        .args(["-n", "unshare", "--net", "setpriv", "--init-groups"])
+        .args(["--reuid", &id("-u"), "--regid", &id("-g")])
+        .arg("env");
+    for name in ["PATH", "HOME", "MSB_HOME", "TMPDIR", "CI"] {
+        if let Ok(value) = std::env::var(name) {
+            offline.arg(format!("{name}={value}"));
+        }
+    }
+    offline.arg(command.get_program()).args(command.get_args());
+    if let Some(dir) = command.get_current_dir() {
+        offline.current_dir(dir);
+    }
+    offline
+}
+
+/// A run of [`IMAGE`] without network, with `extra` arguments.
+fn offline_run(dir: &Dir, repo: &Path, extra: &[&str]) -> Output {
+    let started = Instant::now();
+    let output = without_network(&microbox_command(dir, repo, IMAGE, extra))
+        .output()
+        .unwrap();
+    println!("the run without network took {:?}", started.elapsed());
+    report(extra, output)
+}
+
+#[test]
+fn a_run_from_an_image_store_needs_no_network() {
+    let dir = Dir::new("offline");
+    let store = dir.0.join("store");
+    assert_eq!(fetch(&store), ["new", "new"]);
+    assert_eq!(fetch(&store), ["present", "present"]);
+    // A run only reads the store.
+    let chmod = |mode: &str| {
+        let status = Command::new("chmod")
+            .args(["-R", mode])
+            .arg(&store)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    chmod("a-w");
+    let repo = repo(&dir, &[]);
+    let homes_before = box_homes();
+    let task = "python3 --version > README.md";
+
+    // The control: without the store, the same host cannot even check the signature.
+    let args = ["--task", task, "--toolchain", PYTHON];
+    summary(&offline_run(&dir, &repo, &args), (9, "image_rejected"));
+
+    let args = [&args[..], &["--store", store.to_str().unwrap()]].concat();
+    let output = offline_run(&dir, &repo, &args);
+
+    let summary = summary(&output, (0, "succeeded"));
+    let patch = std::fs::read_to_string(summary["patch_file"].as_str().unwrap()).unwrap();
+    assert!(patch.contains("+Python 3.13.18"), "{patch}");
+    let events = events(&summary);
+    let verified = of_type(&events, "image_verified");
+    assert_eq!(verified.len(), 1, "{events:?}");
+    assert_eq!(verified[0]["image"], published(IMAGE));
+    assert_eq!(of_type(&events, "toolchain_verified").len(), 1);
+    assert!(box_records(&dir).is_empty());
+    assert_eq!(box_homes(), homes_before, "a box home is left behind");
+    chmod("u+w");
+}
+
+#[test]
+fn a_stored_image_that_was_changed_or_is_not_signed_never_boots() {
+    let dir = Dir::new("offline-refused");
+    let store = dir.0.join("store");
+    fetch(&store);
+    let pinned = microbox::PinnedImages::builtin().unwrap();
+    let image = pinned.get(IMAGE).unwrap();
+    let toolchains = microbox::PinnedToolchains::builtin().unwrap();
+    let python = toolchains
+        .get(&microbox::Toolchain::parse(PYTHON).unwrap())
+        .unwrap();
+    let images = microbox::ImageStore::new(&store);
+    let (entry, python_entry) = (images.entry(image), images.entry(python));
+    let repo = repo(&dir, &[]);
+    let args = ["--task", "true", "--store", store.to_str().unwrap()];
+    let refused = |expected: &str| {
+        let summary = summary(&offline_run(&dir, &repo, &args), (9, "image_rejected"));
+        let events = events(&summary);
+        let rejected = of_type(&events, "image_rejected");
+        assert_eq!(rejected.len(), 1, "{events:?}");
+        let reason = rejected[0]["reason"].as_str().unwrap();
+        assert!(reason.contains(expected), "{reason}");
+        assert!(box_records(&dir).is_empty());
+    };
+    let json = |path: &Path| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    };
+    let is = |descriptor: &serde_json::Value, digest: &str| descriptor["digest"] == digest;
+
+    // One bit of one layer.
+    let blobs = entry.join("blobs/sha256");
+    let blob = |digest: &str| blobs.join(digest.strip_prefix("sha256:").unwrap());
+    let manifest = json(&blob(image.digest()));
+    let layer = blob(manifest["layers"][0]["digest"].as_str().unwrap());
+    let good = std::fs::read(&layer).unwrap();
+    let mut changed = good.clone();
+    changed[good.len() / 2] ^= 1;
+    std::fs::write(&layer, changed).unwrap();
+    refused("another content");
+    std::fs::write(&layer, good).unwrap();
+
+    // The image without its signature.
+    let index_path = entry.join("index.json");
+    let good = std::fs::read(&index_path).unwrap();
+    let mut index = json(&index_path);
+    let listed = index["manifests"].as_array_mut().unwrap();
+    let all = listed.len();
+    listed.retain(|m| is(m, image.digest()));
+    assert!(listed.len() == 1 && all > 1, "{index}");
+    std::fs::write(&index_path, index.to_string()).unwrap();
+    refused("signature");
+
+    // The image with the signature of another image of the same release.
+    let other = json(&python_entry.join("index.json"));
+    let other = other["manifests"].as_array().unwrap().iter();
+    let listed = index["manifests"].as_array_mut().unwrap();
+    listed.extend(other.filter(|m| !is(m, python.digest())).cloned());
+    std::fs::write(&index_path, index.to_string()).unwrap();
+    for blob in std::fs::read_dir(python_entry.join("blobs/sha256")).unwrap() {
+        let blob = blob.unwrap();
+        std::fs::copy(blob.path(), blobs.join(blob.file_name())).unwrap();
+    }
+    refused("signature");
+
+    // As it was, it boots: nothing else was in the way.
+    std::fs::write(&index_path, good).unwrap();
+    summary(&offline_run(&dir, &repo, &args), (0, "succeeded"));
 }

@@ -1,10 +1,12 @@
-//! Writing POSIX (ustar + pax) tar archives: the headers of the workspace and of prepared
-//! packages. Every entry belongs to 0:0 with mtime 0 and one of two file modes, so nothing of
+//! Writing POSIX (ustar + pax) tar archives: the headers of the workspace, of prepared packages
+//! and of a stored image. Every entry belongs to 0:0 with mtime 0 and one of two file modes, so nothing of
 //! the host but names, contents and the executable bit reaches a box.
 
+use std::fs::File;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 
 pub(crate) const BLOCK: usize = 512;
 /// Largest value of an 11-digit octal size field; bigger sizes go into a pax record.
@@ -19,6 +21,21 @@ pub(crate) enum EntryKind {
 pub(crate) struct Entry {
     pub(crate) rel: PathBuf,
     pub(crate) kind: EntryKind,
+}
+
+/// A new file only the CLI user could open, already without a name: nothing can replace it, and a
+/// killed run leaves no copy behind (INV-42). `name` must not exist in `dir`.
+pub(crate) fn unnamed_file(dir: &Path, name: &str) -> io::Result<File> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(name);
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    std::fs::remove_file(&path)?;
+    Ok(file)
 }
 
 /// How many zero bytes follow contents of `size` bytes.

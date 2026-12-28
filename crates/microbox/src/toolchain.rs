@@ -154,6 +154,11 @@ impl PinnedToolchains {
         Self::from_json(BUILTIN_PINNED_TOOLCHAINS)
     }
 
+    /// The pinned bundle of `toolchain`, if any.
+    pub fn get(&self, toolchain: &Toolchain) -> Option<&ImageRef> {
+        self.bundles.get(toolchain)
+    }
+
     /// The pinned toolchains, sorted.
     pub fn available(&self) -> impl Iterator<Item = &Toolchain> {
         self.bundles.keys()
@@ -258,7 +263,7 @@ impl ToolchainSupply {
         toolchains: impl Iterator<Item = &'a Toolchain>,
     ) -> Result<Vec<(Toolchain, ImageRef)>, ToolchainRejection> {
         toolchains
-            .map(|toolchain| match self.pinned.bundles.get(toolchain) {
+            .map(|toolchain| match self.pinned.get(toolchain) {
                 Some(image) => Ok((toolchain.clone(), image.clone())),
                 None => Err(ToolchainRejection::NotAvailable {
                     toolchain: toolchain.to_string(),
@@ -406,8 +411,12 @@ fn scratch_parent(state_dir: &Path) -> PathBuf {
 /// Removes what killed runs fetched: every directory whose lock file no live run holds
 /// (INV-42). Every run calls it, also one without a toolchain.
 pub(crate) fn remove_abandoned(state_dir: &Path) -> io::Result<()> {
-    let parent = scratch_parent(state_dir);
-    let entries = match std::fs::read_dir(&parent) {
+    remove_abandoned_below(&scratch_parent(state_dir))
+}
+
+/// Removes every [`Scratch`] below `parent` whose process is gone.
+pub(crate) fn remove_abandoned_below(parent: &Path) -> io::Result<()> {
+    let entries = match std::fs::read_dir(parent) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
@@ -428,15 +437,15 @@ pub(crate) fn remove_abandoned(state_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The directory a run's bundles are fetched into, owned through a lock file.
-struct Scratch {
+/// A directory something is fetched into, owned through a lock file.
+pub(crate) struct Scratch {
     dir: PathBuf,
     lock: OwnerLock,
 }
 
 impl Scratch {
     /// Creates `<parent>/<run_id>`.
-    fn create(parent: &Path, run_id: &RunId) -> io::Result<Self> {
+    pub(crate) fn create(parent: &Path, run_id: &RunId) -> io::Result<Self> {
         private_dir(parent)?;
         let lock = OwnerLock::create(&parent.join(format!("{run_id}.lock")))?;
         let dir = parent.join(run_id.as_str());
@@ -444,7 +453,11 @@ impl Scratch {
         Ok(Self { dir, lock })
     }
 
-    fn remove(self) -> io::Result<()> {
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub(crate) fn remove(self) -> io::Result<()> {
         match std::fs::remove_dir_all(&self.dir) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => self.lock.release(),

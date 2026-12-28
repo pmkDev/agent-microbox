@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::events::{Event, EventLog, RunId, RuntimeLogParser};
 use crate::hooks::{self, HookCommand, HookKind, Verdict};
-use crate::image::{BootImage, ImageRejection, ImageRequest, SIGNATURE_IDENTITY};
+use crate::image::{BootImage, ImageRejection, ImageRequest, ResolveError, SIGNATURE_IDENTITY};
 use crate::lifecycle::{self, Ended, RunningBox, Slot};
 use crate::limits::{LimitKind, Limits};
 use crate::login_state::{self, LoginStateLocation};
@@ -150,7 +150,7 @@ pub fn run(mut request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome 
         };
         redactor = Redactor::new(&secrets);
         log.set_redactor(redactor.clone());
-        let image = match verify_image(&request.image, &mut log) {
+        let image = match verify_image(&request, &run_id, &mut log) {
             Ok(image) => image,
             Err(status) => break 'status status,
         };
@@ -211,13 +211,24 @@ pub fn run(mut request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome 
 /// Resolves the image to boot (INV-02) and records the verdict: `image_verified` for a pinned
 /// image whose signature identity checked out, `image_unverified` for a `--dev-image`,
 /// `image_rejected` otherwise.
-fn verify_image(image: &ImageRequest, log: &mut EventLog) -> Result<BootImage, RunStatus> {
-    let boot = match image.resolve() {
+fn verify_image(
+    request: &RunRequest,
+    run_id: &RunId,
+    log: &mut EventLog,
+) -> Result<BootImage, RunStatus> {
+    let image = &request.image;
+    let boot = match image.resolve(&request.state_dir, run_id) {
         Ok(boot) => boot,
-        Err(rejection) => return Err(record_image_rejection(log, image, rejection)),
+        Err(ResolveError::Rejected(rejection)) => {
+            return Err(record_image_rejection(log, image, rejection));
+        }
+        Err(ResolveError::Host(e)) => return Err(RunStatus::InternalError(e)),
     };
     let event = match &boot {
-        BootImage::Verified(verified) => Event::ImageVerified {
+        BootImage::Verified(verified)
+        | BootImage::Stored {
+            image: verified, ..
+        } => Event::ImageVerified {
             image: verified.to_string(),
             identity: SIGNATURE_IDENTITY.identity(),
             issuer: SIGNATURE_IDENTITY.issuer(),

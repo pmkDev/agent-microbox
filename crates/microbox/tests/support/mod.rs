@@ -615,6 +615,7 @@ pub fn image_request(verifier: Arc<dyn ImageVerifier>) -> ImageRequest {
         choice: ImageChoice::Pinned("microbox-claude".to_owned()),
         pinned: pinned_images(),
         verifier,
+        store: None,
         ci: false,
     }
 }
