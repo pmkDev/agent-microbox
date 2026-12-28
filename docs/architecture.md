@@ -223,6 +223,8 @@ The image contains only the CLI. Where it runs, the consumer provides KVM, the m
 
 Not a test: `.github/workflows/deny.yml` runs cargo-deny on every pull request, on every push to `main` and daily, for the workspace and for `images/base/recorder`. It fails for a crate with a known vulnerability or unsound code, a yanked one, one under a licence that `deny.toml` does not allow, and one that does not come from crates.io. An exception stands in `deny.toml` with its reason. A new advisory can turn a pull request red that has nothing to do with it.
 
+Not tests either: zizmor and CodeQL look for security holes on every pull request, on `main` and once a week (`.github/workflows/code-scanning.yml`).
+
 Not a test either: the deny-by-default loop on a real task of another repository runs through `.github/workflows/loop.yml` (manual dispatch on `main`, environment `e2e`); see [loop.md](loop.md), which also records [the first loop](loop.md#the-first-loop).
 
 ## Milestones
