@@ -1,0 +1,18 @@
+Third-party software in microbox
+
+The program `microbox` contains the Rust crates below, unchanged. The source of each is on
+crates.io, at the address next to its name. For a crate under the Mozilla Public License 2.0
+(MPL-2.0), that is where you get its source code form.
+
+{{#each licenses}}
+================================================================================
+{{{name}}} ({{{id}}})
+
+Used by:
+{{#each used_by}}
+  {{{crate.name}}} {{{crate.version}}}  https://crates.io/crates/{{{crate.name}}}/{{{crate.version}}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

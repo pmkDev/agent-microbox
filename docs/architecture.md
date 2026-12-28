@@ -205,7 +205,7 @@ Box start contract: images start as root; `/usr/local/bin/microbox-entrypoint` a
 
 ### Distribution
 
-The CLI itself ships as the CLI image `ghcr.io/pmkdev/microbox-cli`: `FROM scratch` with only `/usr/local/bin/microbox` (linux x86_64, needs glibc >= 2.39 and `libgcc_s` in the consumer's image), a carrier for consumers that copy the binary into their own image, pinned by digest. `.github/workflows/release.yml` publishes it for a tag `vX.Y.Z` on a commit of `main` that matches the workspace version: the binary is compiled in a read-only job; a separate job packages those exact bytes, pushes, attaches SBOM (from `Cargo.lock`) and provenance attestations and signs keyless with cosign (GitHub OIDC, no secret); the GitHub release notes record the digest. Manual dispatch is a dry run. Consumers verify it as the CLI verifies agent images, with the identity of the release workflow on the tag:
+The CLI itself ships as the CLI image `ghcr.io/pmkdev/microbox-cli`: `FROM scratch` with `/usr/local/bin/microbox` (linux x86_64, needs glibc >= 2.39 and `libgcc_s` in the consumer's image) and the licences of the third-party crates in it, a carrier for consumers that copy the binary into their own image, pinned by digest. `.github/workflows/release.yml` publishes it for a tag `vX.Y.Z` on a commit of `main` that matches the workspace version: the binary is compiled in a read-only job; a separate job packages those exact bytes, pushes, attaches SBOM (from `Cargo.lock`) and provenance attestations and signs keyless with cosign (GitHub OIDC, no secret); the GitHub release notes record the digest. Manual dispatch is a dry run. Consumers verify it as the CLI verifies agent images, with the identity of the release workflow on the tag:
 
 ```sh
 cosign verify ghcr.io/pmkdev/microbox-cli@sha256:<digest> \
@@ -213,7 +213,7 @@ cosign verify ghcr.io/pmkdev/microbox-cli@sha256:<digest> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-The image contains only the CLI. Where it runs, the consumer provides KVM, the microsandbox runtime `msb` 0.8.4 (INV-03), `cosign` (3.1.6 or newer for `--store`) and `git`. The agent image digests (`images/image-digests.json` at the tag) are compiled into the binary, so a release also fixes which agent images it boots. Details: [images/README.md](../images/README.md#cli-image).
+The image contains only the CLI and those licences. Where it runs, the consumer provides KVM, the microsandbox runtime `msb` 0.8.4 (INV-03), `cosign` (3.1.6 or newer for `--store`) and `git`. The agent image digests (`images/image-digests.json` at the tag) are compiled into the binary, so a release also fixes which agent images it boots. Details: [images/README.md](../images/README.md#cli-image).
 
 ## Tests
 

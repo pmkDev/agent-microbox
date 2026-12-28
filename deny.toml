@@ -21,7 +21,7 @@ ignore = [
 
 [licenses]
 # Permissive licences: they fit distributing microbox under Apache-2.0. Any other licence needs an
-# exception for the one crate that has it.
+# exception for the one crate that has it. images/cli/about.toml repeats both lists.
 allow = [
     "Apache-2.0",                     # our own
     "Apache-2.0 WITH LLVM-exception", # Apache-2.0 with fewer conditions

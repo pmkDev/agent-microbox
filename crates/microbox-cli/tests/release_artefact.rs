@@ -1,7 +1,8 @@
 //! L1 checks of the supply chain around the published images and the CLI image (ADR-0008,
 //! ticket #28): every Dockerfile builds only from images pinned by digest, the CLI image holds
-//! only the binary, every workflow action is pinned by commit, the release workflow keeps its
-//! write permissions to one job each, and the signature identity consumers verify is documented.
+//! only the binary and its third-party licences, every workflow action is pinned by commit, the
+//! release workflow keeps its write permissions to one job each, and the signature identity
+//! consumers verify is documented.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -132,19 +133,47 @@ fn every_dockerfile_builds_only_from_pinned_digests() {
 }
 
 #[test]
-fn the_cli_image_holds_only_the_binary() {
+fn the_cli_image_holds_only_the_binary_and_its_licences() {
     let instructions = instructions(&read(CLI_DOCKERFILE));
     let keywords: Vec<String> = instructions.iter().map(|i| keyword(i)).collect();
     assert_eq!(
         keywords,
-        ["FROM", "COPY"],
-        "{CLI_DOCKERFILE} must be FROM scratch plus one COPY: {instructions:?}"
+        ["FROM", "COPY", "COPY"],
+        "{CLI_DOCKERFILE} must be FROM scratch plus two COPY: {instructions:?}"
     );
     assert_eq!(instructions[0], "FROM scratch");
     assert_eq!(
         instructions[1],
         "COPY --chmod=0755 microbox /usr/local/bin/microbox"
     );
+    assert_eq!(
+        instructions[2],
+        "COPY --chmod=0644 THIRD-PARTY-LICENSES.txt \
+         /usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt"
+    );
+}
+
+/// A licence that a pull request may bring in (`deny.toml`) must not stop the release, which
+/// writes the notices with `images/cli/about.toml`.
+#[test]
+fn the_licence_notices_allow_what_cargo_deny_allows() {
+    let deny: toml::Value = toml::from_str(&read("deny.toml")).unwrap();
+    let mut about: toml::Table = toml::from_str(&read("images/cli/about.toml")).unwrap();
+    assert_eq!(about.remove("accepted").unwrap(), deny["licenses"]["allow"]);
+
+    let mut denied: Vec<(String, toml::Value)> = deny["licenses"]["exceptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["crate"].as_str().unwrap().to_owned(), e["allow"].clone()))
+        .collect();
+    denied.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut allowed: Vec<(String, toml::Value)> = about
+        .into_iter()
+        .filter_map(|(name, value)| Some((name, value.get("accepted")?.clone())))
+        .collect();
+    allowed.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(allowed, denied);
 }
 
 #[test]

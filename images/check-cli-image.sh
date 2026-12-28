@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# The CLI image (images/cli) holds the `microbox` binary and nothing else.
+# The CLI image (images/cli) holds the `microbox` binary, its third-party licences and nothing else.
 #
 # Usage: images/check-cli-image.sh <image-ref> <sha256-of-binary>
 #
 # Saves the image on the host and lists every layer from the outside: the only
-# non-directory entry may be usr/local/bin/microbox, it must be executable, and
-# its sha256 must equal the binary the build job produced. Fails (exit 1) on any
+# non-directory entries may be usr/local/bin/microbox and the licences. The binary
+# must be executable and its sha256 must equal the binary the build job produced. Fails (exit 1) on any
 # other content. Exit 2: usage or tooling error.
 set -euo pipefail
 
@@ -16,6 +16,7 @@ fi
 image="$1"
 want_sha="$2"
 binary="usr/local/bin/microbox"
+licences="usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -31,8 +32,8 @@ while IFS= read -r layer; do
         | sed -e 's|^\./||' >> "$work/files"
 done < <(jq -r '.[0].Layers[]' "$work/img/manifest.json")
 
-if [ "$(cat "$work/files")" != "$binary" ]; then
-    echo "CLI image $image must hold only $binary, found:" >&2
+if [ "$(sort "$work/files")" != "$(printf '%s\n' "$binary" "$licences")" ]; then
+    echo "CLI image $image must hold only $binary and $licences, found:" >&2
     sed 's/^/  /' "$work/files" >&2
     exit 1
 fi
@@ -52,4 +53,4 @@ if [ "$got_sha" != "$want_sha" ]; then
     echo "$binary in $image has sha256 $got_sha, expected $want_sha" >&2
     exit 1
 fi
-echo "CLI image $image holds only $binary (sha256 $got_sha)"
+echo "CLI image $image holds only $binary (sha256 $got_sha) and $licences"

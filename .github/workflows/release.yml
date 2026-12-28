@@ -1,6 +1,6 @@
 # CLI release (ticket #28, ADR-0008): on a version tag `v*` whose commit is on
 # `main`, build the `microbox` binary (linux x86_64), package it as the CLI image
-# ghcr.io/pmkdev/microbox-cli (FROM scratch, the binary only), push it, attach
+# ghcr.io/pmkdev/microbox-cli (FROM scratch, the binary and its licences), push it, attach
 # SBOM and provenance attestations, sign it keyless with cosign (GitHub OIDC), and
 # publish a GitHub release whose notes record the digest.
 #
@@ -32,6 +32,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   IMAGE: ghcr.io/pmkdev/microbox-cli
+  # renovate: datasource=crate depName=cargo-about
+  CARGO_ABOUT_VERSION: "0.9.3"
 
 jobs:
   build:
@@ -111,7 +113,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # The SBOM lists the Rust crates of Cargo.lock: the binary has no package
-      # metadata of its own and the image holds nothing else. It is a superset
+      # metadata of its own and the image holds no other program. It is a superset
       # (dev-dependencies included).
       - name: SBOM
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
@@ -122,17 +124,26 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
 
+      # The licence texts of the crates compiled into the binary, and where the source of each is
+      # (images/cli/about.toml). A crate whose licence is not allowed or not found fails the step.
+      - name: Third-party licences
+        run: |
+          set -euo pipefail
+          cargo install --locked cargo-about --version "$CARGO_ABOUT_VERSION" --features cli
+          cargo about generate --locked --fail --manifest-path crates/microbox-cli/Cargo.toml \
+            --config images/cli/about.toml --output-file dist/THIRD-PARTY-LICENSES.txt images/cli/about.hbs
+
       - name: Build and check the CLI image (not pushed)
         env:
           SHA256: ${{ steps.binary.outputs.sha256 }}
         run: |
           set -euo pipefail
           ctx="$(mktemp -d)"
-          cp dist/microbox "$ctx/microbox"
+          cp dist/microbox dist/THIRD-PARTY-LICENSES.txt "$ctx/"
           docker build --provenance=false --sbom=false -f images/cli/Dockerfile -t microbox-cli:ci "$ctx"
           images/check-cli-image.sh microbox-cli:ci "$SHA256"
 
-      - name: Keep the binary and the SBOM for publish
+      - name: Keep the binary, the licences and the SBOM for publish
         if: steps.version.outputs.release == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -187,7 +198,7 @@ jobs:
         run: |
           set -euo pipefail
           ctx="$(mktemp -d)"
-          cp dist/microbox "$ctx/microbox"
+          cp dist/microbox dist/THIRD-PARTY-LICENSES.txt "$ctx/"
           docker build --provenance=false --sbom=false \
             --label "org.opencontainers.image.source=$SOURCE" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
@@ -253,6 +264,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: microbox-cli
+          path: dist
+
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -264,13 +280,15 @@ jobs:
             echo
             echo "\`$REF\`"
             echo
-            echo "Contains only \`/usr/local/bin/microbox\` (linux x86_64, sha256 \`$SHA256\`, needs glibc >= $GLIBC and libgcc_s, built with $RUSTC). Not runnable on its own: copy the binary into your image."
+            echo "Contains the program \`/usr/local/bin/microbox\` (linux x86_64, sha256 \`$SHA256\`, needs glibc >= $GLIBC and libgcc_s, built with $RUSTC). Not runnable on its own: copy the binary into your image."
             echo
             echo '```dockerfile'
             echo "COPY --from=$IMAGE:$TAG@$DIGEST /usr/local/bin/microbox /usr/local/bin/microbox"
             echo '```'
             echo
             echo "The host or image that runs it also needs KVM, the microsandbox runtime \`msb\` 0.8.4 (INV-03), \`cosign\` and \`git\`."
+            echo
+            echo "The licences of the third-party crates in the binary, and where to get their source, are in \`/usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt\` in the image and attached to this release. Pass that file on when you pass on the binary."
             echo
             echo "## Verify"
             echo
@@ -289,4 +307,4 @@ jobs:
             echo '```'
           } > notes.md
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "microbox $TAG" --notes-file notes.md
+            --title "microbox $TAG" --notes-file notes.md dist/THIRD-PARTY-LICENSES.txt
