@@ -42,6 +42,28 @@ pub fn elf(bits: u8, code: &[u8]) -> Vec<u8> {
     elf
 }
 
+/// A program that ends at once with 0, but takes the kernel some microseconds longer to start: it
+/// has as many program headers as the kernel accepts, all but the last one empty. The kernel
+/// walks through them after it last checked whether the starting process was killed.
+pub fn slow_to_start() -> Vec<u8> {
+    const EMPTY: usize = 1169;
+    // exit_group(0)
+    let mut elf = elf(64, &[0xb8, 0xe7, 0, 0, 0, 0x31, 0xff, 0x0f, 0x05]);
+    elf.splice(64..64, [0; 56 * EMPTY]);
+    elf[56..58].copy_from_slice(&(EMPTY as u16 + 1).to_le_bytes());
+    // What the empty ones moved: the entry point, and the segment's size in the file and in memory.
+    let size = elf.len() as u64;
+    let segment = 64 + 56 * EMPTY;
+    for (at, value) in [
+        (24, 0x40_0000 + size - 9),
+        (segment + 32, size),
+        (segment + 40, size),
+    ] {
+        elf[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    elf
+}
+
 /// A process whose main thread ends at once while another one sleeps for 3 seconds and then ends
 /// the process with 7:
 ///
@@ -105,8 +127,8 @@ pub fn two_exits() -> Vec<u8> {
     )
 }
 
-/// As [`two_exits`], but one thread starts `/bin/true` in place of the program, and the other
-/// calls `exit_group(7)`. Either the process ends with 7, or it goes on as `/bin/true`.
+/// As [`two_exits`], but one thread starts `./next` in place of the program, and the other calls
+/// `exit_group(7)`.
 pub fn exit_or_exec() -> Vec<u8> {
     elf(
         64,
@@ -119,8 +141,8 @@ pub fn exit_or_exec() -> Vec<u8> {
             0x57, 0x48, 0x89, 0xe6, 0x31, 0xd2, 0xb8, 0x3b, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x0f,
             0x0b, 0xf0, 0xff, 0x03, 0x83, 0x3b, 0x02, 0x75, 0xfb, 0x0f, 0x31, 0xc1, 0xe8, 0x04,
             0x25, 0xff, 0xff, 0x01, 0x00, 0xff, 0xc0, 0xff, 0xc8, 0x75, 0xfc, 0xbf, 0x07, 0x00,
-            0x00, 0x00, 0xb8, 0xe7, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x2f, 0x62, 0x69, 0x6e, 0x2f,
-            0x74, 0x72, 0x75, 0x65, 0x00,
+            0x00, 0x00, 0xb8, 0xe7, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x2e, 0x2f, 0x6e, 0x65, 0x78,
+            0x74, 0x00,
         ],
     )
 }

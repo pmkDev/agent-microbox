@@ -310,12 +310,13 @@ fn a_program_lives_until_its_last_thread_ends() {
 #[test]
 fn an_end_and_its_code_are_true_when_two_threads_race() {
     // 500 runs each. The true end is what the shell sees.
-    let files: [(&str, &[u8]); 2] = [
+    let files: [(&str, &[u8]); 3] = [
         ("two-exits", &programs::two_exits()),
         ("exit-or-exec", &programs::exit_or_exec()),
+        ("next", &programs::slow_to_start()),
     ];
     let boxed = RecordedBox::start(true, &files);
-    let task = "chmod +x two-exits exit-or-exec; for p in two-exits exit-or-exec; do i=0; \
+    let task = "chmod +x two-exits exit-or-exec next; for p in two-exits exit-or-exec; do i=0; \
                 while [ $i -lt 500 ]; do ./$p; echo $?; i=$((i+1)); done > $p.status; done";
     assert_eq!(boxed.agent(task).unwrap().exit_code, 0);
     let (starts, exits) = (boxed.records("start"), boxed.records("exit"));
@@ -323,7 +324,20 @@ fn an_end_and_its_code_are_true_when_two_threads_race() {
         let of_it = exits.iter().filter(|e| e["start"] == start["seq"]);
         of_it.map(|e| e["outcome"].clone()).collect()
     };
-    for (name, _) in files {
+    let all = boxed.receiver.records();
+    println!("the last record: {}", all.last().unwrap());
+    // What a failure has to show: the records of the processes started just before and after.
+    let around = |run: &Value| {
+        let at = starts.iter().position(|s| s["seq"] == run["seq"]).unwrap();
+        let near = &starts[at.saturating_sub(3)..starts.len().min(at + 4)];
+        let of_near = |r: &&Value| {
+            near.iter()
+                .any(|s| r["seq"] == s["seq"] || r["start"] == s["seq"])
+        };
+        let lines = all.iter().filter(of_near).map(|r| format!("\n{r}"));
+        format!("{run}, among{}", lines.collect::<String>())
+    };
+    for name in ["two-exits", "exit-or-exec"] {
         let runs = starts.iter().filter(|s| line(s) == format!("./{name}"));
         let runs: Vec<&Value> = runs.collect();
         let status = boxed.root(&format!("cat {name}.status"));
@@ -335,14 +349,14 @@ fn an_end_and_its_code_are_true_when_two_threads_race() {
             let outcomes = outcomes(run);
             if status == 0 {
                 // It went on as another program: no end of its own, and that one's parent.
-                assert!(outcomes.is_empty(), "{run} did not end: {outcomes:?}");
+                assert!(outcomes.is_empty(), "0, but an end: {}", around(run));
                 let next = starts.iter().find(|s| s["parent"] == run["seq"]).unwrap();
                 assert_eq!(
                     (line(next).as_str(), &next["replaced"]),
-                    ("/bin/true", &true.into())
+                    ("./next", &true.into())
                 );
             } else {
-                assert_eq!(outcomes.len(), 1, "{run}");
+                assert_eq!(outcomes.len(), 1, "{status}: {}", around(run));
                 let code = &outcomes[0]["code"];
                 assert!(
                     outcomes[0] == "unknown" || *code == status,
