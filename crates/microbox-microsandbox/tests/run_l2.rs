@@ -263,12 +263,12 @@ fn the_guest_sees_only_the_placeholder_and_no_value_survives_the_run() {
 /// run uses.
 const CRASH_CHILD: &str = "MICROBOX_L2_CRASH_CHILD";
 
-/// INV-23 after a crash of the CLI and the runtime at once: a run and its box are killed (SIGKILL)
-/// while the agent runs, so nothing of it cleans up. (A runtime that outlives the CLI ends the
-/// box and deletes the secret files itself.) The run's box record is removed as well, as when the CLI dies between starting the box
-/// and recording it: only the runtime's own leftover detection can find the box home then. The
-/// next run must destroy that home (with the secret value in it) and the worktree
-/// before it starts its own box.
+/// INV-23 after a crash of the CLI and the runtime at once: a run and its box are killed
+/// (SIGKILL) while the agent runs, so nothing of it cleans up. (A runtime that outlives the CLI
+/// ends the box and deletes the secret files itself.) The run's box record is removed as well, as
+/// when the CLI dies between starting the box and recording it: only the runtime's own leftover
+/// detection can find the box home then. The next run must destroy that home (with the secret
+/// value in it) and the worktree before it starts its own box.
 ///
 /// The killed run is this same test binary, started again with only this test selected and
 /// [`CRASH_CHILD`] set: in that process the test runs the doomed run instead.

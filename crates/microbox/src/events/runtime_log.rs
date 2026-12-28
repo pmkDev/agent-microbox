@@ -16,7 +16,7 @@ use std::net::{IpAddr, SocketAddr};
 use serde::Serialize;
 
 /// Two identical DNS denial lines closer together than this are one query. microsandbox 0.8.7
-/// logs every denied query twice with the same timestamp (0.8.4: a few microseconds apart);
+/// logs every denied query twice, at the same microsecond or a few later;
 /// separate queries for the same name (A and AAAA, retries) are tens of milliseconds apart.
 const DNS_DUPLICATE_WINDOW_MICROS: u64 = 1_000;
 

@@ -115,7 +115,7 @@ fn the_pinned_runtimes_lines_of_a_whole_box_yield_its_denials_and_allowed_connec
         events,
         [
             tcp("1.1.1.1", "1.1.1.1", 443, "2026-12-28T22:32:05.409690Z"),
-            // Both lines of a query carry the same timestamp in 0.8.7.
+            // Here both lines of a query carry the same timestamp.
             dns("not-allowed.example.com", "2026-12-28T22:32:59.486674Z"),
             dns(
                 "secretdata-4f2a.exfil.example.net",
