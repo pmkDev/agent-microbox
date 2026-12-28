@@ -1,8 +1,8 @@
 # CLI release (ticket #28, ADR-0008): on a version tag `v*` whose commit is on
 # `main`, build the `microbox` binary (linux x86_64), package it as the CLI image
-# ghcr.io/pmkdev/microbox-cli (FROM scratch, the binary and its licences), push it, attach
-# SBOM and provenance attestations, sign it keyless with cosign (GitHub OIDC), and
-# publish a GitHub release whose notes record the digest.
+# ghcr.io/pmkdev/microbox-cli (FROM scratch, the binary and the licences of the
+# crates in it), push it, attach SBOM and provenance attestations, sign it keyless
+# with cosign (GitHub OIDC), and publish a GitHub release whose notes record the digest.
 #
 # Consumers verify the signature identity of this workflow on the release tag:
 #   https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/<tag>
@@ -32,8 +32,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   IMAGE: ghcr.io/pmkdev/microbox-cli
-  # renovate: datasource=crate depName=cargo-about
-  CARGO_ABOUT_VERSION: "0.9.3"
 
 jobs:
   build:
@@ -125,13 +123,9 @@ jobs:
           upload-release-assets: false
 
       # The licence texts of the crates compiled into the binary, and where the source of each is
-      # (images/cli/about.toml). A crate whose licence is not allowed or not found fails the step.
+      # (the script says how). A licence that images/cli/about.toml does not allow fails the step.
       - name: Third-party licences
-        run: |
-          set -euo pipefail
-          cargo install --locked cargo-about --version "$CARGO_ABOUT_VERSION" --features cli
-          cargo about generate --locked --fail --manifest-path crates/microbox-cli/Cargo.toml \
-            --config images/cli/about.toml --output-file dist/THIRD-PARTY-LICENSES.txt images/cli/about.hbs
+        run: images/cli/third-party-licences.sh dist/THIRD-PARTY-LICENSES.txt
 
       - name: Build and check the CLI image (not pushed)
         env:
@@ -150,7 +144,7 @@ jobs:
           name: microbox-cli
           path: dist/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   # Tag pushes on main only: package, push, attest, sign. The only job with
   # id-token, packages and attestations write access. It compiles nothing.
@@ -280,15 +274,16 @@ jobs:
             echo
             echo "\`$REF\`"
             echo
-            echo "Contains the program \`/usr/local/bin/microbox\` (linux x86_64, sha256 \`$SHA256\`, needs glibc >= $GLIBC and libgcc_s, built with $RUSTC). Not runnable on its own: copy the binary into your image."
+            echo "Contains the program \`/usr/local/bin/microbox\` (linux x86_64, sha256 \`$SHA256\`, needs glibc >= $GLIBC and libgcc_s, built with $RUSTC). Not runnable on its own: copy the binary, with the licences of the crates in it, into your image."
             echo
             echo '```dockerfile'
             echo "COPY --from=$IMAGE:$TAG@$DIGEST /usr/local/bin/microbox /usr/local/bin/microbox"
+            echo "COPY --from=$IMAGE:$TAG@$DIGEST /usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt /usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt"
             echo '```'
             echo
             echo "The host or image that runs it also needs KVM, the microsandbox runtime \`msb\` 0.8.4 (INV-03), \`cosign\` and \`git\`."
             echo
-            echo "The licences of the third-party crates in the binary, and where to get their source, are in \`/usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt\` in the image and attached to this release. Pass that file on when you pass on the binary."
+            echo "The licences of the third-party crates in the binary, and where to get their source, are in \`THIRD-PARTY-LICENSES.txt\`, in the image and attached to this release. Pass that file on when you pass on the binary."
             echo
             echo "## Verify"
             echo

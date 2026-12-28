@@ -176,6 +176,23 @@ fn the_licence_notices_allow_what_cargo_deny_allows() {
     assert_eq!(allowed, denied);
 }
 
+/// The notices link the source of every crate, which MPL-2.0 asks for, and pull requests write
+/// them the same way as the release, which would otherwise be the first to fail.
+#[test]
+fn the_licence_notices_link_the_sources_and_are_tried_on_pull_requests() {
+    let template = read("images/cli/about.hbs");
+    assert!(template.contains(
+        "{{{crate.name}}} {{{crate.version}}}  \
+         https://crates.io/crates/{{{crate.name}}}/{{{crate.version}}}"
+    ));
+    for workflow in [RELEASE_WORKFLOW, ".github/workflows/deny.yml"] {
+        assert!(
+            read(workflow).contains("run: images/cli/third-party-licences.sh "),
+            "{workflow} must write the third-party licences"
+        );
+    }
+}
+
 #[test]
 fn every_workflow_action_is_pinned_by_commit() {
     let dir = workspace_root().join(".github/workflows");

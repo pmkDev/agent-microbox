@@ -2,11 +2,13 @@
 #
 # A carrier image: the `microbox` binary for linux x86_64, the licences of the
 # third-party crates in it and nothing else (no shell, no libc, no CA bundle, no
-# runtime). Consumers copy the binary into their
-# own image, pinned by digest:
+# runtime). Consumers copy both into their own image, pinned by digest:
 #
 #   COPY --from=ghcr.io/pmkdev/microbox-cli:vX.Y.Z@sha256:<digest> \
 #        /usr/local/bin/microbox /usr/local/bin/microbox
+#   COPY --from=ghcr.io/pmkdev/microbox-cli:vX.Y.Z@sha256:<digest> \
+#        /usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt \
+#        /usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt
 #
 # The binary is built by `.github/workflows/release.yml` in a job without write
 # access; the build context holds only these two files. It links glibc dynamically,

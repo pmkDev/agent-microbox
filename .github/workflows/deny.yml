@@ -22,6 +22,19 @@ env:
   CARGO_DENY_VERSION: "0.22.3"
 
 jobs:
+  # The licences that the release ships with the binary can be written: the release itself runs
+  # only on a tag, too late to learn that a new crate or a new cargo-about breaks it.
+  notices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Third-party licences of the CLI image
+        run: images/cli/third-party-licences.sh "$RUNNER_TEMP/THIRD-PARTY-LICENSES.txt"
+
   deny:
     runs-on: ubuntu-latest
     timeout-minutes: 15

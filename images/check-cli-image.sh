@@ -5,8 +5,9 @@
 #
 # Saves the image on the host and lists every layer from the outside: the only
 # non-directory entries may be usr/local/bin/microbox and the licences. The binary
-# must be executable and its sha256 must equal the binary the build job produced. Fails (exit 1) on any
-# other content. Exit 2: usage or tooling error.
+# must be executable and its sha256 must equal the binary the build job produced; the
+# licences must not be empty. Fails (exit 1) on any other content. Exit 2: usage or
+# tooling error.
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
@@ -40,12 +41,18 @@ fi
 
 mkdir "$work/x"
 while IFS= read -r layer; do
-    tar -xf "$work/img/$layer" -C "$work/x" "$binary" 2>/dev/null \
-        || tar -xf "$work/img/$layer" -C "$work/x" "./$binary" 2>/dev/null || true
+    for file in "$binary" "$licences"; do
+        tar -xf "$work/img/$layer" -C "$work/x" "$file" 2>/dev/null \
+            || tar -xf "$work/img/$layer" -C "$work/x" "./$file" 2>/dev/null || true
+    done
 done < <(jq -r '.[0].Layers[]' "$work/img/manifest.json")
 
 if [ ! -x "$work/x/$binary" ]; then
     echo "$binary in $image is not executable" >&2
+    exit 1
+fi
+if [ ! -s "$work/x/$licences" ]; then
+    echo "$licences in $image is empty" >&2
     exit 1
 fi
 got_sha="$(sha256sum "$work/x/$binary" | cut -d' ' -f1)"

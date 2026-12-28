@@ -1,5 +1,5 @@
 # cargo-about: which licences the third-party notices of the CLI image may contain, the same as
-# in deny.toml. release.yml writes the notices, for the crates that are compiled into `microbox`.
+# in deny.toml. third-party-licences.sh writes the notices from it.
 targets = ["x86_64-unknown-linux-gnu"]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
