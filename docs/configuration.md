@@ -481,7 +481,7 @@ A run can ask for language toolchains by name and **exact** version (INV-04, [AD
 
 `commit` is the `main` commit whose publish run gave the digests added last; a digest pinned before that stays as it is.
 
-Today it pins `node@22.24.0`, `python@3.13.18` and `rust@1.97.0` ([content](../images/README.md#toolchain-bundles)). How a bundle is added and reviewed: [images/README.md](../images/README.md#toolchain-bundles).
+Today it pins `node@22.24.0`, `python@3.13.18` and `rust@1.97.0` ([content](../images/README.md#toolchain-bundles)). How a bundle is added and reviewed: [images/README.md](../images/README.md#toolchain-bundles). How a company adds its own: [own toolchains](own-toolchains.md).
 
 ## Prepared packages
 

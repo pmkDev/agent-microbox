@@ -27,7 +27,7 @@ A host mount per toolchain would start faster, but INV-30 allows none, and the o
 - `sha2` becomes a direct dependency of the library. It was already in the binary through the runtime's SDK.
 - Every run downloads and copies its bundles again. The design allows a cache on the host, because every byte is checked on every use, but this ADR adds none; [ADR-0015](0015-image-store.md) adds the image store. The cost is documented in [limits](../limits.md).
 - The image is scanned for login state before a bundle goes in, so INV-24 stays as it is. The bundle itself is checked for login state when it is built.
-- The spec wants companies to add their own bundles through a reviewed path. That is not possible yet: the pins are compiled in and the signature identity is this repository's. It needs a ticket of its own.
+- The spec wants companies to add their own bundles through a reviewed path. That is not possible yet: the pins are compiled in and the signature identity is this repository's. It needs a ticket of its own. *Decided since, in [ADR-0016](0016-own-toolchains-by-own-build.md): with a build of their own.*
 - `CopyIn` names what an archive holds. A folder of prepared packages (#42) becomes one more variant with its own directory and owner, not a second mechanism.
 
 ## Considered
