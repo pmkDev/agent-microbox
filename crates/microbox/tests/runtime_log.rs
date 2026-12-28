@@ -233,6 +233,39 @@ fn a_tls_connection_with_a_not_allowed_sni_is_a_tcp_denial_naming_the_sni() {
 }
 
 #[test]
+fn a_tls_connection_no_rule_can_allow_is_a_tcp_denial_naming_the_address_or_the_sni() {
+    // What the runtime writes when the policy has no hostname rule. Without an SNI it puts the
+    // address there.
+    let line = |sni: &str, dst: &str| {
+        format!(
+            "2026-12-28T18:00:00.000001Z DEBUG microsandbox_network::engine::tcp::deny: \
+             TLS egress denied by default policy sni={sni} dst={dst}"
+        )
+    };
+    let at = "2026-12-28T18:00:00.000001Z";
+    for (sni, ip, dst) in [
+        ("1.1.1.1", "1.1.1.1", "1.1.1.1:443"),
+        (
+            "2606:4700::1111",
+            "2606:4700::1111",
+            "[2606:4700::1111]:443",
+        ),
+        ("denied.example.com", "1.1.1.1", "1.1.1.1:443"),
+    ] {
+        assert_eq!(parse(&line(sni, dst)), [tcp(sni, ip, 443, at)]);
+    }
+    for (sni, dst) in [
+        ("2606:4700::1111", "[2606:4700::2222]:443"),
+        ("a\"b", "1.1.1.1:443"),
+        ("", "1.1.1.1:443"),
+        ("a.example", "1.1.1.1:443 extra"),
+        ("a.example", "1.2.3.4:443 sni=b.example dst=5.6.7.8:443"),
+    ] {
+        assert_eq!(parse(&line(sni, dst)), [], "{sni} {dst}");
+    }
+}
+
+#[test]
 fn a_tls_denial_line_with_a_malformed_sni_or_trailing_text_yields_nothing() {
     let base = "2026-12-02T05:48:19.718146Z DEBUG microsandbox_network::engine::tls::proxy: \
                 TLS egress denied by domain policy";

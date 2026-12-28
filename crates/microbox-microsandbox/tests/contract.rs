@@ -1177,7 +1177,8 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
 /// by the production path (policy loader, `BoxPlan`, `MicrosandboxRuntime::new`, no `l2`
 /// host upstream). The box reaches it as `HOST_ALIAS:<port>`; another port on the host's
 /// loopback stays denied; the runtime verifies the upstream against the configured CA only
-/// (a leaf from another CA fails); a placeholder sent to it is not substituted.
+/// (a leaf from another CA fails); a placeholder sent to it is not substituted. INV-50: which
+/// refused connections become a denial event under such a policy, which has no hostname rule.
 #[test]
 fn the_host_service_is_one_host_port_verified_against_its_own_ca_without_substitution() {
     let _one_box = one_box_at_a_time();
@@ -1274,6 +1275,17 @@ fn the_host_service_is_one_host_port_verified_against_its_own_ca_without_substit
         "a name resolved next to the host service"
     );
 
+    // Nor any address (INV-10).
+    for url in [
+        "https://1.1.1.1/",
+        "http://1.1.1.1/",
+        "http://169.254.169.254/",
+        "http://1.1.1.1:8080/",
+    ] {
+        let script = format!("wget -q -T 10 -O /dev/null {url}");
+        assert_ne!(boxed.probe(&script).exit_code, 0, "{script} succeeded");
+    }
+
     // No substitution on the host service: the placeholder is blocked there as a secret
     // violation (it is bound to example.org only) and the value never arrives.
     let before = echo.requests().len();
@@ -1334,6 +1346,29 @@ fn the_host_service_is_one_host_port_verified_against_its_own_ca_without_substit
         .any(|k| l.contains(k))
     }) {
         println!("{line}");
+    }
+    // INV-50: without a hostname rule the runtime reports a denied TLS connection on port 443, but
+    // no other one, the attempts at the host's other port above included (docs/limits.md).
+    let events = RuntimeLogParser::new().parse_lines(lines.iter().map(String::as_str));
+    let to_addresses: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EgressEvent::Denial(d) => Some((d.destination.as_str(), d.ip?, d.port?)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        to_addresses,
+        [("1.1.1.1", "1.1.1.1".parse().unwrap(), 443)],
+        "denials of connections to an address"
+    );
+    for address in ["1.1.1.1:80", "169.254.169.254", "1.1.1.1:8080"] {
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.contains(address) && l.contains("denied")),
+            "the runtime now logs plain TCP to {address}: update docs/limits.md and the parser"
+        );
     }
     assert!(
         !lines.iter().any(|l| l.contains(HOST_SERVICE_VALUE)),
