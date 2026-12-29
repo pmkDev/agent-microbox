@@ -1,11 +1,12 @@
 # What a box of AMP (agent-microbox-platform) needs to work on this repository: docs/amp.md.
 
-# The last two belong to projects that test the Rust bundle and name no package.
+# The last three belong to projects that test the Rust bundles and name no package.
 lockfiles = [
     "Cargo.lock",
     "images/base/recorder/Cargo.lock",
     "crates/microbox-microsandbox/tests/fixtures/three-toolchains/engine/Cargo.lock",
     "images/toolchains/rust-1.97/project/Cargo.lock",
+    "images/toolchains/rust-1.100/project/Cargo.lock",
 ]
 
 # No Renovate line: a version needs a released toolchain bundle, and has to be the one that the

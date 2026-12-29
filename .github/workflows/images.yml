@@ -104,6 +104,7 @@ jobs:
           - node-22
           - python-3.13
           - rust-1.97
+          - rust-1.100
     env:
       BUNDLE: ${{ matrix.bundle }}
       IMAGE: microbox-toolchain:ci
@@ -313,6 +314,7 @@ jobs:
           - node-22
           - python-3.13
           - rust-1.97
+          - rust-1.100
     env:
       BUNDLE: ${{ matrix.bundle }}
       IMAGE: microbox-toolchain:ci
