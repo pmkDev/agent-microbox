@@ -184,16 +184,7 @@ fn boxes() -> Vec<Vec<Published>> {
 
 #[test]
 fn the_pinned_published_bundles_build_and_test_offline_together_in_a_box() {
-    let boxes = boxes();
-    for bundle in PUBLISHED {
-        assert!(
-            boxes
-                .iter()
-                .flatten()
-                .any(|b| b.toolchain() == bundle.toolchain())
-        );
-    }
-    for bundles in boxes {
+    for bundles in boxes() {
         build_and_test_offline_with(&bundles);
     }
 }

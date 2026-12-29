@@ -12,8 +12,7 @@ pub struct Published {
     pub program: &'static str,
 }
 
-/// The pinned toolchains, in the order of `PinnedToolchains::available`. A run checks and copies
-/// its own in this order too.
+/// The pinned toolchains, in the order of `PinnedToolchains::available`.
 pub const PUBLISHED: [Published; 4] = [
     Published {
         name: "node",
