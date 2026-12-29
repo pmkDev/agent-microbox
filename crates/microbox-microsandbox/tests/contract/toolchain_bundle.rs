@@ -4,6 +4,7 @@
 //!
 //! Besides KVM and microsandbox it needs `curl` and the network: it brings its own `cosign`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
@@ -81,7 +82,7 @@ struct Finished {
 }
 
 /// Runs `task` as the agent of an offline box with `toolchains` from `pinned`. Its workspace is
-/// [`PROJECT`] with every bundle's smoke test as `smoke/<name>.sh`.
+/// [`PROJECT`] with every bundle's smoke test as `smoke/<directory>.sh`.
 fn run_with(toolchains: Vec<Toolchain>, pinned: PinnedToolchains, task: &str) -> Finished {
     require_kvm();
     let supply = ToolchainSupply {
@@ -98,12 +99,9 @@ fn run_with(toolchains: Vec<Toolchain>, pinned: PinnedToolchains, task: &str) ->
         .status();
     assert!(copied.unwrap().success(), "cannot copy {PROJECT}");
     std::fs::create_dir(repo.join("smoke")).unwrap();
-    for Published {
-        name, directory, ..
-    } in PUBLISHED
-    {
+    for Published { directory, .. } in PUBLISHED {
         let smoke = Path::new(ROOT).join(format!("images/toolchains/{directory}/smoke.sh"));
-        std::fs::copy(smoke, repo.join(format!("smoke/{name}.sh"))).unwrap();
+        std::fs::copy(smoke, repo.join(format!("smoke/{directory}.sh"))).unwrap();
     }
     git(&repo, &["init", "-q"]);
     git(&repo, &["add", "-A"]);
@@ -165,14 +163,40 @@ fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
     events.iter().filter(|e| e["type"] == kind).collect()
 }
 
+/// The bundles of each box that together show every pinned one. A box holds one version of a
+/// toolchain, so the first box has the first version of each, the next box the second ones. A
+/// toolchain without one comes with its last version, because [`PROJECT`] needs all of them.
+fn boxes() -> Vec<Vec<Published>> {
+    let mut versions: BTreeMap<&str, Vec<Published>> = BTreeMap::new();
+    for bundle in PUBLISHED {
+        versions.entry(bundle.name).or_default().push(bundle);
+    }
+    let most = versions.values().map(Vec::len).max().unwrap();
+    (0..most)
+        .map(|round| {
+            versions
+                .values()
+                .map(|of_one| of_one[round.min(of_one.len() - 1)])
+                .collect()
+        })
+        .collect()
+}
+
 #[test]
-fn the_pinned_published_bundles_build_and_test_offline_together_in_one_box() {
-    let pins = PUBLISHED.map(|bundle| bundle.pin().to_string());
-    let smokes: String = PUBLISHED
+fn the_pinned_published_bundles_build_and_test_offline_together_in_a_box() {
+    for bundles in boxes() {
+        build_and_test_offline_with(&bundles);
+    }
+}
+
+fn build_and_test_offline_with(bundles: &[Published]) {
+    let pins: Vec<_> = bundles.iter().map(|b| b.pin().to_string()).collect();
+    let smokes: String = bundles
         .iter()
-        .map(|b| format!("sh smoke/{}.sh {}\n", b.name, b.version))
+        .map(|b| format!("sh smoke/{}.sh {}\n", b.directory, b.version))
         .collect();
-    let programs = PUBLISHED.map(|b| b.program).join(" ");
+    let programs: Vec<_> = bundles.iter().map(|b| b.program).collect();
+    let programs = programs.join(" ");
     // The output of a failed build becomes part of the patch, so the assertion prints it. The
     // request at the end shows that the box is offline.
     let task = format!(
@@ -195,32 +219,35 @@ PY
         events,
         started_a_box,
     } = run_with(
-        PUBLISHED.iter().map(Published::toolchain).collect(),
+        bundles.iter().map(Published::toolchain).collect(),
         PinnedToolchains::builtin().unwrap(),
         &task,
     );
 
     assert_eq!(status, RunStatus::Succeeded);
     assert!(started_a_box);
-    let programs = PUBLISHED.map(|b| {
-        let Published {
-            name,
-            version,
-            program,
-            ..
-        } = b;
-        format!("+/opt/microbox/toolchains/{name}/{version}/bin/{program}")
-    });
+    let programs: Vec<_> = bundles
+        .iter()
+        .map(|b| {
+            let Published {
+                name,
+                version,
+                program,
+                ..
+            } = b;
+            format!("+/opt/microbox/toolchains/{name}/{version}/bin/{program}")
+        })
+        .collect();
     for line in programs.iter().map(String::as_str).chain(["+built"]) {
         assert!(patch.lines().any(|l| l == line), "{line} is not in {patch}");
     }
     let verified = of_type(&events, "toolchain_verified");
-    let bundles: Vec<_> = verified.iter().map(|e| e["bundle"].clone()).collect();
-    assert_eq!(bundles, pins);
+    let references: Vec<_> = verified.iter().map(|e| e["bundle"].clone()).collect();
+    assert_eq!(references, pins);
     for event in verified {
         assert_eq!(event["identity"], SIGNATURE_IDENTITY.identity());
     }
-    assert_eq!(of_type(&events, "toolchain_copied").len(), PUBLISHED.len());
+    assert_eq!(of_type(&events, "toolchain_copied").len(), bundles.len());
     // The box was offline: the one request the task made is a denial, and the builds made none.
     let denials = of_type(&events, "denial");
     assert!(!denials.is_empty(), "no DNS denial for example.org");
