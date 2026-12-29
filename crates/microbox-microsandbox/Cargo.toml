@@ -20,11 +20,11 @@ l2 = []
 microbox = { path = "../microbox" }
 # Pinned exactly (ADR-0002). Only `local` (the local runtime) and `net` (network policy, TLS
 # interception, secrets): no cloud backend, no keyring, no runtime download at build time.
-microsandbox = { version = "=0.8.4", default-features = false, features = ["local", "net"] }
+microsandbox = { version = "=0.8.7", default-features = false, features = ["local", "net"] }
 # The error types below the SDK's own, which it does not re-export: they tell an image download
 # that broke off from a refusal. Already in the tree through the SDK, no features. They must be the
 # versions the SDK uses, so they move only with it (renovate.json).
-microsandbox-image = "=0.8.4"
+microsandbox-image = "=0.8.7"
 oci-client = { version = "0.18.0", default-features = false }
 reqwest = { version = "0.13.5", default-features = false }
 # The SDK is async; the adapter drives it from the synchronous `SandboxRuntime` interface.

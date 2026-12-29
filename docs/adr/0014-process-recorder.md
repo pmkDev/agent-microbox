@@ -43,7 +43,7 @@ Facts, measured in the pinned runtime (microsandbox 0.8.4, guest kernel 6.12.118
 - Tools that build a sandbox from namespaces (Chromium, bubblewrap and others) fail for the agent in these boxes; [limits](../limits.md#process-recorder-limits) names them and what helps.
 - About 10 % more time for builds with many program starts ([limits](../limits.md#process-recorder-limits)).
 - **What it cannot do.** The records are as trustworthy as the box's kernel. An agent that takes over that kernel can stop, change or invent records, and read the key. The box's boundary does not depend on them (ADR-0001). They also show programs, not what a program does inside itself.
-- **Revisit on every runtime upgrade**: the L2 test `process_recorder` fails when the guest kernel stops delivering.
+- **Revisit on every runtime upgrade**: the L2 test `process_recorder` fails when the guest kernel stops delivering. 0.8.7 (2026-12-28): the same guest kernel library (libkrunfw 5.6.1) as 0.8.4, the test passes.
 
 ## Proposed: `argv` stays falsifiable
 

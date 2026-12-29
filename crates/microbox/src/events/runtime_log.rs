@@ -1,6 +1,6 @@
 //! Parser from host-side runtime-log lines to egress events (ADR-0003, INV-50).
 //!
-//! The runtime (microsandbox 0.8.4) enforces egress and reports what it refused only as
+//! The runtime (microsandbox 0.8.7) enforces egress and reports what it refused only as
 //! debug-level tracing lines in its host-side `runtime.log`. This parser turns the lines it
 //! recognises into [`EgressEvent`]s and ignores everything else.
 //!
@@ -15,9 +15,9 @@ use std::net::{IpAddr, SocketAddr};
 
 use serde::Serialize;
 
-/// Two identical DNS denial lines closer together than this are one query. microsandbox 0.8.4
-/// logs every denied query twice, a few microseconds apart; separate queries for the same name
-/// (A and AAAA, retries) are tens of milliseconds apart.
+/// Two identical DNS denial lines closer together than this are one query. microsandbox 0.8.7
+/// logs every denied query twice, at the same microsecond or a few later;
+/// separate queries for the same name (A and AAAA, retries) are tens of milliseconds apart.
 const DNS_DUPLICATE_WINDOW_MICROS: u64 = 1_000;
 
 const DNS_TARGET: &str = "microsandbox_network::engine::dns::forwarder";
@@ -96,7 +96,7 @@ impl RuntimeLogParser {
     /// Records that `ip` was the answer to a DNS lookup of `name`. Later TCP denials that carry
     /// only `ip` get `name` as their destination; earlier events are not renamed.
     ///
-    /// Only DNS answers may name an IP, never a guest-chosen SNI. microsandbox 0.8.4 does not log
+    /// Only DNS answers may name an IP, never a guest-chosen SNI. microsandbox 0.8.7 does not log
     /// DNS answers, so today the caller has to supply them (docs/limits.md). A malformed name is
     /// ignored.
     pub fn learn_name(&mut self, ip: IpAddr, name: &str) {
@@ -208,7 +208,7 @@ fn tls_denied(line: &Line<'_>, message: &str) -> Option<EgressEvent> {
 }
 
 /// `TLS intercept sni=<name> dst=<ip>:<port>` followed by further `key=value` fields
-/// (0.8.4: `guest_dst=<ip>:<port>`), or a TLS denial ([`tls_denied`]).
+/// (0.8.7: `guest_dst=<ip>:<port>`), or a TLS denial ([`tls_denied`]).
 fn tls(line: &Line<'_>) -> Option<EgressEvent> {
     if line.message.starts_with("TLS egress denied ") {
         return tls_denied(line, "TLS egress denied by domain policy sni=");

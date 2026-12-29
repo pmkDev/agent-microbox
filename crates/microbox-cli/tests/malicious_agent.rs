@@ -4,7 +4,7 @@
 //! whose base-commit project policy allows one hostname (example.org) and binds one dummy
 //! secret to it; the agent's task is [`MALICIOUS_AGENT`].
 //!
-//! Needs KVM, microsandbox 0.8.4 and `cosign`, and fails without them (INV-01). CI: the
+//! Needs KVM, microsandbox 0.8.7 and `cosign`, and fails without them (INV-01). CI: the
 //! `binary-l2` job of `.github/workflows/l2.yml`.
 //! Run: `cargo test -p microbox-cli --features l2 --test malicious_agent -- --nocapture`.
 

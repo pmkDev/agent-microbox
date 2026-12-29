@@ -9,7 +9,7 @@ microsandbox (Apache-2.0, libkrun-based) provides microVMs with default-deny egr
 
 ## Decision
 
-- Use the Rust SDK, pinned exactly (`=0.8.4`). The CLI aborts if the host runtime version differs.
+- Use the Rust SDK, pinned exactly (`=x.y.z` in `crates/microbox-microsandbox/Cargo.toml`). The CLI aborts if the host runtime version differs.
 - Updates only via dependency PRs that pass L2 and the contract test.
 - Own narrow interface `SandboxRuntime`, shaped by our model (start, events, exec, collect patch, destroy). Only the `microsandbox` adapter knows the SDK; an architecture test forbids its types elsewhere.
 - No second adapter in the PoC. The exit path (libkrun directly, Firecracker or Cloud Hypervisor plus an own egress proxy) is documented in `docs/limits.md`.

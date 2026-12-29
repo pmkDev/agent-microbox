@@ -1,5 +1,5 @@
 //! The microsandbox runtime adapter: implements [`microbox::SandboxRuntime`] with the
-//! microsandbox Rust SDK, pinned to exactly 0.8.4 (ADR-0002).
+//! microsandbox Rust SDK, pinned to exactly 0.8.7 (ADR-0002).
 //!
 //! Only [`sdk`] uses SDK types; everything else here is plain data that L1 tests check without
 //! KVM: the translation of a `BoxSpec` ([`BoxPlan`]), the fixed commands run inside the box

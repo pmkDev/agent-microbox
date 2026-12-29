@@ -13,7 +13,7 @@ const DNS_DENIED: &str = "2026-12-01T22:06:13.037122Z DEBUG microsandbox_network
 const DNS_DENIED_DUPLICATE: &str = "2026-12-01T22:06:13.037128Z DEBUG microsandbox_network::engine::dns::forwarder: DNS query denied by network policy domain=secretdata-4f2a.exfil.example.net";
 const TCP_DENIED: &str = "2026-12-01T21:56:41.590679Z DEBUG microsandbox_network::engine::tcp::proxy: TCP egress denied by domain policy dst=169.254.169.254:80 source=\"cache\"";
 const TLS_ALLOWED: &str = "2026-12-01T22:06:13.121607Z DEBUG microsandbox_network::engine::tls::proxy: TLS intercept sni=example.org dst=104.20.26.136:443 guest_dst=104.20.26.136:443";
-const UNRELATED: &str = "2026-12-01T22:06:12.157844Z DEBUG microsandbox_network::engine::icmp::relay: unprivileged ICMPv4 echo sockets unavailable — external ICMPv4 relay disabled";
+const UNRELATED: &str = "2026-12-01T22:06:12.157844Z DEBUG microsandbox_network::engine::icmp::relay: unprivileged ICMPv4 echo backend unavailable — external ICMPv4 relay disabled";
 
 fn script_with_log(lines: &[&str]) -> Script {
     Script {

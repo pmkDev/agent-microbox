@@ -1,6 +1,6 @@
 //! Secret violations from the host-side runtime log (ADR-0003, INV-50).
 //!
-//! microsandbox 0.8.4 logs a placeholder sent where its secret is not bound as a `WARN` line of
+//! microsandbox 0.8.7 logs a placeholder sent where its secret is not bound as a `WARN` line of
 //! `microsandbox_network::engine::secrets::handler`, recorded by the L2 contract test as
 //!
 //! ```text
@@ -9,7 +9,7 @@
 //! secret_env_var=<NAME> placeholder=<placeholder> …
 //! ```
 //!
-//! followed by further fields (`protocol`, `sni`, `host`, … per the 0.8.4 sources; chosen by the
+//! followed by further fields (`protocol`, `sni`, `host`, … per the 0.8.7 sources; chosen by the
 //! guest from `sni` on). For TLS, the runtime then ends the proxy task with
 //! `TLS proxy task ended dst=<ip>:<port> guest_dst=… error=secret violation: …`.
 //!

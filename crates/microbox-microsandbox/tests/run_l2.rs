@@ -1,6 +1,6 @@
 //! L2: `microbox::run` with the real microsandbox adapter and the published, signed microbox
 //! images (INV-02 stays fully on: pinned digest plus cosign identity check, no `--dev-image`).
-//! Needs KVM, microsandbox 0.8.4 and `cosign`, for the recorded run also `sudo` without a
+//! Needs KVM, microsandbox 0.8.7 and `cosign`, for the recorded run also `sudo` without a
 //! password and a free port 8443, and fails without them (INV-01).
 //!
 //! These tests need `images/image-digests.json` to pin `microbox-base`; without it every test
@@ -263,11 +263,12 @@ fn the_guest_sees_only_the_placeholder_and_no_value_survives_the_run() {
 /// run uses.
 const CRASH_CHILD: &str = "MICROBOX_L2_CRASH_CHILD";
 
-/// INV-23 after a CLI crash: a run is killed (SIGKILL) while its agent runs, so nothing of it
-/// cleans up. Its box record is removed as well, as when the CLI dies between starting the box
-/// and recording it: only the runtime's own leftover detection can find the box home then. The
-/// next run must destroy that home (with the secret value in its catalog) and the worktree
-/// before it starts its own box.
+/// INV-23 after a crash of the CLI and the runtime at once: a run and its box are killed
+/// (SIGKILL) while the agent runs, so nothing of it cleans up. (A runtime that outlives the CLI
+/// ends the box and deletes the secret files itself.) The run's box record is removed as well, as
+/// when the CLI dies between starting the box and recording it: only the runtime's own leftover
+/// detection can find the box home then. The next run must destroy that home (with the secret
+/// value in it) and the worktree before it starts its own box.
 ///
 /// The killed run is this same test binary, started again with only this test selected and
 /// [`CRASH_CHILD`] set: in that process the test runs the doomed run instead.
@@ -322,11 +323,21 @@ fn no_secret_value_survives_a_killed_cli() {
     };
     // Let the agent start (the record is written right after the box started).
     std::thread::sleep(std::time::Duration::from_secs(5));
-    child.kill().unwrap();
-    child.wait().unwrap();
-
     let box_id = std::fs::read_to_string(&record).unwrap();
     let home = microbox_microsandbox::box_home(&msb_home, box_id.trim());
+    // The CLI stands still while the box's processes die, so neither can clean up for the other.
+    let cli = child.id().to_string();
+    signal("STOP", &cli);
+    let runtime: Vec<String> = processes_with_files_in(&home)
+        .into_iter()
+        .filter(|pid| *pid != cli)
+        .collect();
+    assert!(!runtime.is_empty(), "no runtime process has the home open");
+    for pid in &runtime {
+        signal("KILL", pid);
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
     std::fs::remove_file(&record).unwrap();
     // Positive control: the killed run left its home behind, with the value in it.
     assert!(home.exists(), "the killed run left no box home");
@@ -377,6 +388,30 @@ fn no_secret_value_survives_a_killed_cli() {
         "the killed run's worktree is still registered"
     );
     assert_no_secret_residue(&dir);
+}
+
+fn signal(name: &str, pid: &str) {
+    let status = Command::new("kill")
+        .args([&format!("-{name}"), pid])
+        .status()
+        .unwrap();
+    assert!(status.success(), "kill -{name} {pid}: {status}");
+}
+
+/// The processes that have a file below `dir` open.
+fn processes_with_files_in(dir: &Path) -> Vec<String> {
+    let open = |pid: &Path| {
+        let files = std::fs::read_dir(pid.join("fd")).into_iter().flatten();
+        files
+            .flatten()
+            .any(|f| std::fs::read_link(f.path()).is_ok_and(|to| to.starts_with(dir)))
+    };
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter(|p| p.file_name().to_string_lossy().parse::<u32>().is_ok() && open(&p.path()))
+        .map(|p| p.file_name().to_string_lossy().into_owned())
+        .collect()
 }
 
 /// INV-23: no file under the microsandbox home (every box home, catalog databases with their
