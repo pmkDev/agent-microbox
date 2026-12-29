@@ -246,15 +246,14 @@ fn a_folder_that_is_missing_a_file_or_a_link_is_refused() {
     }
 }
 
-/// How long the slowest `change` that `copies_while` gets takes: one whole round of it.
-const LONGEST_CHANGE_MS: u64 = 25;
+/// One round of the slow change of a hard link: 1 ms with the link, 24 ms without.
+const START_SPREAD_MS: u64 = 25;
 
 /// Does `change` over and over, as fast as the system can, while `runs` runs copy `folder`. Returns
 /// the archives of the runs that copied it and the reasons of those that refused it.
 ///
-/// Each run starts a little later than the one before, up to `LONGEST_CHANGE_MS`. Without that, a
-/// change that repeats in step with the runs meets all of them or none: a run waits in ticks of
-/// 25 ms and until the folder's last change has settled.
+/// Before each run comes a pause of 0 to 24 ms, 1 ms longer each time, then from 0 again. Runs take
+/// about equally long, so without it they can keep step with a change that repeats, and all miss it.
 fn copies_while(
     folder: &Path,
     runs: usize,
@@ -269,7 +268,7 @@ fn copies_while(
         });
         let outcomes: Vec<_> = (0..runs)
             .map(|n| {
-                std::thread::sleep(Duration::from_millis(n as u64 % LONGEST_CHANGE_MS));
+                std::thread::sleep(Duration::from_millis(n as u64 % START_SPREAD_MS));
                 let dir = TempDir::new("packages-race");
                 let runtime = FakeRuntime::new(Script::default());
                 let outcome = run(request_with(&dir, folder.to_path_buf()), &runtime);
