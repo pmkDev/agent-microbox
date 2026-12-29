@@ -1,5 +1,5 @@
 {
-  "commit": "0c74e079e2c368871b8666c366edda7df0fbe667",
+  "commit": "927a2502c94d9fd0c81c7ed31887b9d3484db9ae",
   "toolchains": {
     "node": {
       "22.24.0": "ghcr.io/pmkdev/microbox-toolchain-node@sha256:3a026aaf976216db68a760cdce79b60eb280088ee85066343d35ec948d47b4b4"
@@ -8,6 +8,7 @@
       "3.13.18": "ghcr.io/pmkdev/microbox-toolchain-python@sha256:86aa5932a2a0271a5cffea4a8c7e8da8496b0702b3a4de008dc5fe870f25d43f"
     },
     "rust": {
+      "1.100.1": "ghcr.io/pmkdev/microbox-toolchain-rust@sha256:5a694a4cffc1f30b8b7e753d02db77589fd4a10ce74e8cfd9bac823c1e67fbd2",
       "1.97.0": "ghcr.io/pmkdev/microbox-toolchain-rust@sha256:61b0eba8e35d50a0d5e80a44c61e90a2c586b04649e0fe9331e9a931a999a72b"
     }
   }
