@@ -1,7 +1,7 @@
 {
-  "commit": "266a7e98adfcf6ae4b67afd436e9e732ba4c0ebb",
+  "commit": "26269e3b36691f85355dceeec73dd038e5f50d61",
   "images": {
-    "microbox-base": "ghcr.io/pmkdev/microbox-base@sha256:e18af198dcee4e922fd6ce85f6741aab5cf96330b42d81937ac3e9100b42cf66",
-    "microbox-claude": "ghcr.io/pmkdev/microbox-claude@sha256:737e27a28bcf852fd27e8e707cf7cc6afd6e32caa02644a5bb529f29caafe99f"
+    "microbox-base": "ghcr.io/pmkdev/microbox-base@sha256:9896f5b6d4dfb00063a784ef5dee3700fd17f6c4d51c70431d9f438fd488eb32",
+    "microbox-claude": "ghcr.io/pmkdev/microbox-claude@sha256:5e71205e073c476640dfbe8d8edba0d7f445d940150bdd678b363a9b1839500b"
   }
 }
