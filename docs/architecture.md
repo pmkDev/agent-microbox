@@ -114,9 +114,12 @@ A killed CLI must leave nothing behind past the next run (INV-23, INV-42). Per-r
 | Fetched bundles | `<state_dir>/toolchains/<run_id>` and `<run_id>.lock` | The run right after the check, or the next run (step 6) |
 | Downloads of `microbox fetch` | `<store>/.partial/<id>` and `<id>.lock` | The `fetch` itself, or the next one into this store |
 | Box runtime home | `<microsandbox home>/mb/<id>` and `<id>.lock` | `destroy`, or the next run through `leftovers()` (step 6) |
+| Turn for a signature check | `~/.sigstore/microbox.lock` | Released with the lock; the empty file stays |
 | Turn for `git worktree` | `<git common dir>/microbox-worktrees.lock` | Released with the lock; the empty file stays in the repository's git directory |
 
 Git does not order `git worktree` commands in one repository: two of them at the same moment can make one fail. So every run, in whatever process, holds that last lock while it adds or prunes worktrees. It holds it for milliseconds, never while files are checked out or deleted or while a box runs. A run that waits longer than 10 s for its turn takes the holder for hung. It goes on without the lock then, as it does when the lock cannot be used at all ([limits](limits.md#platform-limits)). With the lock held it also removes an entry `.git/worktrees/<run_id>` that a killed run left half written, because git would refuse every later `worktree add` on it.
+
+cosign keeps Sigstore's keys in `~/.sigstore` and fails when another cosign writes there at the same moment. So signature checks that ask Sigstore, of all runs of one user, take turns too. A check that waits longer than 30 s, or cannot use the lock, goes on without it ([limits](limits.md#platform-limits)). A check of an image store does not touch that folder and does not wait. cosign's verdict is the only one either way: nothing is tried again.
 
 `<state_dir>` is `$XDG_STATE_HOME/microbox`, else `~/.local/state/microbox`, or `--state-dir`. Every run on a host and `stop --all` must use the same one. `stop --all` renames each record to `<run_id>.stopping`, destroys the box and removes the record; the owning run sees the missing record and ends as `internal_error`. A box that cannot be destroyed stays tracked.
 

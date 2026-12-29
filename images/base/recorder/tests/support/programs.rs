@@ -63,6 +63,24 @@ pub fn leaderless() -> Vec<u8> {
     )
 }
 
+/// As [`leaderless`], but the other thread starts the same program again at once, so the process
+/// goes on for ever and keeps getting a new main thread:
+///
+/// ```text
+/// thread: execve("/proc/thread-self/exe", NULL, NULL)
+/// ```
+pub fn leaderless_again() -> Vec<u8> {
+    let mut code = vec![
+        0xb8, 0x38, 0x00, 0x00, 0x00, 0xbf, 0x00, 0x0f, 0x01, 0x00, 0x48, 0x8d, 0xb4, 0x24, 0x00,
+        0xf0, 0xff, 0xff, 0x31, 0xd2, 0x45, 0x31, 0xd2, 0x45, 0x31, 0xc0, 0x0f, 0x05, 0x85, 0xc0,
+        0x74, 0x09, 0xb8, 0x3c, 0x00, 0x00, 0x00, 0x31, 0xff, 0x0f, 0x05, 0x48, 0x8d, 0x3d, 0x0d,
+        0x00, 0x00, 0x00, 0x31, 0xf6, 0x31, 0xd2, 0xb8, 0x3b, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x0f,
+        0x0b,
+    ];
+    code.extend(b"/proc/thread-self/exe\0");
+    elf(64, &code)
+}
+
 /// Starts `/bin/true` in a child that has the caller's own parent as its parent:
 ///
 /// ```text
@@ -107,7 +125,7 @@ pub fn two_exits() -> Vec<u8> {
 
 /// As [`two_exits`], but one thread starts `/bin/true` in place of the program, and the other
 /// calls `exit_group(7)`. The process ends with 7, or it goes on as `/bin/true`; rarely it is
-/// started as `/bin/true` and still ends with 7.
+/// started as `/bin/true` and still ends with 7. If it cannot be started, that thread crashes.
 pub fn exit_or_exec() -> Vec<u8> {
     elf(
         64,

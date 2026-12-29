@@ -333,23 +333,29 @@ fn a_program_that_never_ran_because_its_process_was_ending_has_an_unknown_outcom
 }
 
 #[test]
-fn an_exit_code_two_threads_disagree_about_is_unknown() {
-    // The kernel keeps the code of one of them, but reports both, in either order.
-    for (codes, outcome) in [
-        ([7, 9], Outcome::Unknown),
-        ([9, 7], Outcome::Unknown),
-        ([7, 7], Outcome::Code(7)),
+fn an_end_two_threads_disagree_about_is_unknown() {
+    // The kernel keeps the code or the signal of one of them, but reports both, in either order.
+    // It reports a crash before it settles whether an exit call came first (#116).
+    let crash = |serial: u32, sig: u32| {
+        format!(
+            "1701 audit(1.000:{serial}): uid=1000 pid=200 comm=\"x\" exe=\"/bin/x\" sig={sig} res=1\n"
+        )
+    };
+    let code = |serial, code| exit(serial, 200, code);
+    for (reports, outcome) in [
+        ([code(2, 7), code(3, 9)], Outcome::Unknown),
+        ([code(2, 9), code(3, 7)], Outcome::Unknown),
+        ([code(2, 7), crash(3, 4)], Outcome::Unknown),
+        ([crash(2, 4), code(3, 7)], Outcome::Unknown),
+        ([crash(2, 4), crash(3, 11)], Outcome::Unknown),
+        ([code(2, 7), code(3, 7)], Outcome::Code(7)),
+        ([crash(2, 4), crash(3, 4)], Outcome::Signal(4)),
     ] {
         let mut recording = recording_of(&[200]);
-        let log = [
-            exec(1, RECORDER, 200, "two-threads"),
-            exit(2, 200, codes[0]),
-            exit(3, 200, codes[1]),
-        ]
-        .concat();
+        let log = exec(1, RECORDER, 200, "two-threads") + &reports.concat();
         let mut records = feed(&mut recording, &log);
         records.extend(all_gone(&mut recording, 4));
-        assert_eq!(exits(&records), [(1, outcome)]);
+        assert_eq!(exits(&records), [(1, outcome)], "{log}");
     }
 }
 
