@@ -52,7 +52,7 @@ microbox setup
 
 It looks at everything a box needs on this machine and asks before each step that changes something, such as giving your user access to KVM ([what it does](docs/configuration.md#microbox-setup)). If you have to log in again for that, it says so; then type it once more. `microbox setup --check` only looks.
 
-Next it asks which access to Claude you have, the two that step 3 describes. Then it offers the **demo**: a hostile script in a box tries to open a forbidden website, to send data out in a DNS query and to steal a key. You see what stopped each attempt. The demo needs no account and costs nothing. The first time it downloads an image. `microbox demo` runs it again.
+If it finds no key or token, it asks which access to Claude you have, the two that step 3 describes. Then it offers the **demo**: a hostile script in a box tries to open a forbidden website, to send data out in a DNS query and to steal a key. You see what stopped each attempt. The demo needs no account and costs nothing. The first time it downloads an image. `microbox demo` runs it again.
 
 ### 3. Your first real run
 
