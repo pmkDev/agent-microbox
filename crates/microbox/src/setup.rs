@@ -286,30 +286,13 @@ impl Setup<'_> {
 
     /// Offers a run of Claude Code on the folder that the user stands in. Only the user has a task.
     fn first_run(&self, runtime: &dyn SandboxRuntime) -> Result<ExitCode, Interrupted> {
-        let repo = &self.request.claude.repo;
-        let is_project = repository(repo).is_ok() && resolve_base(repo, "HEAD").is_ok();
-        let task = match self.terminal {
-            Some(terminal) if is_project => {
-                self.screen.say(
-                    "your first run: Claude Code can work on a copy of the last commit of this \
-                     folder, in a box. Your files stay as they are, and its changes come back as a \
-                     patch that you look at. A run uses your key or your subscription",
-                );
-                match terminal.ask("What shall Claude Code do? [Enter for nothing] ") {
-                    Err(TerminalError::Interrupted) => return Err(Interrupted),
-                    answer => answer.unwrap_or_default(),
-                }
-            }
-            _ => String::new(),
-        };
-        // The answers to the questions before, typed once more, are no task that costs money.
-        if ["", "n", "no", "y", "yes"].contains(&task.to_lowercase().as_str()) {
+        let Some(task) = self.first_task()? else {
             self.screen.say(
                 "your first run, in the folder of a project: microbox claude \"Fix the failing \
                  test\"",
             );
             return Ok(ExitCode::Success);
-        }
+        };
         let request = ClaudeRequest {
             task,
             ..self.request.claude.clone()
@@ -321,6 +304,40 @@ impl Setup<'_> {
                 e.exit_code()
             }
         })
+    }
+
+    /// The task that the user typed and said yes to. `None` also when nobody can have one here.
+    fn first_task(&self) -> Result<Option<String>, Interrupted> {
+        let repo = &self.request.claude.repo;
+        let is_project = repository(repo).is_ok() && resolve_base(repo, "HEAD").is_ok();
+        let Some(terminal) = self.terminal.filter(|_| is_project) else {
+            return Ok(None);
+        };
+        self.screen.say(
+            "your first run: Claude Code can work on a copy of the last commit of this folder, in \
+             a box. Your files stay as they are, and its changes come back as a patch that you \
+             look at",
+        );
+        let task = match terminal.ask("What shall Claude Code do? [Enter for nothing] ") {
+            Err(TerminalError::Interrupted) => return Err(Interrupted),
+            answer => answer.unwrap_or_default(),
+        };
+        if task.is_empty() {
+            return Ok(None);
+        }
+        // Every answer to a question before is one word. So is a key, so the word is not shown.
+        if !task.contains(char::is_whitespace) {
+            self.screen.say("one word is no task. Nothing was started");
+            return Ok(None);
+        }
+        self.screen.say(&format!(
+            "a run with this task uses your key or your subscription, and can cost money:\n{task}"
+        ));
+        if !self.is_wanted("Start it now?")? {
+            self.screen.say("not started");
+            return Ok(None);
+        }
+        Ok(Some(task))
     }
 }
 
