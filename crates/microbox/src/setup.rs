@@ -53,9 +53,21 @@ pub struct SetupRequest<'a> {
 /// Looks at the machine, brings what is missing after a yes to each step, and ends with the demo
 /// and a first run. Everything it says goes to `screen`.
 ///
+/// It refuses to run as a root that is another user behind `sudo`. Who logged in as root is a user
+/// like any other.
+///
 /// [`ExitCode::Success`] when boxes can start here, [`ExitCode::PreflightFailed`] when something is
 /// still missing, and otherwise the code of the demo or the run that did not succeed.
 pub fn setup(request: &SetupRequest, screen: &Arc<Screen>) -> ExitCode {
+    if check::is_root_by_sudo(request) {
+        screen.say(
+            "setup is for the user who will run the boxes, and `sudo` made it root: your home \
+             directory would get files that belong to root, and it would look at root's groups and \
+             keys. Nothing was changed. Type `microbox setup` without `sudo`: where a step needs \
+             root, it calls `sudo` itself after your yes",
+        );
+        return ExitCode::Usage;
+    }
     let terminal = request.claude.secrets.terminal.as_ref();
     if terminal.is_none() && !request.yes {
         screen.say(

@@ -830,6 +830,13 @@ pub(super) fn credential_store_step(request: &SetupRequest) -> Option<Step> {
     look.install(vec![FindingKind::CredentialStore], &["libsecret-tools"])
 }
 
+/// Whether this is root only because another user called `sudo`.
+pub(super) fn is_root_by_sudo(request: &SetupRequest) -> bool {
+    let env = &request.claude.secrets.env;
+    let caller = env.get("SUDO_UID").filter(|&uid| uid != "0");
+    caller.is_some() && Look::new(request).root == Root::Already
+}
+
 fn comes_with_microbox() -> String {
     format!("The installation of microbox brings the right one: {INSTALL_DOC}")
 }

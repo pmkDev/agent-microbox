@@ -1064,6 +1064,43 @@ fn root_needs_no_sudo_and_without_sudo_the_user_runs_the_command() {
     }
 }
 
+/// What it writes into the user's home directory would belong to root.
+#[test]
+fn started_with_sudo_it_says_to_start_it_as_the_user_and_changes_nothing() {
+    let start = |uid: &str, sudo_uid: Option<&str>, yes| {
+        let runtime = DemoThenClaude::new(Behaviour::default());
+        let machine = FakeMachine::ready()
+            .without("git")
+            .program("id -u", &format!("{uid}\n"));
+        let mut request = request_on(&machine, &runtime);
+        request.yes = yes;
+        request.claude.secrets.env = HostEnv::from_vars(sudo_uid.map(|uid| ("SUDO_UID", uid)));
+        let (code, text) = sit_at(&mut request, |_| {});
+        (code, text, machine.changes(), runtime.demo_ran())
+    };
+    for yes in [false, true] {
+        let (code, text, changes, demo_ran) = start("0", Some("1000"), yes);
+        assert_eq!(code, ExitCode::Usage);
+        assert!(text.contains("`microbox setup` without `sudo`"), "{text}");
+        assert!(text.contains("Nothing was changed"), "{text}");
+        assert!(changes.is_empty());
+        assert!(!demo_ran);
+    }
+    for (uid, sudo_uid) in [
+        // Root's own login, also with a `sudo` that it did not need.
+        ("0", None),
+        ("0", Some("0")),
+        // `sudo -u dev`, by root or by another user.
+        ("1000", Some("0")),
+        ("1000", Some("1001")),
+    ] {
+        let (code, text, changes, demo_ran) = start(uid, sudo_uid, true);
+        assert_eq!(code, ExitCode::Success, "{text}");
+        assert!(!changes.is_empty());
+        assert!(demo_ran);
+    }
+}
+
 /// A request without a key in its environment.
 fn keyless<'a>(machine: &'a FakeMachine, runtime: &'a dyn SandboxRuntime) -> SetupRequest<'a> {
     let mut request = request_on(machine, runtime);
