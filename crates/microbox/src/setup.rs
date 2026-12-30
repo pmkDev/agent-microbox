@@ -339,7 +339,8 @@ impl Setup<'_> {
             return Ok(None);
         }
         // Every answer to a question before is one word. So is a key, so the word is not shown. A
-        // task in a language that puts no spaces between words is no such word.
+        // language can put no spaces between words, so with a letter beyond ASCII it is a task. The
+        // yes to it still comes.
         if task.is_ascii() && !task.contains(char::is_whitespace) {
             self.screen.say("one word is no task. Nothing was started");
             return Ok(None);

@@ -599,11 +599,11 @@ Each finding is `ok`, `missing` (no box starts), `new_login` (no box starts befo
 
 - For a Claude subscription it stores nothing. It says how to make the token (`claude setup-token`) and how a run gets it.
 - When something is missing that no step brings, such as KVM or the runtime, it says so and changes nothing at all.
-- Start it as the user who will run the boxes, not with `sudo`: that ends at once and changes nothing, because the files that it writes would belong to root. This holds in a root shell that `sudo` opened (`sudo -i`), too: leave it first. Only `--check` still looks, and then at what root has. If you logged in as root, root is that user.
+- Start it as the user who will run the boxes, not with `sudo`: that ends at once and changes nothing, because the files that it writes would belong to root. The same holds in the root shell of `sudo -i`: leave it first. Only `--check` still looks, and then at what root has. If you logged in as root, root is that user.
 - On a machine without `sudo` it shows the commands, and you run them as root.
 - A new group counts from your next login on. Setup says so and ends. Then type `microbox setup` again: it looks again and goes on from there.
 
-**3. It offers the [demo](#microbox-demo)**, once boxes can start here, and then a first run: in a git repository with a commit you type a task of more than one word. Setup shows it, says that the run uses your key or your subscription and can cost money, and asks. After a yes the task goes to [`microbox claude`](#microbox-claude). Elsewhere it shows the command.
+**3. It offers the [demo](#microbox-demo)**, once boxes can start here, and then a first run: in a git repository with a commit you type a task. A single word is none, unless it has letters beyond ASCII, because some languages put no spaces between words. Setup shows it, says that the run uses your key or your subscription and can cost money, and asks. After a yes the task goes to [`microbox claude`](#microbox-claude). Elsewhere it shows the command.
 
 - Every question takes `y` or `yes` for a yes. Everything else, Enter included, is a no.
 - `--yes`: yes to every step and to the demo, and no question. It chooses no key and starts no run of Claude Code, which can cost money. `sudo` can still ask for your password, if stdin and stderr are a terminal, setup is in its foreground and `CI` is not set. Otherwise, for example with `2>&1 | tee setup.log`, it fails instead of waiting: call `sudo -v` before.
