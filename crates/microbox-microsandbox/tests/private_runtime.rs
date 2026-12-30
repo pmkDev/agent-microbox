@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use microbox::SandboxRuntime;
+use microbox::{BoxId, SandboxRuntime};
 use microbox_microsandbox::MicrosandboxRuntime;
 
 const LIBRARY: &str = "libkrunfw.so.5.6.1";
@@ -17,8 +17,10 @@ const OWN: &str = "1.1.1";
 const HOST: &str = "2.2.2";
 const OTHER: &str = "3.3.3";
 
-/// Set for the process that asks the adapter: which runtime it takes.
+/// Set for the process that uses the adapter: which runtime it takes.
 const ASK: &str = "MICROBOX_TEST_ASK";
+/// Set for it when it is not to ask for the version but to destroy boxes.
+const LOSES: &str = "MICROBOX_TEST_LOSES";
 
 struct Host(PathBuf);
 
@@ -104,6 +106,19 @@ fn asks_the_adapter() {
         _ => return,
     }
     .unwrap();
+    if let Some(program) = std::env::var_os(LOSES) {
+        for id in ["microbox-0123456789abcdef", "microbox-fedcba9876543210"] {
+            let id = BoxId::new(id);
+            let home = adapter.box_home(&id).unwrap();
+            fs::create_dir_all(&home).unwrap();
+            fs::write(home.join("secret"), "dummy-secret-0000").unwrap();
+            adapter.destroy(&id).unwrap();
+            assert!(!home.exists());
+            println!("destroyed: {}", home.display());
+            let _ = fs::remove_file(&program);
+        }
+        return;
+    }
     println!("leftovers: {:?}", adapter.leftovers().unwrap());
     match adapter.version() {
         Ok(version) => println!("version: {version}"),
@@ -170,5 +185,19 @@ fn a_missing_part_of_the_own_copy_is_not_taken_from_the_host() {
         let said = said(&host.version("own", &[]));
         assert!(!said.contains("version: "), "{part}: {said}");
         assert!(said.contains("refused: "), "{part}: {said}");
+    }
+}
+
+/// INV-23: a box's home may hold a secret value. A runtime that disappears while a run is going
+/// on, for example because somebody updates it, does not keep the run from removing the home.
+#[test]
+fn a_box_is_destroyed_also_when_the_runtime_disappeared_during_the_run() {
+    let host = Host::new("lost");
+    for (which, program) in [("own", "own/msb"), ("host", "home/.microsandbox/bin/msb")] {
+        let program = host.path(program);
+        assert!(program.exists());
+        let said = said(&host.version(which, &[(LOSES, &program)]));
+        assert_eq!(said.matches("destroyed: ").count(), 2, "{which}: {said}");
+        assert!(!program.exists());
     }
 }
