@@ -280,7 +280,9 @@ mod tests {
         // For stdout the first line has no start, so more fits into it than into the next ones.
         for columns in 20..120 {
             for word in 1..columns {
-                let text = format!("a {} b", "y".repeat(word));
+                // The gap after the word stands at the edge.
+                let before = "a".repeat(columns - word - 1);
+                let text = format!("{before} {} b", "y".repeat(word));
                 let shown = message("", &text, Some(columns));
                 assert!(shown.lines().all(|line| line.len() <= columns), "{shown}");
             }
