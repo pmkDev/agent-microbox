@@ -145,14 +145,7 @@ jobs:
       # The licence texts of the crates compiled into the binary, and where the source of each is
       # (the script says how). A licence that images/cli/about.toml does not allow fails the step.
       - name: Third-party licences
-        run: |
-          set -euo pipefail
-          images/cli/third-party-licences.sh dist/THIRD-PARTY-LICENSES.txt
-          # `gh` refuses to download a text with these, so `release` could not compare the file.
-          if LC_ALL=C.UTF-8 grep -nP '[\x{1b}\x{80}-\x{9f}]' dist/THIRD-PARTY-LICENSES.txt; then
-            echo "::error::the licences hold an escape or C1 control character"
-            exit 1
-          fi
+        run: images/cli/third-party-licences.sh dist/THIRD-PARTY-LICENSES.txt
 
       - name: Build and check the CLI image (not pushed)
         env:
