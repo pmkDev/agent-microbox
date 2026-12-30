@@ -13,6 +13,99 @@ agent-microbox is a Rust CLI on top of [microsandbox](https://github.com/superra
 
 > **Status:** pre-alpha. The proof of concept (M0 to M4) is implemented: host side with L1 tests, the microsandbox adapter with integration tests on a real VM (L2) and an end-to-end run with Claude Code (L3), signed and pinned images, and a first [deny-by-default loop](docs/loop.md#the-first-loop) on real tasks.
 
+## Set it up yourself
+
+From nothing to a first run of Claude Code on your own repository. There is no installer yet and no program to download, so you build `microbox` yourself.
+
+### 1. What the machine needs
+
+- **x86_64 Linux with KVM**, for example Ubuntu 24.04. This says whether you have it:
+
+  ```sh
+  [ -r /dev/kvm ] && [ -w /dev/kvm ] && echo "KVM works"
+  ```
+
+  If `/dev/kvm` is there but not yours, run `sudo usermod -aG kvm "$USER"` and log in again. If it is missing, turn on virtualization in the BIOS; a virtual machine needs nested virtualization. Without KVM there is no box, and no weaker mode.
+- **Or Windows 11 with WSL2.** Put `nestedVirtualization=true` under `[wsl2]` in `%UserProfile%\.wslconfig` and run `wsl --shutdown`. `microbox` on its own is [not tested there yet](docs/limits.md#platform-limits).
+- **git, curl and a C compiler:** `sudo apt install git curl build-essential`
+- **Rust 1.94 or newer**, from [rustup.rs](https://rustup.rs). Ubuntu's own package is too old.
+
+### 2. Install
+
+```sh
+cd "$(mktemp -d)"
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"   # put this into your shell profile too
+
+# microsandbox, which runs the box: exactly this version. The script replaces another one in ~/.microsandbox.
+curl -fsSL https://raw.githubusercontent.com/superradcompany/microsandbox/v0.8.7/scripts/install.sh -o install-msb.sh
+sh install-msb.sh --version 0.8.7
+
+# cosign, with which microbox checks the signature of the box's image
+curl -fsSLO https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64
+echo "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe  cosign-linux-amd64" | sha256sum -c &&
+  install -D cosign-linux-amd64 ~/.local/bin/cosign
+
+# microbox; the build takes some minutes
+git clone https://github.com/pmkDev/agent-microbox.git
+cargo install --locked --path agent-microbox/crates/microbox-cli
+```
+
+### 3. Check it
+
+At the top of a git repository of your own, with at least one commit. This starts a box without network and without a key:
+
+```sh
+microbox run --task 'echo hello'
+```
+
+It ends with `run … succeeded`. Otherwise the error says what is missing; [the exit codes](docs/configuration.md#exit-codes) say more. The first run downloads the image.
+
+### 4. Let Claude Code work on your repository
+
+Write down the task. A shell in the box reads this line, so keep `'`, `"`, `$` and backticks out of your own words:
+
+```sh
+task='claude -p "Fix the failing test" --output-format stream-json --verbose --permission-mode bypassPermissions --max-turns 40 < /dev/null'
+```
+
+Then run it with **your own** Claude subscription or **your own** API key. Do not share a subscription's token, also not in a team: [Anthropic's consumer terms](https://www.anthropic.com/legal/consumer-terms) do not allow it. What else applies to Claude Code is on [Anthropic's page](https://code.claude.com/docs/en/legal-and-compliance).
+
+**(a) With a Claude subscription.** Make a token with [Claude Code](https://code.claude.com/docs/en/setup) on your machine. It is shown once and valid for a year, so keep it in your password manager:
+
+```sh
+claude setup-token
+microbox run --profile llm-anthropic --secret-source CLAUDE_CODE_OAUTH_TOKEN=prompt --task "$task"
+```
+
+`microbox` asks for the token in each run, does not show it and does not store it.
+
+**(b) With an [Anthropic API key](https://platform.claude.com/).** On a desktop, store it once in the system's credential store (`sudo apt install libsecret-tools`):
+
+```sh
+microbox key store ANTHROPIC_API_KEY   # asks for the key
+microbox run --profile llm-anthropic-key --secret-source ANTHROPIC_API_KEY=keyring --task "$task"
+```
+
+Without a credential store, as in WSL2 or over SSH, write `=prompt` instead of `=keyring` and type the key in each run.
+
+Never write a token or a key into a command: it would stay in the history of your shell. The box sees only a placeholder either way.
+
+### 5. Take the result
+
+Claude Code gets a copy of your last commit, without uncommitted changes, and your files stay as they are. It reaches only `api.anthropic.com`. For more, see [toolchains](docs/configuration.md#toolchains) such as Python and Rust, and [further hosts](docs/configuration.md#project-policy-consuming-repo-microboxtoml). The run leaves two files in `.microbox-runs/`, which you can add to your `.gitignore`: the events, and a patch if something was changed.
+
+```sh
+run=20261201T221500Z-3f9a0c1d2e4b5a69   # yours, from the output of the run
+microbox events "$run"                  # what the box reached and what it was refused
+git -c core.hooksPath=/dev/null worktree add -b "microbox/$run" "../$run" HEAD
+git -C "../$run" -c core.hooksPath=/dev/null apply --index "$PWD/.microbox-runs/$run.patch"
+git -C "../$run" diff --cached
+```
+
+The last three commands put the patch on a new branch in a directory of its own. Read it before you run anything there: the box does not protect you from a patch that is [valid but harmful](docs/limits.md#security-limits).
+
+All options are in [configuration](docs/configuration.md).
+
 ## Documentation
 
 - [Architecture](docs/architecture.md), [configuration](docs/configuration.md) and [limits](docs/limits.md)
