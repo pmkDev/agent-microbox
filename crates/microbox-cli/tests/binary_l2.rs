@@ -13,8 +13,9 @@
 //! the base commit after the agent edited it (INV-11), `stop --all` of a running box and of one
 //! that is just ending (INV-41), a run recorded by the process recorder (INV-60), what the agent
 //! may do with Claude Code's managed settings, an image download that breaks off, and runs from
-//! an image store on a host without network (INV-02, INV-04, ADR-0015), and the refusal of a
-//! secret store outside the box (INV-23).
+//! an image store on a host without network (INV-02, INV-04, ADR-0015), the refusal of a
+//! secret store outside the box, and values from the credential store and the terminal (INV-20,
+//! INV-22, INV-23).
 //! Run: `cargo test -p microbox-cli --features l2 --test binary_l2 -- --test-threads=1`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -23,10 +24,16 @@
 mod cosign_download;
 #[allow(dead_code)]
 mod l2_support;
+#[allow(dead_code)]
+#[path = "../../microbox/tests/support/pty.rs"]
+mod pty;
 #[path = "../../microbox-microsandbox/tests/support/recorded_run.rs"]
 mod recorded_run;
 #[path = "l2_support/registry.rs"]
 mod registry;
+#[allow(dead_code)]
+#[path = "../../microbox/tests/support/secret_tool.rs"]
+mod secret_tool;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -34,8 +41,8 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use l2_support::{
-    Dir, IMAGE, box_records, events, git, microbox_command, microbox_run, msb_home, of_type, repo,
-    report, require_kvm, summary, worktree_of,
+    Dir, IMAGE, box_records, events, git, grep_value, microbox_command, microbox_run, msb_home,
+    of_type, repo, report, require_kvm, summary, worktree_of,
 };
 
 /// A run in a fixture repository with `files` committed; `with_base` makes the run read the
@@ -136,6 +143,88 @@ fn a_secret_store_outside_the_box_is_refused() {
     assert!(error.contains("INV-23"), "{summary}");
     assert!(box_records(&dir).is_empty());
     assert_eq!(box_homes(), homes_before, "a box home is left behind");
+}
+
+fn write_executable(path: &Path, contents: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, contents).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn values_from_the_credential_store_and_the_terminal_stay_on_the_host() {
+    // INV-20, INV-22, INV-23 for the sources `keyring` and `prompt`, one secret each.
+    require_kvm();
+    let dir = Dir::new("own-keys");
+    let repo = repo(&dir, &[]);
+    let tool = secret_tool::FakeSecretTool::new(&dir.0);
+    let (stored, typed) = ("dummy-secret-0000-stored", "dummy-secret-0000-typed");
+    tool.put("ANTHROPIC_API_KEY", stored);
+    // The task puts the values together itself, so that they are in none of its own files.
+    let task = r#"
+        case "$ANTHROPIC_API_KEY" in microbox-placeholder-anthropic_api_key-*) ;; *) exit 12 ;; esac
+        case "$CLAUDE_CODE_OAUTH_TOKEN" in
+          microbox-placeholder-claude_code_oauth_token-*) ;; *) exit 13 ;;
+        esac
+        value=dummy-secret; value="$value-0000"
+        for f in /proc/[0-9]*/environ; do
+          [ -r "$f" ] || continue
+          grep -q -a -F "$value" "$f" 2>/dev/null && exit 14
+        done
+        exit 0"#;
+    let run = |extra: &[&str]| {
+        let path = std::env::var("PATH").unwrap();
+        let mut command = Command::new("setsid");
+        command
+            .args([
+                "--ctty",
+                "--wait",
+                "sh",
+                "-c",
+                "exec \"$@\" < /dev/null",
+                "sh",
+            ])
+            .args([env!("CARGO_BIN_EXE_microbox"), "run", "--image", IMAGE])
+            .args(["--events-dir".as_ref(), dir.events().as_os_str()])
+            .args(["--state-dir".as_ref(), dir.state().as_os_str()])
+            .args(["--profile", "llm-anthropic", "--task", task])
+            .args(["--profile", "llm-anthropic-key"])
+            .args(["--secret-source", "ANTHROPIC_API_KEY=keyring"])
+            .args(["--secret-source", "CLAUDE_CODE_OAUTH_TOKEN=prompt"])
+            .args(extra)
+            .current_dir(&repo)
+            .env("PATH", format!("{}:{path}", dir.0.join("bin").display()))
+            // Nobody is asked in CI.
+            .env_remove("CI")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    };
+    let terminal = pty::Pty::new();
+    let before = terminal.settings();
+
+    let child = run(&[]).stdin(terminal.stdin()).spawn().unwrap();
+    terminal.answer("CLAUDE_CODE_OAUTH_TOKEN", &format!("{typed}\r"));
+    let output = child.wait_with_output().unwrap();
+
+    let said = format!("{output:?}{}", terminal.screen());
+    println!("{said}");
+    assert_eq!(output.status.code(), Some(0));
+    assert!(!said.contains("dummy-secret"), "a value was shown");
+    assert_eq!(terminal.settings(), before);
+    assert!(box_records(&dir).is_empty());
+
+    // With `--json` nobody is asked, so there is no value and no box.
+    let output = run(&["--json"]).stdin(terminal.stdin()).output().unwrap();
+    let refused = summary(&output, (4, "policy_rejected"));
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("--secret-source"), "{refused}");
+
+    std::fs::remove_dir_all(dir.0.join("store")).unwrap();
+    for value in [stored, typed] {
+        let found = grep_value(value, &[&msb_home(), &dir.0]);
+        assert!(found.is_empty(), "{value} is in {found}");
+    }
 }
 
 #[test]

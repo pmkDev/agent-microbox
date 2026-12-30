@@ -8,7 +8,9 @@
 
 mod env;
 mod keepassxc;
+mod keyring;
 mod redactor;
+mod terminal;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -17,7 +19,9 @@ use crate::policy::{Hostname, SecretEntry, SecretSource};
 
 pub use env::HostEnv;
 pub use keepassxc::{Keepassxc, KeepassxcUnlock};
+pub use keyring::Keyring;
 pub use redactor::Redactor;
+pub use terminal::{Terminal, TerminalError};
 
 /// Shortest value the CLI accepts. Shorter values could not be redacted without destroying
 /// ordinary text.
@@ -80,6 +84,17 @@ pub enum SecretError {
     NoKeepassxcDatabase { name: String },
     #[error("keepassxc: {0}")]
     Keepassxc(String),
+    #[error("secret `{name}` in the credential store: {problem}")]
+    Keyring { name: String, problem: String },
+    #[error(
+        "secret `{name}`: microbox does not store the token of a Claude subscription, because \
+         Anthropic does not allow that to other programs \
+         (https://code.claude.com/docs/en/legal-and-compliance). Let each run ask for it: \
+         `microbox run --profile llm-anthropic --secret-source CLAUDE_CODE_OAUTH_TOKEN=prompt`"
+    )]
+    SubscriptionToken { name: String },
+    #[error("cannot ask for secret `{name}`: {problem}")]
+    Prompt { name: String, problem: String },
     #[error("`--secret-source` names `{0}`, which the effective policy does not have")]
     UnknownOverride(String),
 }
@@ -92,6 +107,10 @@ pub struct SecretProviders {
     pub env: HostEnv,
     /// The KeePassXC database, if the user configured one.
     pub keepassxc: Option<Keepassxc>,
+    /// The credential store of the desktop.
+    pub keyring: Keyring,
+    /// Where the user is asked for a value (`prompt`). `None`: nobody is asked in this run.
+    pub terminal: Option<Terminal>,
     /// Host-side choice of a different source for a secret the policy defines (e.g. a local
     /// KeePassXC entry instead of the profile's `env`). Hosts, headers and reason stay as the
     /// policy says.
@@ -100,7 +119,8 @@ pub struct SecretProviders {
 
 impl SecretProviders {
     /// Loads the value of every entry, each with a fresh placeholder. KeePassXC is unlocked at
-    /// most once, for all its entries together.
+    /// most once, for all its entries together. What asks the user comes last, when everything
+    /// else is there.
     pub fn load(&mut self, entries: &[SecretEntry]) -> Result<Vec<SecretBinding>, SecretError> {
         if let Some(name) = self
             .source_overrides
@@ -114,8 +134,8 @@ impl SecretProviders {
             .map(|e| self.source_overrides.get(&e.name).unwrap_or(&e.source))
             .collect();
 
-        // Values from the environment first, so no process started below (keepassxc-cli)
-        // inherits them.
+        // Values from the environment first, so no process started below (keepassxc-cli,
+        // secret-tool) inherits them.
         let mut env_values: BTreeMap<String, SecretValue> = BTreeMap::new();
         for (entry, source) in entries.iter().zip(&sources) {
             if let SecretSource::Env { var } = source {
@@ -130,11 +150,22 @@ impl SecretProviders {
             }
         }
 
+        let mut own_values: BTreeMap<&str, SecretValue> = BTreeMap::new();
+        let from = |wanted: SecretSource| {
+            let all = entries.iter().zip(&sources);
+            all.filter(move |(_, source)| ***source == wanted)
+                .map(|(entry, _)| entry)
+        };
+        for entry in from(SecretSource::Keyring) {
+            let value = self.keyring.read(&self.env, &entry.name)?;
+            own_values.insert(&entry.name, value);
+        }
+
         let keepassxc_entries: Vec<String> = sources
             .iter()
             .filter_map(|source| match source {
                 SecretSource::Keepassxc { entry } => Some(entry.clone()),
-                SecretSource::Env { .. } => None,
+                _ => None,
             })
             .collect();
         let mut keepassxc_values: BTreeMap<String, SecretValue> = BTreeMap::new();
@@ -152,11 +183,16 @@ impl SecretProviders {
             keepassxc_values.extend(keepassxc_entries.into_iter().zip(values));
         }
 
+        for entry in from(SecretSource::Prompt) {
+            own_values.insert(&entry.name, self.ask(entry)?);
+        }
+
         let mut bindings = Vec::with_capacity(entries.len());
         for (entry, source) in entries.iter().zip(&sources) {
             let value = match source {
                 SecretSource::Env { var } => env_values.get(var),
                 SecretSource::Keepassxc { entry } => keepassxc_values.get(entry),
+                SecretSource::Keyring | SecretSource::Prompt => own_values.get(&*entry.name),
             }
             .cloned()
             .ok_or_else(|| SecretError::BadValue {
@@ -174,6 +210,48 @@ impl SecretProviders {
         }
         Ok(bindings)
     }
+
+    /// Asks for the value of `entry` on the terminal.
+    fn ask(&self, entry: &SecretEntry) -> Result<SecretValue, SecretError> {
+        let name = &entry.name;
+        let failed = |problem: String| SecretError::Prompt {
+            name: name.clone(),
+            problem,
+        };
+        // Nobody can be asked: say what else gives the value.
+        let nobody = |why: &str| {
+            let stored = if keyring::takes(name) {
+                format!("`--secret-source {name}=keyring` or ")
+            } else {
+                String::new()
+            };
+            failed(format!(
+                "{why}. Another source can give it, for example {stored}`--secret-source \
+                 {name}=env`"
+            ))
+        };
+        let terminal = self.terminal.as_ref().ok_or_else(|| {
+            nobody("nobody is asked with `--json` or when the variable CI is set")
+        })?;
+        let hosts: Vec<&str> = entry.hosts.iter().map(Hostname::as_str).collect();
+        let question = format!(
+            "{name} (sent only to {}, not shown while you type): ",
+            hosts.join(", ")
+        );
+        terminal.ask_hidden(&question).map_err(|e| match e {
+            TerminalError::Missing(_) => nobody(&e.to_string()),
+            _ => failed(e.to_string()),
+        })
+    }
+}
+
+/// `value` without the line break that `echo` or a text file leaves at its end.
+fn without_line_break(value: SecretValue) -> SecretValue {
+    let text = value.expose().trim_end_matches(['\n', '\r']);
+    if text.len() == value.expose().len() {
+        return value;
+    }
+    SecretValue::new(text)
 }
 
 /// A value must be usable in an HTTP header and long enough to redact.

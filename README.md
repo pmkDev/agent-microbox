@@ -7,18 +7,114 @@ agent-microbox is a Rust CLI on top of [microsandbox](https://github.com/superra
 - **Deny-by-default egress**: only reviewed hostnames are reachable; every blocked attempt becomes a structured event.
 - **Secrets as placeholders**: the guest never sees real credentials; the host substitutes them only for allowed destinations.
 - **Copied-in workspace, patch-only output**: the agent works on a copy of a clean checkout, with no host mount; only a validated patch leaves the box.
-- **Policy as code**: profiles and per-project policies are versioned TOML, read from the reviewed default branch, never from the agent's working tree.
-- **Signed images**: the CLI only boots pinned, signature-verified images.
+- **Policy as code**: profiles and per-project policies are versioned TOML, read from the commit that a run starts from, never from the agent's working tree.
+- **Signed images**: the CLI boots pinned, signature-verified images only. Toolchains such as Python, Node and Rust come in as signed bundles.
+- **A record of every run**: what it reached, what it was refused and how it ended, as one JSON object per line.
 - **No KVM, no box**: there is no weaker fallback mode.
 
-> **Status:** pre-alpha. The proof of concept (M0 to M4) is implemented: host side with L1 tests, the microsandbox adapter with integration tests on a real VM (L2) and an end-to-end run with Claude Code (L3), signed and pinned images, and a first [deny-by-default loop](docs/loop.md#the-first-loop) on real tasks.
+> **Status:** pre-alpha, one maintainer. CI boots real boxes for every change to the code, and v0.4.0 solved its test task with [real Claude Code](https://github.com/pmkDev/agent-microbox/actions/runs/52592561184). [Releases](https://github.com/pmkDev/agent-microbox/releases) are 0.x, and only the newest one gets fixes. Next is an [easy start](docs/spec/easy-start.md): an installer, a setup wizard and `microbox claude "<task>"` ([progress](https://github.com/pmkDev/agent-microbox/issues/135)). It runs on x86_64 Linux and has one agent, Claude Code; what else it cannot do is in [limits](docs/limits.md).
+
+**Two projects build on it:** [AMP](https://github.com/pmkDev/agent-microbox-platform) runs agents in boxes on Kubernetes, with monitoring; it has a [live demo](https://amp-live-demo.philippkoulen.workers.dev). The [factory](https://github.com/pmkDev/agent-microbox-factory) turns GitHub issues into reviewed pull requests, with AMP.
+
+## Set it up yourself
+
+From nothing to a first run of Claude Code on your own repository. There is no installer yet and no program to download, so you build `microbox` yourself.
+
+### 1. What the machine needs
+
+- **x86_64 Linux with KVM**, for example Ubuntu 24.04. This says whether you have it:
+
+  ```sh
+  [ -r /dev/kvm ] && [ -w /dev/kvm ] && echo "KVM works"
+  ```
+
+  If `/dev/kvm` is there but not yours, run `sudo usermod -aG kvm "$USER"` and log in again. If it is missing, turn on virtualization in the BIOS; a virtual machine needs nested virtualization. Without KVM there is no box, and no weaker mode.
+- **Or Windows 11 with WSL2.** Put `nestedVirtualization=true` under `[wsl2]` in `%UserProfile%\.wslconfig` and run `wsl --shutdown`. `microbox` on its own is [not tested there yet](docs/limits.md#platform-limits).
+- **git, curl and a C compiler:** `sudo apt install git curl build-essential`
+- **Rust 1.94 or newer**, from [rustup.rs](https://rustup.rs). Ubuntu's own package is too old.
+
+### 2. Install
+
+```sh
+cd "$(mktemp -d)"
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"   # put this into your shell profile too
+
+# microsandbox, which runs the box: exactly this version. The script replaces another one in ~/.microsandbox.
+curl -fsSL https://raw.githubusercontent.com/superradcompany/microsandbox/v0.8.7/scripts/install.sh -o install-msb.sh
+sh install-msb.sh --version 0.8.7
+
+# cosign, with which microbox checks the signature of the box's image
+curl -fsSLO https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64
+echo "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe  cosign-linux-amd64" | sha256sum -c &&
+  install -D cosign-linux-amd64 ~/.local/bin/cosign
+
+# microbox; the build takes some minutes
+git clone https://github.com/pmkDev/agent-microbox.git
+cargo install --locked --path agent-microbox/crates/microbox-cli
+```
+
+### 3. Check it
+
+At the top of a git repository of your own, with at least one commit. This starts a box without network and without a key:
+
+```sh
+microbox run --task 'echo hello'
+```
+
+It ends with `run … succeeded`. Otherwise the error says what is missing; [the exit codes](docs/configuration.md#exit-codes) say more. The first run downloads the image.
+
+### 4. Let Claude Code work on your repository
+
+Write down the task. A shell in the box reads this line, so keep `'`, `"`, `$` and backticks out of your own words:
+
+```sh
+task='claude -p "Fix the failing test" --output-format stream-json --verbose --permission-mode bypassPermissions --max-turns 40 < /dev/null'
+```
+
+Then run it with **your own** Claude subscription or **your own** API key. Everyone in a team uses their own: sharing a login or its token is not allowed. What applies to subscriptions, to company plans and to API keys is on [Anthropic's page](https://code.claude.com/docs/en/legal-and-compliance).
+
+**(a) With a Claude subscription.** Make a token with [Claude Code](https://code.claude.com/docs/en/setup) on your machine. It is shown once and valid for a year, so keep it in your password manager:
+
+```sh
+claude setup-token
+microbox run --profile llm-anthropic --secret-source CLAUDE_CODE_OAUTH_TOKEN=prompt --task "$task"
+```
+
+`microbox` asks for the token in each run, does not show it and does not store it.
+
+**(b) With an [Anthropic API key](https://platform.claude.com/).** On a desktop, store it once in the system's credential store (`sudo apt install libsecret-tools`):
+
+```sh
+microbox key store ANTHROPIC_API_KEY   # asks for the key
+microbox run --profile llm-anthropic-key --secret-source ANTHROPIC_API_KEY=keyring --task "$task"
+```
+
+Without a credential store, as in WSL2 or over SSH, write `=prompt` instead of `=keyring` and type the key in each run.
+
+Never write a token or a key into a command: it would stay in the history of your shell. The box sees only a placeholder either way.
+
+### 5. Take the result
+
+Claude Code gets a copy of your last commit, without uncommitted changes, and your files stay as they are. It reaches only `api.anthropic.com`. A run ends without a patch after 30 minutes, or after 5 minutes without output ([limits](docs/configuration.md#default-limits)). For more, see [toolchains](docs/configuration.md#toolchains) such as Python and Rust, and [further hosts](docs/configuration.md#project-policy-consuming-repo-microboxtoml). The run leaves two files in `.microbox-runs/`, which you can add to your `.gitignore`: the events, and a patch if something was changed.
+
+```sh
+run=20261201T221500Z-3f9a0c1d2e4b5a69   # yours, from the output of the run
+microbox events "$run"                  # what the box reached and what it was refused
+microbox branch "$run"                  # the changes as a commit on the new branch microbox/<run-id>
+git diff "HEAD...microbox/$run"
+```
+
+`microbox branch` leaves your checkout as it is and does not sign the commit ([details](docs/configuration.md#microbox-branch)). Read the changes before you switch to that branch or merge it: the box does not protect you from a patch that is [valid but harmful](docs/limits.md#security-limits).
+
+All options are in [configuration](docs/configuration.md).
 
 ## Documentation
 
-- [Architecture](docs/architecture.md), [configuration](docs/configuration.md) and [limits](docs/limits.md)
-- [Security invariants](SECURITY_INVARIANTS.md) and [decision records](docs/adr/)
-- [AMP on this repository](docs/amp.md): what `.amp.toml` checks and what it cannot
-- [Proof-of-concept spec](docs/spec/poc.md)
+- **Use it:** [configuration](docs/configuration.md) has every option, profile, event and exit code. [Limits](docs/limits.md) says what the box does not protect you from. [The deny-by-default loop](docs/loop.md) shows how to decide what an agent may reach.
+- **Adapt it:** [own toolchains](docs/own-toolchains.md) for a company's box; [images](images/README.md) and how a release is made and checked.
+- **Understand it:** [architecture](docs/architecture.md), [security invariants](SECURITY_INVARIANTS.md), [decision records](docs/adr/), [glossary](GLOSSARY.md), the [process recorder](docs/process-recorder.md) that lets AMP see what runs in a box.
+- **Specs:** [proof of concept](docs/spec/poc.md) (implemented), [easy start](docs/spec/easy-start.md) (in work).
+- [AMP on this repository](docs/amp.md): what `.amp.toml` checks and what it cannot.
 
 ## Build and test
 

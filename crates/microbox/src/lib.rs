@@ -60,7 +60,7 @@ pub use patch::{
 pub use policy::{
     AllowEntry, BaseCommit, DEFAULT_PROFILE, EffectivePolicy, HOST_SERVICE_NAME, HostService,
     Hostname, PROJECT_POLICY_FILE, PolicyError, PolicyRequest, Profile, ProjectPolicy, SecretEntry,
-    SecretSource, ToolchainEntry, UpstreamCa, profile_names,
+    SecretName, SecretSource, ToolchainEntry, UpstreamCa, profile_names,
 };
 pub use preflight::{KvmProbe, PINNED_RUNTIME_VERSION, PreflightError};
 pub use run::{RunRequest, WorkspaceRequest, run};
@@ -69,8 +69,8 @@ pub use runtime::{
     SecretViolation,
 };
 pub use secrets::{
-    HostEnv, Keepassxc, KeepassxcUnlock, Redactor, SecretBinding, SecretError, SecretProviders,
-    SecretValue, guest_env,
+    HostEnv, Keepassxc, KeepassxcUnlock, Keyring, Redactor, SecretBinding, SecretError,
+    SecretProviders, SecretValue, Terminal, TerminalError, guest_env,
 };
 pub use toolchain::{
     BundleFetcher, PinnedToolchains, PinnedToolchainsError, Toolchain, ToolchainRejection,
