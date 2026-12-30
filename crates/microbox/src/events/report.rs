@@ -13,6 +13,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 use super::EVENT_SCHEMA_VERSION;
+use crate::screen::visible;
 
 /// Denials of one destination.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -98,22 +99,23 @@ impl EventsReport {
         })
     }
 
-    /// Text for humans. Never parse it; use [`EventsReport::to_json`].
+    /// Text for humans. Never parse it; use [`EventsReport::to_json`]. The file can come with a
+    /// repository, so no line starts with one of its fields: each could pass for a message.
     pub fn to_human(&self) -> String {
         let mut out = String::new();
         let _ = writeln!(
             out,
             "run {} ({} events)",
-            shown(&self.run_id),
+            visible(&self.run_id),
             self.events.len()
         );
         for event in &self.events {
             let field = |key: &str| match &event[key] {
                 Value::Null => String::new(),
-                Value::String(s) => shown(s),
-                other => shown(&other.to_string()),
+                Value::String(s) => visible(s),
+                other => visible(&other.to_string()),
             };
-            let mut line = format!("{}  {}", field("ts"), field("type"));
+            let mut line = format!("- {}  {}", field("ts"), field("type"));
             for key in ["kind", "destination", "port", "status", "error"] {
                 let value = field(key);
                 if !value.is_empty() {
@@ -130,8 +132,8 @@ impl EventsReport {
                     out,
                     "{:>7}  {:<8}  {}",
                     g.count,
-                    shown(&g.kinds.join(",")),
-                    shown(&g.destination)
+                    visible(&g.kinds.join(",")),
+                    visible(&g.destination)
                 );
             }
         }
@@ -183,17 +185,4 @@ fn group_denials(events: &[Value]) -> Vec<DenialGroup> {
             .then_with(|| a.destination.cmp(&b.destination))
     });
     groups
-}
-
-/// Escapes control and other non-printable characters before text reaches a terminal.
-pub(crate) fn shown(s: &str) -> String {
-    s.chars()
-        .flat_map(|c| {
-            if c.is_control() {
-                c.escape_default().collect::<Vec<_>>()
-            } else {
-                vec![c]
-            }
-        })
-        .collect()
 }

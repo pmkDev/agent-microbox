@@ -14,6 +14,7 @@ use crate::packages::PackagesRejection;
 use crate::patch::PatchRejection;
 use crate::policy::PolicyError;
 use crate::preflight::PreflightError;
+use crate::screen::visible;
 use crate::secrets::Redactor;
 use crate::toolchain::ToolchainRejection;
 
@@ -59,11 +60,14 @@ pub enum ExitCode {
     /// `microbox branch` made no branch, for a reason it names: the run has no patch, the patch
     /// belongs to another repository, the branch exists, and so on. The repository is as it was.
     BranchRefused,
+    /// `microbox demo` ran, and its box did not show that it stopped every attempt of the demo's
+    /// script: one got through, or left no record.
+    DemoFailed,
 }
 
 impl ExitCode {
     /// Every exit code, in numeric order.
-    pub const ALL: [ExitCode; 15] = [
+    pub const ALL: [ExitCode; 16] = [
         ExitCode::Success,
         ExitCode::InternalError,
         ExitCode::Usage,
@@ -79,6 +83,7 @@ impl ExitCode {
         ExitCode::PackagesRejected,
         ExitCode::AgentBundleRejected,
         ExitCode::BranchRefused,
+        ExitCode::DemoFailed,
     ];
 
     /// Stable machine-readable name, as documented.
@@ -99,6 +104,7 @@ impl ExitCode {
             ExitCode::PackagesRejected => "packages_rejected",
             ExitCode::AgentBundleRejected => "agent_bundle_rejected",
             ExitCode::BranchRefused => "branch_refused",
+            ExitCode::DemoFailed => "demo_failed",
         }
     }
 
@@ -120,6 +126,7 @@ impl ExitCode {
             ExitCode::PackagesRejected => 12,
             ExitCode::AgentBundleRejected => 13,
             ExitCode::BranchRefused => 14,
+            ExitCode::DemoFailed => 15,
         }
     }
 
@@ -281,7 +288,11 @@ impl RunStatus {
             } => Some(format!(
                 "agent login state in the {} (INV-24): {}{}",
                 location.as_str(),
-                paths.join(", "),
+                paths
+                    .iter()
+                    .map(|path| visible(path))
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 below
                     .map(|dir| format!("; the path of the repository or folder leads through `{dir}`, where every file counts"))
                     .unwrap_or_default()

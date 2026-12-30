@@ -73,7 +73,7 @@ The new version is put beside yours, and the link changes last. An update that f
 
 ### The offer
 
-On a terminal, the commands that start a box or fetch something, such as `microbox run`, look for a newer release themselves before they start, and ask whether to install it:
+On a terminal, the commands that start a box or fetch something (`microbox run`, `claude`, `demo` and `fetch`) look for a newer release themselves before they start, and ask whether to install it:
 
 - **At most once in 24 hours, for at most one second.** When you are offline, nothing is shown, and it counts as asked.
 - **Yes** installs it. The command you typed then goes on with the version it was started with.
@@ -147,7 +147,7 @@ What stays:
 
 - A key in the credential store that you did not remove first. `secret-tool clear service microbox name ANTHROPIC_API_KEY` removes it without `microbox`.
 - What is yours: the events of your runs (`.microbox-runs` where you started them, or `--events-dir`), an image store you made with `microbox fetch --store`, and the branches of `microbox branch`.
-- An empty file, `microbox-worktrees.lock`, in the git directory of each repository you used `microbox run` in. You can delete it when no run is going on.
+- An empty file, `microbox-worktrees.lock`, in the git directory of each repository you used `microbox run` or `microbox claude` in. You can delete it when no run is going on.
 - `~/.local/bin` and its neighbours, which other programs use too.
 
 ## How it is tested

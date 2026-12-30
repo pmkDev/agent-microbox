@@ -68,16 +68,29 @@ impl BoxId {
     }
 }
 
-/// The command the agent runs inside the box for this task.
+/// The command the agent runs inside the box for this task: a program and its arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentCommand(String);
+pub struct AgentCommand(Vec<String>);
 
 impl AgentCommand {
+    /// `command` for the box's `/bin/sh -c`.
     pub fn new(command: impl Into<String>) -> Self {
-        Self(command.into())
+        Self::program(["/bin/sh", "-c"], command)
     }
 
-    pub fn as_str(&self) -> &str {
+    /// The program and arguments in `start`, then `last` as one more argument. No shell reads any
+    /// of them.
+    pub(crate) fn program(
+        start: impl IntoIterator<Item = &'static str>,
+        last: impl Into<String>,
+    ) -> Self {
+        let mut argv: Vec<String> = start.into_iter().map(str::to_owned).collect();
+        argv.push(last.into());
+        Self(argv)
+    }
+
+    /// The program, then its arguments. Never empty.
+    pub fn argv(&self) -> &[String] {
         &self.0
     }
 }

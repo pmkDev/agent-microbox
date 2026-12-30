@@ -117,6 +117,40 @@ pub(super) struct LimitSetting {
     origin: String,
 }
 
+impl LimitSetting {
+    /// Name and value for people, beside the one of `without`, the limits that apply without this
+    /// setting.
+    pub(super) fn describe(&self, without: &Limits) -> String {
+        let shown = |value: u64| match self.name {
+            LimitName::Setup | LimitName::WallClock | LimitName::Idle => match value {
+                ms if ms % 3_600_000 == 0 => format!("{}h", ms / 3_600_000),
+                ms if ms % 60_000 == 0 => format!("{}m", ms / 60_000),
+                ms => format!("{}s", ms / 1_000),
+            },
+            _ => value.to_string(),
+        };
+        format!(
+            "{} {} (default {}){}",
+            self.name.as_str(),
+            shown(self.value),
+            shown(self.name.get(without)),
+            if self.raises(without) { ", RAISED" } else { "" }
+        )
+    }
+
+    pub(super) fn raises(&self, without: &Limits) -> bool {
+        self.value > self.name.get(without)
+    }
+
+    pub(super) fn lowers(&self, without: &Limits) -> bool {
+        self.value < self.name.get(without)
+    }
+
+    pub(super) fn reason(&self) -> Option<&str> {
+        self.reason.as_deref()
+    }
+}
+
 /// Parses `[limits]`: values must be positive, durations like `90s`, `30m`, `2h`; a given
 /// `reason` must not be blank. Whether a reason is required is decided when merging.
 pub(super) fn settings(

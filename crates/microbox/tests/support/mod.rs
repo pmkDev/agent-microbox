@@ -2,6 +2,7 @@
 
 #![allow(dead_code)]
 
+pub mod claude;
 pub mod pty;
 pub mod secret_tool;
 
@@ -418,6 +419,7 @@ impl SandboxRuntime for FakeRuntime {
 }
 
 /// A temporary directory removed on drop. Uses only std to keep dev-dependencies at zero.
+#[derive(Debug)]
 pub struct TempDir(PathBuf);
 
 impl TempDir {

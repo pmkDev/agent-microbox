@@ -288,9 +288,82 @@ fn nobody_is_asked_and_github_neither_where_a_question_does_not_belong() {
         quiet(args, &|_| {});
     }
 
+    for args in [&["claude", "task", "--json"][..], &["demo", "--json"]] {
+        quiet(args, &|_| {});
+    }
+    for args in [&["claude", "task"][..], &["demo"]] {
+        quiet(args, &|c| {
+            c.stdout(Stdio::null());
+        });
+        quiet(args, &|c| {
+            c.env("CI", "");
+        });
+        quiet(args, &|c| {
+            c.env("MICROBOX_NO_UPDATE_CHECK", "1");
+        });
+    }
+
     // The control: the same command, with all three.
     answered(&host, "n\r", RUN_ENDED);
     assert_eq!(host.addresses(), [NEWEST]);
+}
+
+/// Each of them starts a box.
+#[test]
+fn the_demo_offers_it_too() {
+    let host = installed();
+    let pty = Pty::new();
+    let mut demo = typed(&host, &pty, &["demo"], |_| {});
+    pty.answer(QUESTION, "n\r");
+    let status = demo.wait().unwrap();
+    pty.wait_for("shows nothing about the box");
+    assert_eq!(status.code(), Some(3), "{}", pty.screen());
+    assert_eq!(host.addresses(), [NEWEST]);
+
+    // The day's question was asked, whichever command comes next.
+    let pty = Pty::new();
+    typed(&host, &pty, &RUN, |_| {}).wait().unwrap();
+    assert!(!pty.screen().contains(QUESTION), "{}", pty.screen());
+}
+
+/// `microbox claude` has questions of its own. The offer comes first, and an answer to it, or what
+/// was typed too much there, answers none of them.
+#[test]
+fn claude_offers_it_before_its_own_questions() {
+    const POLICY: &str = "until they change? [y/N]";
+    let host = installed();
+    let hook = host.path("hook-ran").display().to_string();
+    host.dir.write(
+        "repo/.microbox.toml",
+        &format!("[hooks]\npre_start = [{{ command = [\"touch\", \"{hook}\"] }}]\n"),
+    );
+    for args in [
+        &["init", "-q"][..],
+        &["add", "-A"],
+        &["commit", "-q", "-m", "base"],
+    ] {
+        let done = Command::new("git")
+            .current_dir(host.path("repo"))
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(done.success());
+    }
+    let pty = Pty::new();
+    let mut claude = typed(&host, &pty, &["claude", "task"], |c| {
+        c.current_dir(host.path("repo"));
+    });
+    pty.wait_for("Install it now");
+    assert!(!pty.screen().contains(".microbox.toml"), "{}", pty.screen());
+    pty.answer(QUESTION, "y\ry\r");
+    pty.answer(POLICY, "n\r");
+    let status = claude.wait().unwrap();
+    let screen = pty.screen();
+    assert_eq!(status.code(), Some(4), "{screen}");
+    assert_eq!(host.installed_version(), format!("microbox {NEWER}\n"));
+    assert!(!host.path("hook-ran").exists(), "{screen}");
 }
 
 /// Job control stops a process that asks while another one has the terminal, and nobody sees why.

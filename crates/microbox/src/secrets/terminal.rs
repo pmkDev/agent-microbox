@@ -1,4 +1,5 @@
-//! Asks for a value on the terminal without showing it (the `prompt` provider).
+//! Asks on the terminal: for a value without showing it (the `prompt` provider), and questions
+//! whose answer may be seen.
 //!
 //! The question and the answer go through the controlling terminal, never through stdin or stdout,
 //! which can be files or pipes. While the user types, the terminal neither echoes nor turns Ctrl-C
@@ -12,7 +13,8 @@ use std::path::{Path, PathBuf};
 use rustix::fs::{Mode, OFlags};
 use rustix::process::getpgrp;
 use rustix::termios::{
-    LocalModes, OptionalActions, SpecialCodeIndex, Termios, tcgetattr, tcgetpgrp, tcsetattr,
+    LocalModes, OptionalActions, QueueSelector, SpecialCodeIndex, Termios, tcflush, tcgetattr,
+    tcgetpgrp, tcgetwinsize, tcsetattr,
 };
 
 use super::SecretValue;
@@ -81,6 +83,35 @@ impl Terminal {
         String::from_utf8(answer?)
             .map(SecretValue::new)
             .map_err(|_| TerminalError::NotText)
+    }
+}
+
+impl Terminal {
+    /// Shows `question` and reads one line. What was typed before the question stood there is
+    /// dropped: it cannot be meant as the answer. `question` must be safe to show
+    /// ([`crate::screen`]).
+    pub(crate) fn ask(&self, question: &str) -> Result<String, TerminalError> {
+        let terminal = open(&self.device).map_err(TerminalError::Missing)?;
+        tcflush(&terminal, QueueSelector::IFlush).map_err(io::Error::from)?;
+        (&terminal).write_all(question.as_bytes())?;
+        let answer = read_line(&terminal)?;
+        Ok(String::from_utf8_lossy(&answer).trim().to_owned())
+    }
+
+    /// Shows `text`, which must be safe to show.
+    pub(crate) fn show(&self, text: &str) -> Result<(), TerminalError> {
+        let terminal = open(&self.device).map_err(TerminalError::Missing)?;
+        Ok((&terminal).write_all(text.as_bytes())?)
+    }
+
+    /// How many columns the terminal has, 80 if it does not say.
+    pub(crate) fn columns(&self) -> usize {
+        open(&self.device)
+            .and_then(|terminal| Ok(tcgetwinsize(&terminal)?))
+            .map(|size| usize::from(size.ws_col))
+            .ok()
+            .filter(|&columns| columns > 0)
+            .unwrap_or(80)
     }
 }
 

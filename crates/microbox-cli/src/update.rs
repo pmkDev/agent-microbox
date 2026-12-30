@@ -10,6 +10,7 @@ use microbox::{
 };
 
 use crate::args::Command;
+use crate::say;
 
 #[derive(Debug)]
 pub struct UpdateArgs {
@@ -105,15 +106,14 @@ pub fn offer_before(command: &Command) -> Result<(), ExitCode> {
     if !Terminal::default().is_ours() {
         return Ok(());
     }
-    let question = format!(
-        "microbox: microbox {version} is out, you have {}. What is new and what breaks:\n  {}\n\
-         Install it now (about 270 MB)? [y/N] ",
+    say(&format!(
+        "microbox {version} is out, you have {}. What is new and what breaks: {}",
         updater.installation().version(),
         version.notes()
-    );
+    ));
     // Without echo: a command can ask for a key next, and whoever types that too early must not see
     // it on the screen.
-    let answer = match Terminal::default().ask_hidden(&question) {
+    let answer = match Terminal::default().ask_hidden("Install it now (about 270 MB)? [y/N] ") {
         Ok(answer) => answer.expose().trim().to_lowercase(),
         Err(TerminalError::Interrupted) => {
             return Err(crate::fail(false, ExitCode::InternalError, "interrupted"));
@@ -150,11 +150,7 @@ fn is_wanted() -> bool {
     let off = std::env::var_os("MICROBOX_NO_UPDATE_CHECK").is_some_and(|value| !value.is_empty());
     !off && !crate::in_ci()
         && std::io::stdin().is_terminal()
-        && std::io::stdout().is_terminal()
         && std::io::stderr().is_terminal()
+        && std::io::stdout().is_terminal()
         && Terminal::default().is_ours()
-}
-
-fn say(message: &str) {
-    eprintln!("microbox: {message}");
 }

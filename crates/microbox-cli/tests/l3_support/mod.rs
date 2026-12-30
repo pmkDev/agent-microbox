@@ -87,7 +87,7 @@ pub const PATCH_FILE: &str = "run.patch";
 pub enum ClaudeCode {
     /// It is in the signed image `microbox-claude`.
     Image,
-    /// It comes from its maker, as an agent bundle in `microbox-base`.
+    /// `microbox claude` brings it from its maker, as an agent bundle in `microbox-base`.
     AgentBundle,
 }
 
@@ -272,16 +272,6 @@ pub fn claude_command(prompt: &str) -> String {
          --permission-mode bypassPermissions --max-turns 40 < /dev/null",
         shell_quote(prompt)
     )
-}
-
-/// The box command for Claude Code as an agent bundle: the command line of its recipe, with the
-/// prompt as one more argument.
-pub fn claude_bundle_command(prompt: &str) -> String {
-    let recipe = microbox::CLAUDE_CODE;
-    let mut words = vec![recipe.command.to_owned()];
-    words.extend(recipe.args.iter().map(|arg| shell_quote(arg)));
-    words.push(shell_quote(prompt));
-    format!("{} < /dev/null", words.join(" "))
 }
 
 /// `s` as one POSIX shell word.

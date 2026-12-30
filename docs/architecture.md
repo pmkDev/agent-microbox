@@ -11,8 +11,10 @@ Run any coding agent on real tasks with full permissions while guaranteeing, fro
 ```
 ┌──────────────────────────── host (trusted) ────────────────────────────┐
 │                                                                        │
-│  microbox CLI (Rust)   run, fetch, stop, events, branch, key, update    │
+│  microbox CLI          run, claude, demo, fetch, stop, events, branch, │
+│   │                    key, update                                     │
 │   ├─ policy loader     profiles + .microbox.toml from the base commit  │
+│   ├─ approval          the user's yes to that file, for microbox claude│
 │   ├─ secret providers  env, keepassxc, keyring, prompt → memory only   │
 │   ├─ image verifier    pinned digest + cosign identity                 │
 │   ├─ toolchains        pinned, signed bundles, fetched and checked     │
@@ -55,9 +57,9 @@ A box with a host service also has a process recorder: it reports every program 
 
 | Crate | Role |
 |---|---|
-| `crates/microbox` | Library. Main seam: `run(RunRequest, &dyn SandboxRuntime) -> RunOutcome`. Everything on the host: `policy`, `secrets`, `image`, `toolchain`, `agent`, `packages`, `private_copies`, `tar`, `workspace`, `patch`, `branch`, `clean_checkout`, `hooks`, `events`, `lifecycle`, `limits`, `login_state`, `owner_lock`, `preflight`, `curl`, `update`, and the `SandboxRuntime` interface (`runtime.rs`). No runtime types. |
+| `crates/microbox` | Library. Main seam: `run(RunRequest, &dyn SandboxRuntime) -> RunOutcome`. Everything on the host: `policy`, `secrets`, `image`, `toolchain`, `agent`, `packages`, `private_copies`, `tar`, `workspace`, `patch`, `branch`, `claude` (the short form, `claude()`, which calls `run()`), `screen` (messages, and untrusted text made safe for a terminal), `demo`, `clean_checkout`, `hooks`, `events`, `lifecycle`, `limits`, `login_state`, `owner_lock`, `preflight`, `curl`, `update`, and the `SandboxRuntime` interface (`runtime.rs`). No runtime types. |
 | `crates/microbox-microsandbox` | The microsandbox adapter, `MicrosandboxRuntime: SandboxRuntime`. Only `src/sdk.rs` uses SDK types; `plan.rs` (`BoxPlan`), `retry.rs` (when a box start is tried again), `guest.rs` (fixed commands, box names and paths) and `secret_log.rs` are plain data and L1-tested. |
-| `crates/microbox-cli` | The `microbox` binary: argument parsing (standard library only), `--json` output, exit codes. A thin shell over `run()`, `stop_all()`, `create_branch()`, `EventsReport`, `Updater` and, for `microbox key`, `Keyring` and `Terminal`, wired to the adapter. |
+| `crates/microbox-cli` | The `microbox` binary: argument parsing (standard library only), `--json` output, exit codes. A thin shell over `run()`, `claude()`, `stop_all()`, `create_branch()`, `demo()`, `EventsReport`, `Updater` and, for `microbox key`, `Keyring` and `Terminal`, wired to the adapter. |
 | `images/base/recorder` | The process recorder, `microbox-recorder`: not part of the CLI but of `microbox-base`, built with the image. `recording.rs` turns audit records into protocol records, `service.rs` sends them (both L1-tested), `kernel.rs` holds the audit socket and rules, `agent.rs` the agent's control group, `supervisor.rs` runs the agent's command. |
 
 ### `SandboxRuntime`
@@ -106,6 +108,26 @@ Synchronous, `Sync` (the host watches limits while `exec` runs on another thread
 
 Committing, pushing and opening a PR happen **outside** the box, on a trusted path that applies the patch in a separate clean checkout (INV-33). `microbox branch` commits it to a new branch; pushing is up to the user. The library also provides `apply_in_clean_checkout` (new worktree of the base commit, `git apply --index`, hooks disabled), which the L3 tests use because they need the files. It checks files out with the repository's config, filters included.
 
+## The short form
+
+[`microbox claude`](configuration.md#microbox-claude) calls `claude()`. It makes the choices, calls the same `run()` as `microbox run`, and shows the result:
+
+```
+claude
+  HEAD ─► commit id    once; everything below uses this commit
+  ClaudeKey            which key is there? it decides the profile
+  PolicyReview         .microbox.toml of the commit: a yes to these bytes? else show and ask (ADR-0019)
+  run()                with the approved policy, the agent bundle and an idle limit above the wall clock
+    WatchedRuntime     the real runtime; what the run asks of it says how far it is
+    WatchedFetcher     the real download; the size of its file is the progress
+  review               changed files, the diff if wanted, create_branch() after a yes
+```
+
+- **`run()` does not know about it.** The progress comes from wrapping its two partners, so there is no second way to run a box.
+- **Everything shown is the host's:** its clock, the stage of the run and the refusals in the runtime's log, read every few seconds while the agent works. The agent's output is counted as activity and dropped, as in every run.
+- **Untrusted text** (names of files and hosts, the diff, the policy file, errors that quote them) goes through `screen`, as in every command. It shows control characters and characters that turn or hide text as codes. Only the first line of a message starts with `microbox: `. Every further one stands behind the mark `  | `. So a file name with a line break cannot pass for a message of `microbox`. On a terminal that also goes for a line that is too long for it. In a pipe or a file nothing is broken: where a pager or a terminal breaks such a line later, no mark stands there.
+- **The task** is the last argument of the agent's command line, from `argv` to `argv`. No shell reads it, neither on the host nor in the box.
+
 ## A patch on a branch
 
 [`microbox branch`](configuration.md#microbox-branch) calls `create_branch()`. The run may be long ago, so nothing is taken for granted: the repository, its config and the patch file are all untrusted.
@@ -134,6 +156,26 @@ create_branch
 - **Why the result is checked too:** a patch need not state the mode of a file that the base commit has. Git's patch for a moved symlink does not say that it is one.
 - An attempt that fails once the patch is applied leaves objects that nothing refers to; `git gc` removes them.
 
+## The demo
+
+[`microbox demo`](configuration.md#microbox-demo) calls `demo()`, so that `microbox setup` can call it too. It is `run()` with a request of its own, and a judgement of what the run left:
+
+```
+demo()
+  <state_dir>/demo/<id>     locked; an invented git repository with its .microbox.toml
+  run()                     microbox-base, the script src/demo/attack.sh as the task,
+  │                         a made-up key from a HostEnv that the demo builds itself
+  ├─ events (host)      ──► the only thing that can count an attempt as stopped
+  └─ patch (from box)   ──► can only fail the demo: the key in it, "got through",
+                            no placeholder or decoy (the script did not look).
+                            "unreachable" changes the advice, never whether it succeeds
+  remove <state_dir>/demo/<id>
+```
+
+The environment of the user's shell plays no part: the demo's `SecretProviders` hold the made-up key and nothing else. An attempt without a record counts as not stopped, so a runtime that stops to log its refusals fails the demo instead of passing it.
+
+The runtime can answer a request that it cut with an HTTP 403 of its own, in the website's place. The script knows that answer by its code (`secret_policy_denied` for a secret, `network_policy_denied` for the network policy) and does not take it for the website's; any other answer, an error page too, counts as "got through". The L1 tests run the real script with stand-ins for `curl` and `getent`, so what it writes and what `demo()` reads cannot drift apart.
+
 ## Host state and cleanup
 
 A killed CLI must leave nothing behind past the next run (INV-23, INV-42). Per-run host state is owned through lock files that are created and locked **before** the state they guard (`OwnerLock`); the kernel drops the lock when the process dies, so state whose lock nobody holds is a leftover.
@@ -143,10 +185,12 @@ A killed CLI must leave nothing behind past the next run (INV-23, INV-42). Per-r
 | Box record: the box's id, and in the next line its runtime home | `<state_dir>/boxes/<run_id>.box`, locked by its run | Next run (step 6), `stop --all`, both only for boxes of their own runtime |
 | Parallel slot | `<state_dir>/slots/<n>.lock` | Released with the lock |
 | Worktree | `<tmp>/microbox-worktrees/<run_id>` and `<run_id>.lock` | The run, or the next run (step 8) |
+| Repository and results of `microbox demo` | `<state_dir>/demo/<id>` and `<id>.lock` | The demo, or the next one |
 | Clean checkout of `microbox branch` | `<tmp>/microbox-worktrees/<id>` and `<id>.lock` | The command itself, or the next run (step 8) |
 | Fetched bundles | `<state_dir>/toolchains/<run_id>` and `<run_id>.lock` | The run right after the check, or the next run (step 6) |
 | Download of an agent bundle | `<state_dir>/agents/<run_id>` and `<run_id>.lock` | The run right after the check, or the next run (step 6) |
 | Checked agent bundles | `<state_dir>/agents/<name>-<version>.tgz` | Nobody: they are kept for the next runs, which compare them again |
+| Approval of a project policy | `<state_dir>/approvals/<hash of the git directory>`, the SHA-256 of the file | Nobody: it is replaced by the next yes |
 | Downloads of `microbox fetch` | `<store>/.partial/<id>` and `<id>.lock` | The `fetch` itself, or the next one into this store |
 | Box runtime home | `~/.microsandbox/mb/<id>` and `<id>.lock` (`MSB_HOME`, if set, instead of `~/.microsandbox`); `~/.microbox/<id>` for an [installation with its own copies](configuration.md#the-runtime-and-cosign) | `destroy`, or the next run through `leftovers()` (step 6) |
 | When `microbox` looked for a newer release, and which one the user did not want | `<state_dir>/update/memory.json`, only for the user; `lock` beside it | Nobody: it is overwritten. Downloads of an update lie there without a name, so a kill leaves none |
@@ -262,7 +306,7 @@ update                              question before a box or a fetch
   compare         newer than this one? ......... and not declined, then ask the user
   curl            install.sh and install.sh.sigstore.json of vX.Y.Z
   cosign          signed by release.yml@refs/tags/vX.Y.Z?   and does it install X.Y.Z?
-  sh install.sh   all checks of an installation; the link changes last
+  sh install.sh   all checks of an installation; the link changes last.
 ```
 
 The CLI itself ships as the CLI image `ghcr.io/pmkdev/microbox-cli`: `FROM scratch` with `/usr/local/bin/microbox` (linux x86_64, needs glibc >= 2.39 and `libgcc_s` in the consumer's image) and the licences of the third-party crates in it, a carrier for consumers that copy the binary into their own image, pinned by digest. `.github/workflows/release.yml` publishes it for a tag `vX.Y.Z` on a commit of `main` that matches the workspace version: the binary is compiled in a read-only job; a separate job packages those exact bytes, pushes, attaches SBOM (from `Cargo.lock`) and provenance attestations and signs keyless with cosign (GitHub OIDC, no secret). The GitHub release has the same bytes as a download, `microbox`, with `microbox.sha256`, the signature bundle `microbox.sigstore.json` and `install.sh`, which holds the checksums of both and has a signature of its own; a read-only job installs them in a fresh Ubuntu before the release is made; the workflow compares the file with the program in the pushed image, and publishes the release only when it offers exactly the files that were made. Its notes start with what is new, what breaks and how to update (`release-notes/<tag>.md`) and record the image's digest. Manual dispatch is a dry run. Consumers verify the image as the CLI verifies agent images, and the download with `cosign verify-blob`, both with the identity of the release workflow on the tag:
@@ -284,8 +328,8 @@ The image contains only the CLI and those licences. Where it runs, the consumer 
 | Layer | Needs | Runs |
 |---|---|---|
 | L1 unit | nothing | every push and pull request (`.github/workflows/ci.yml`: format, clippy, `cargo test --locked`, each for the workspace and for `images/base/recorder`). Includes the architecture test and the L1 tests of the CLI binary (`tests/cli.rs`) |
-| L2 integration | KVM, microsandbox 0.8.7, cosign; docker for `contract`; docker and `skopeo` to build the toolchain bundles that `run-l2` tests; `sudo` without a password and a free port 8443 for `run-l2` and `binary-l2` | `main` and every PR (`.github/workflows/l2.yml`), GitHub-hosted `ubuntu-latest`; fails without KVM. A pull request into `main` that changes only text and images (listed in [AGENTS.md](../AGENTS.md)) skips the box runs; a required check of each name still reports, and fails unless its box run passed or was skipped for that one reason. Three box runs, the jobs named `<check>-boxes`: `contract` (`cargo test -p microbox-microsandbox --features l2 --test contract`, with the process recorder's tests), `run-l2` (`--test run_l2`: `run()` with the adapter and the pinned, signed images, verified with the real `CosignVerifier`, including a killed CLI whose box home and worktree the next run removes, boxes with the toolchain bundles built from the checkout, each on its own and all together, that build and test projects offline, and a run recorded by the process recorder) and `binary-l2` (`cargo test -p microbox-cli --features l2`: the real binary, a malicious agent that tries to break out, one run per exit code a KVM host can produce, two whose image download breaks off (once and every time), runs from an [image store](configuration.md#image-store) in a network namespace without network, also with a changed and an unsigned image, a recorded run, a run of an installation with its own copies beside another microsandbox, and one in which the agent reads Claude Code's managed settings and cannot change them) |
-| L3 end-to-end | KVM + model credential | `main` and manual dispatch, behind a protected environment (`.github/workflows/l3.yml`, environment `e2e`). Claude Code, once from `microbox-claude` and once as an agent bundle in `microbox-base`, solves the tasks stored as data in `tests/l3/tasks/` on fixture repositories in `tests/l3/fixtures/`; the patch is applied in a clean checkout and the task's checks run there, in a separate job on a fresh runner that never had the token (agent code must never share a runner with it). `cargo test -p microbox-cli --features l3 --test l3`, then `--test l3_checks`; the L1 test `l3_tasks` proves every task against a known-good patch |
+| L2 integration | KVM, microsandbox 0.8.7, cosign; docker for `contract`; docker and `skopeo` to build the toolchain bundles that `run-l2` tests; `sudo` without a password and a free port 8443 for `run-l2` and `binary-l2` | `main` and every PR (`.github/workflows/l2.yml`), GitHub-hosted `ubuntu-latest`; fails without KVM. A pull request into `main` that changes only text and images (listed in [AGENTS.md](../AGENTS.md)) skips the box runs; a required check of each name still reports, and fails unless its box run passed or was skipped for that one reason. Three box runs, the jobs named `<check>-boxes`: `contract` (`cargo test -p microbox-microsandbox --features l2 --test contract`, with the process recorder's tests), `run-l2` (`--test run_l2`: `run()` with the adapter and the pinned, signed images, verified with the real `CosignVerifier`, including a killed CLI whose box home and worktree the next run removes, boxes with the toolchain bundles built from the checkout, each on its own and all together, that build and test projects offline, and a run recorded by the process recorder) and `binary-l2` (`cargo test -p microbox-cli --features l2`: the real binary, a malicious agent that tries to break out, the demo, one run per exit code a KVM host can produce, two whose image download breaks off (once and every time), runs from an [image store](configuration.md#image-store) in a network namespace without network, also with a changed and an unsigned image, a recorded run, a run of an installation with its own copies beside another microsandbox, and one in which the agent reads Claude Code's managed settings and cannot change them) |
+| L3 end-to-end | KVM + model credential | `main` and manual dispatch, behind a protected environment (`.github/workflows/l3.yml`, environment `e2e`). Claude Code, once from `microbox-claude` with `microbox run` and once with `microbox claude`, as an agent bundle in `microbox-base`, solves the tasks stored as data in `tests/l3/tasks/` on fixture repositories in `tests/l3/fixtures/`; the patch is applied in a clean checkout and the task's checks run there, in a separate job on a fresh runner that never had the token (agent code must never share a runner with it). `cargo test -p microbox-cli --features l3 --test l3`, then `--test l3_checks`; the L1 test `l3_tasks` proves every task against a known-good patch |
 
 Not a test: `.github/workflows/deny.yml` runs cargo-deny on every pull request, on every push to `main` and daily, for the workspace and for `images/base/recorder`. It fails for a crate with a known vulnerability or unsound code, a yanked one, one under a licence that `deny.toml` does not allow, and one that does not come from crates.io. An exception stands in `deny.toml` with its reason. A new advisory can turn a pull request red that has nothing to do with it. Its second job, `notices`, writes the licences that a release ships with the binary, so that a crate or an update that breaks this shows up before the release.
 

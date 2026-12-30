@@ -10,6 +10,7 @@
 | **Agent image** | Signed OCI image with exactly one agent, built on the base image (`microbox-base` → `microbox-claude`). | |
 | **Profile** | Reusable, reviewed policy building block in this repo (`profiles/*.toml`), e.g. `offline`, `llm-anthropic`. | |
 | **Project policy** | `.microbox.toml` in a consuming repo. Selects and narrows profiles, adds entries with a `reason`. Read from the base commit only. | config (ambiguous) |
+| **Approval** | The user's yes to the exact content of a repository's project policy, kept on the user's machine. `microbox claude` asks for it ([ADR-0019](docs/adr/0019-a-yes-before-a-project-policy-applies.md)). | trust, consent |
 | **Effective policy** | Profiles merged with the project policy for one run. | |
 | **Allow entry** | One opened hostname (or limit increase) with its `reason`. | whitelist |
 | **Host service** | The one service on the host's loopback a profile may open: a port, the CA its certificate is verified against, and a `reason`. The box reaches it as `host.microsandbox.internal:<port>` ([ADR-0012](docs/adr/0012-host-service-entry.md)). | host rule, sidecar rule |
@@ -17,7 +18,7 @@
 | **Process start** | One program started in the box, with its command line, parent, time and exit code. | command (as a noun), exec |
 | **Denial** | A request the runtime refused and logged (DNS, TCP/TLS, secret violation). | block (as a noun) |
 | **Event** | One structured JSONL record produced on the host (denial, lifecycle, hook result, summary). | log line |
-| **Placeholder** | What the guest sees instead of a secret value. | fake secret |
+| **Placeholder** | What the guest sees instead of a secret value. The report of `microbox demo` calls it the stand-in. | fake secret |
 | **Secret reference** | Where the host fetches a real value from (`env`, `keepassxc`, `keyring`, `prompt`). Never the value itself. | |
 | **Credential store** | The desktop's own store for passwords (Secret Service, such as GNOME Keyring), which the source `keyring` reads. | keychain, wallet |
 | **Secret violation** | A placeholder sent to a destination it is not bound to. | |
@@ -30,7 +31,9 @@
 | **Image store** | A local directory with signed agent images and toolchain bundles, filled by `microbox fetch`, from which a run starts without network. Nothing in it is trusted; every run checks what it takes ([ADR-0015](docs/adr/0015-image-store.md)). | image cache, mirror |
 | **Copy-in** | Streaming a toolchain bundle, an agent bundle, prepared packages or the workspace into the box as a tar archive at start. | mount |
 | **Patch** | The only artefact leaving the box: a diff against the base commit, validated before use. | output, result |
+| **Demo** | `microbox demo`: a run of a hostile script that ships with `microbox`, on an invented repository with a made-up key, and the report of what stopped it. | example run |
 | **Hook** | External host command run on a lifecycle event (`pre-start`, `on-violation`). | plugin |
 | **Contract test** | L2 test that provokes each denial type and checks the resulting event, so runtime log format changes fail CI. | |
 | **L1 / L2 / L3** | Test layers: unit (no KVM), integration (real VM), end-to-end (real agent). | |
+| **Short form** | `microbox claude "<task>"`: a `microbox run` whose choices (base commit, profile, agent, image) are made. | wrapper, quick mode |
 | **Factory** | Future: trigger + profile + agent + task + evals, running many boxes. Out of scope for the PoC. | |

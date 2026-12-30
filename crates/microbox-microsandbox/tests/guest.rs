@@ -3,6 +3,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use microbox::{
@@ -32,6 +33,64 @@ fn the_agent_command_runs_through_the_image_entrypoint_as_a_single_shell_argumen
             cwd: WORKSPACE.to_owned(),
         }
     );
+}
+
+/// Tasks that a shell on the way would change.
+const TASKS: [&str; 5] = [
+    "say \"hi\" and 'bye'",
+    "$(touch /tmp/ran) `touch /tmp/ran` $HOME ; exit 1",
+    "first line\nsecond line\n",
+    "--dangerous-looking option",
+    "",
+];
+
+#[test]
+fn the_task_of_an_agent_bundle_is_exactly_one_argument_and_no_shell_reads_it() {
+    for task in TASKS {
+        let command = CLAUDE_CODE.command_for(task);
+        let cmd = agent_command(&command, None);
+        assert_eq!(
+            (cmd.program.as_str(), cmd.cwd.as_str()),
+            (ENTRYPOINT, WORKSPACE)
+        );
+        assert_eq!(cmd.args[0], "claude");
+        assert_eq!(cmd.args[1..cmd.args.len() - 1], *CLAUDE_CODE.args);
+        assert_eq!(cmd.args[cmd.args.len() - 1], task);
+        // What ends the options comes right before it, so a leading dash starts none.
+        assert_eq!(cmd.args[cmd.args.len() - 2], "--");
+    }
+}
+
+#[test]
+fn with_toolchains_a_real_shell_hands_the_task_on_as_the_same_one_argument() {
+    let dir = std::env::temp_dir().join(format!("microbox-guest-argv-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let profile = dir.join("toolchains.sh");
+    std::fs::write(&profile, format!("PATH='{}':$PATH\n", dir.display())).unwrap();
+    // Stands for the program `claude`: prints its arguments, each with a NUL after it.
+    let claude = dir.join("claude");
+    std::fs::write(&claude, "#!/bin/sh\nprintf '%s\\0' \"$@\"\n").unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for task in TASKS {
+        let cmd = agent_command_with_toolchains(&CLAUDE_CODE.command_for(task), None);
+        let script = cmd.args[2].replace(
+            "/etc/profile.d/microbox-toolchains.sh",
+            profile.to_str().unwrap(),
+        );
+        let out = std::process::Command::new(&cmd.args[0])
+            .arg(&cmd.args[1])
+            .arg(script)
+            .args(&cmd.args[3..])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let mut expected: Vec<&str> = CLAUDE_CODE.args.to_vec();
+        expected.push(task);
+        let printed = String::from_utf8(out.stdout).unwrap();
+        let printed: Vec<&str> = printed.strip_suffix('\0').unwrap().split('\0').collect();
+        assert_eq!(printed, expected);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -190,7 +249,7 @@ fn a_task_in_a_box_with_toolchains_still_is_one_argument_behind_the_entrypoint()
         cmd.args
     );
     assert!(!cmd.args[2].contains("echo"), "{:?}", cmd.args);
-    assert_eq!(cmd.args[3..], ["sh", "echo 'hi' && $(id)"]);
+    assert_eq!(cmd.args[3..], ["sh", "/bin/sh", "-c", "echo 'hi' && $(id)"]);
 
     // With a host service it is recorded like any other task.
     let service = HostServicePlan {

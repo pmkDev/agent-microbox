@@ -3,6 +3,8 @@
 //! exit code.
 
 mod args;
+mod claude;
+mod demo;
 mod key;
 mod update;
 
@@ -14,8 +16,8 @@ use microbox::{
     BaseCommit, BranchRequest, BundleFetcher, CosignFetcher, CosignVerifier, DEFAULT_HOOK_TIMEOUT,
     EVENT_SCHEMA_VERSION, EventsReport, ExitCode, FetchReport, HostEnv, ImageChoice, ImageRequest,
     ImageStore, ImageVerifier, Keepassxc, Keyring, KvmProbe, Limits, PinnedImages,
-    PinnedToolchains, PrivateCopies, RunRequest, SecretProviders, StoreError, Terminal,
-    ToolchainSupply, WorkspaceRequest, create_branch, run, stop_all,
+    PinnedToolchains, PrivateCopies, RunRequest, Screen, SecretProviders, StoreError, Terminal,
+    ToolchainSupply, WorkspaceRequest, create_branch, for_stdout, run, stop_all,
 };
 use microbox_microsandbox::MicrosandboxRuntime;
 
@@ -38,17 +40,20 @@ fn main() -> ProcessExitCode {
         }
         Ok(Command::Version(version_args)) => version_command(version_args),
         Ok(Command::Run(run_args)) => run_command(*run_args),
+        Ok(Command::Claude(claude_args)) => claude::run(claude_args),
         Ok(Command::Fetch(fetch_args)) => fetch_command(fetch_args),
         Ok(Command::StopAll(stop_args)) => stop_command(stop_args),
         Ok(Command::Events(events_args)) => events_command(events_args),
         Ok(Command::Key(key_args)) => key::run(key_args),
         Ok(Command::Branch(branch_args)) => branch_command(branch_args),
+        Ok(Command::Demo(demo_args)) => demo::command(demo_args),
         Ok(Command::Update(update_args)) => update::run(update_args),
         // Arguments that do not parse have no `json` field to read; any `--json` among them
         // asks for the error object.
         Err(e) if argv.iter().any(|a| a == "--json") => fail(true, ExitCode::Usage, &e),
         Err(e) => {
-            eprintln!("microbox: {e}\n\n{USAGE}");
+            say(&e);
+            eprint!("\n{USAGE}");
             ExitCode::Usage
         }
     };
@@ -67,6 +72,12 @@ fn version_command(args: VersionArgs) -> ExitCode {
     ExitCode::Success
 }
 
+/// A message for people. The only way to stderr: what a repository or a box chose cannot look like a
+/// message of its own there.
+fn say(message: &str) {
+    Screen::stderr(false).say(message);
+}
+
 /// Reports a failure that happened before the command had a result of its own: the error on
 /// stderr and, with `--json`, the documented error object on stdout. Only for messages that
 /// cannot hold a secret value (outside `run` only `key` has one, and its errors never repeat it).
@@ -74,7 +85,7 @@ fn fail(json: bool, code: ExitCode, error: &str) -> ExitCode {
     if json {
         println!("{}", code.error_json(error));
     }
-    eprintln!("microbox: {error}");
+    say(error);
     code
 }
 
@@ -183,11 +194,11 @@ fn run_command(args: RunArgs) -> ExitCode {
         Err(e) => return fail(args.json, ExitCode::InternalError, &e.to_string()),
     };
     if let ImageChoice::Dev(reference) = &args.image {
-        eprintln!(
-            "microbox: WARNING: --dev-image {reference}: this image is NOT verified (no pinned \
+        say(&format!(
+            "WARNING: --dev-image {reference}: this image is NOT verified (no pinned \
              digest, no signature check). Every event of this run is tagged `dev_image`. Never \
              use it for real work; it is refused when CI is set."
-        );
+        ));
     }
     let image = ImageRequest {
         choice: args.image,
@@ -229,18 +240,18 @@ fn run_command(args: RunArgs) -> ExitCode {
         println!("{}", outcome.summary_json());
     } else {
         match outcome.status.error() {
-            None => eprintln!("microbox: run {} succeeded", outcome.run_id),
-            Some(error) => eprintln!(
-                "microbox: run {} {}: {error}",
+            None => say(&format!("run {} succeeded", outcome.run_id)),
+            Some(error) => say(&format!(
+                "run {} {}: {error}",
                 outcome.run_id,
                 outcome.exit_code().name().replace('_', " ")
-            ),
+            )),
         }
         if let Some(file) = &outcome.events_file {
-            eprintln!("microbox: events in {}", file.display());
+            Screen::stderr(false).say_unbroken(&format!("events in {}", file.display()));
         }
         if let Some(file) = &outcome.patch_file {
-            eprintln!("microbox: patch in {}", file.display());
+            Screen::stderr(false).say_unbroken(&format!("patch in {}", file.display()));
         }
     }
     outcome.exit_code()
@@ -292,7 +303,7 @@ fn fetch_command(args: FetchArgs) -> ExitCode {
             }
             Err(e @ StoreError::Unusable { .. }) => return internal(e.to_string()),
         };
-        eprintln!("microbox: {name} ({image}): {}", fetched.name());
+        say(&format!("{name} ({image}): {}", fetched.name()));
         report.stored.push((name, image.clone(), fetched));
     }
     if args.json {
@@ -310,9 +321,9 @@ fn stop_command(args: StopArgs) -> ExitCode {
     if args.json {
         println!("{}", report.summary_json());
     } else {
-        eprintln!("microbox: stopped {} box(es)", report.stopped.len());
+        say(&format!("stopped {} box(es)", report.stopped.len()));
         for (id, error) in &report.failed {
-            eprintln!("microbox: cannot stop box {}: {error}", id.as_str());
+            say(&format!("cannot stop box {}: {error}", id.as_str()));
         }
     }
     if report.is_complete() {
@@ -341,7 +352,7 @@ fn events_command(args: EventsArgs) -> ExitCode {
     };
     match EventsReport::from_jsonl(&text, &args.types) {
         Ok(report) if args.json => println!("{}", report.to_json()),
-        Ok(report) => print!("{}", report.to_human()),
+        Ok(report) => print!("{}", for_stdout(&report.to_human())),
         Err(e) => {
             let error = format!("cannot read {}: {e}", file.display());
             return fail(args.json, ExitCode::InternalError, &error);
@@ -361,7 +372,7 @@ fn branch_command(args: BranchArgs) -> ExitCode {
         Ok(branch) if args.json => println!("{}", branch.summary_json()),
         Ok(branch) => {
             for line in branch.to_human().lines() {
-                eprintln!("microbox: {line}");
+                say(line);
             }
         }
         Err(e) => return fail(args.json, e.exit_code(), &e.to_string()),
