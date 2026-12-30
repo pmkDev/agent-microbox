@@ -492,6 +492,30 @@ fn an_older_or_equal_version_is_never_installed() {
 }
 
 #[test]
+fn a_version_that_was_installed_during_the_download_stays() {
+    let mut host = Host::new("update-meanwhile");
+    host.release("1.3.0");
+    host.add("1.4.0");
+    let newer = host.program("1.4.0");
+    let link = host.path(".local/bin/microbox");
+    let moves = format!("ln -sfn '{}' '{}'", newer.display(), link.display());
+    host.curl = script(&host.dir, "slow", &format!("{moves}\n{CURL}"));
+
+    let error = host.updater().install(version("1.3.0")).unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            UpdateError::NotUpdatable(NotUpdatable::NotLinked { .. })
+        ),
+        "{error}"
+    );
+    assert!(host.questions() > 0);
+    assert!(!host.path("ran").exists());
+    assert_eq!(fs::read_link(link).unwrap(), newer);
+}
+
+#[test]
 fn a_script_that_fails_or_did_not_move_the_link_is_a_failed_update() {
     let host = Host::new("update-failed");
     for last in ["exit 1", "exit 0"] {

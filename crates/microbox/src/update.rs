@@ -149,11 +149,11 @@ impl Updater {
         }
         let memory = self.memory()?;
         // Somebody may have installed another version while the user thought about it.
-        if !self.installation.is_current() {
-            return Err(self.installation.not_linked().into());
-        }
+        self.installation.check_current()?;
         let refused = |reason| UpdateError::Refused { version, reason };
         let script = self.install_script(version, &memory).map_err(refused)?;
+        // Or during the downloads. The script would move the link back from a newer one.
+        self.installation.check_current()?;
         let done = child_env::command("/bin/sh")
             .arg(path_of(&script))
             .stdin(Stdio::null())

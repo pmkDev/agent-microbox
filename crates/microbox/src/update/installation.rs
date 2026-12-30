@@ -80,12 +80,11 @@ impl Installation {
         };
         // Its own place, and the place that a new version goes beside.
         let place = home.join(ROOT).join(version.to_string()).join("microbox");
-        let in_place = fs::canonicalize(place).ok().as_deref() == Some(program);
-        if in_place && installation.is_current() {
-            Ok(installation)
-        } else {
-            Err(installation.not_linked())
+        if fs::canonicalize(place).ok().as_deref() != Some(program) {
+            return Err(installation.not_linked());
         }
+        installation.check_current()?;
+        Ok(installation)
     }
 
     pub fn version(&self) -> ReleaseVersion {
@@ -97,9 +96,14 @@ impl Installation {
         self.program.parent().unwrap_or(&self.program)
     }
 
-    /// Whether the user's link leads here now. It does no more once another version is installed.
-    pub(super) fn is_current(&self) -> bool {
-        self.leads_to(&self.program)
+    /// Checks that the user's link leads here now. It does no more once another version is
+    /// installed.
+    pub(super) fn check_current(&self) -> Result<(), NotUpdatable> {
+        if self.leads_to(&self.program) {
+            Ok(())
+        } else {
+            Err(self.not_linked())
+        }
     }
 
     /// Whether the user's link leads to `version` now.
@@ -109,7 +113,7 @@ impl Installation {
             .is_some_and(|root| self.leads_to(&root.join(version.to_string()).join("microbox")))
     }
 
-    pub(super) fn not_linked(&self) -> NotUpdatable {
+    fn not_linked(&self) -> NotUpdatable {
         NotUpdatable::NotLinked {
             link: self.link.clone(),
             program: self.program.clone(),
