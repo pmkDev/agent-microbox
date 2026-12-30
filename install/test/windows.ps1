@@ -932,7 +932,7 @@ if ($onWindows) {
         Assert-Equal (Split-Path (Get-ConfigPath)) $env:USERPROFILE
     }
     Test 'the programs of Windows that it starts are there' {
-        Assert-Equal (Get-SystemDirectory) (Join-Path $env:SystemRoot 'System32')
+        Assert-Equal (Get-SystemDirectory).ToLowerInvariant() (Join-Path $env:SystemRoot 'System32').ToLowerInvariant()
         foreach ($name in 'wsl.exe', 'dism.exe', 'WindowsPowerShell\v1.0\powershell.exe') {
             if (-not (Test-Path (Get-SystemProgram $name))) { throw "no $name" }
         }
