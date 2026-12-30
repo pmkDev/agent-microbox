@@ -89,20 +89,21 @@ For a crate whose licence file cargo-about does not recognise, or that ships non
 
 `.github/workflows/release.yml`:
 
-- Tag `vX.Y.Z` pushed on a commit of `main`, equal to the workspace version in `Cargo.toml`: the `build` job (read-only) compiles the binary on `ubuntu-24.04`, checks `microbox --version`, produces the SBOM (SPDX, from `Cargo.lock`), the third-party licences and the SHA-256 of the binary, and writes a preview of the release notes. `publish` takes exactly those bytes (sha256 checked), signs the binary with cosign and verifies that signature, also without network; then it packages the image, checks it, pushes `:vX.Y.Z` and `:sha-<commit>`, compares the program in the registry's image with the file (`cmp`), attaches provenance and SBOM attestations, signs the image and writes the notes. `release` (`.github/scripts/release.sh`) creates the release as a draft, downloads the files it offers, checks that they are exactly the ones made here, and only then publishes it. Any other tag, a commit not on `main`, missing notes or a tag that already has a published release fail before anything is published.
+- Tag `vX.Y.Z` pushed on a commit of `main`, equal to the workspace version in `Cargo.toml`: the `build` job (read-only) compiles the binary on `ubuntu-24.04`, checks `microbox --version`, produces the SBOM (SPDX, from `Cargo.lock`), the third-party licences and the SHA-256 of the binary, and writes a preview of the release notes. It also [installs](../docs/install.md) this program in a container, with a stand-in for its signature. `publish` takes exactly those bytes (sha256 checked), signs the binary with cosign and verifies that signature, also without network; writes `install.sh` (`.github/scripts/install-script.sh`) with the version, the SHA-256 of the program and of its signature, and Sigstore's keys filled in; then it packages the image, checks it, pushes `:vX.Y.Z` and `:sha-<commit>`, compares the program in the registry's image with the file (`cmp`), attaches provenance and SBOM attestations, signs the image and writes the notes. `installation` (read-only) runs exactly these files through `install.sh` in a fresh Ubuntu 24.04, where the real cosign checks the real signature. `release` (`.github/scripts/release.sh`) creates the release as a draft, downloads the files it offers, checks that they are exactly the ones made here, and only then publishes it. Any other tag, a commit not on `main`, missing notes or a tag that already has a published release fail before anything is published.
 - A failed job can run again. Each attempt of `release` makes a draft of its own and publishes only that one. A draft that a failed attempt left stays a draft; the log names it, and a person deletes it.
-- Manual dispatch: dry run on any ref; builds and checks the binary, the image, the checksum and the notes, and publishes nothing. It does not sign: a keyless signature cannot be made without an entry in Sigstore's public transparency log.
+- Manual dispatch: dry run on any ref; builds and checks the binary, the image, the checksum, the installation and the notes, and publishes nothing. It does not sign: a keyless signature cannot be made without an entry in Sigstore's public transparency log.
 
 The release holds:
 
 | File | What |
 |---|---|
+| `install.sh` | Installs exactly this version, with the runtime and `cosign` it needs ([docs/install.md](../docs/install.md)) |
 | `microbox` | The program, byte for byte the one in the CLI image |
 | `microbox.sha256` | Its SHA-256, for `sha256sum -c` |
 | `microbox.sigstore.json` | Its cosign signature bundle (keyless), for `cosign verify-blob` |
 | `THIRD-PARTY-LICENSES.txt` | The licences of the crates in the program |
 
-The notes start with what is new, what breaks and how to update. A person writes these in `release-notes/vX.Y.Z.md`, in exactly the sections `## What is new`, `## What breaks` and `## How to update`, each with text (`Nothing.` if nothing breaks). The pull request that raises the version adds the file: a test fails without it. `.github/scripts/release-notes.sh` adds the download, the image and the agent images it pins.
+The notes start with what is new, what breaks and how to update. A person writes these in `release-notes/vX.Y.Z.md`, in exactly the sections `## What is new`, `## What breaks` and `## How to update`, each with text (`Nothing.` if nothing breaks). The pull request that raises the version adds the file: a test fails without it. `.github/scripts/release-notes.sh` adds the installation, the download, the image and the agent images it pins.
 
 Signature identity of the CLI image and of the program (one per release tag):
 
@@ -135,11 +136,11 @@ COPY --from=ghcr.io/pmkdev/microbox-cli:vX.Y.Z@sha256:<digest> /usr/local/bin/mi
 COPY --from=ghcr.io/pmkdev/microbox-cli:vX.Y.Z@sha256:<digest> /usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt /usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt
 ```
 
-The L1 test `crates/microbox-cli/tests/release_artefact.rs` checks that every Dockerfile here builds only from digests, that the CLI image is `FROM scratch` plus the binary and the third-party licences, that these may name every licence `deny.toml` allows, that every workflow action is pinned by commit, that each write permission of the release workflow belongs to one job, that a dry run publishes nothing, that the program is signed, verified with exactly this identity and compared with the image before it is released, and that this identity is documented. `release_notes.rs` runs the script of the release notes, and `release_publish.rs` the one that publishes the release, against a stand-in for `gh`.
+The L1 test `crates/microbox-cli/tests/release_artefact.rs` checks that every Dockerfile here builds only from digests, that the CLI image is `FROM scratch` plus the binary and the third-party licences, that these may name every licence `deny.toml` allows, that every workflow action is pinned by commit, that each write permission of the release workflow belongs to one job, that a dry run publishes nothing, that the program is signed, verified with exactly this identity and compared with the image before it is released, and that this identity is documented. `install_script.rs` runs `install.sh` as a release has it, `release_notes.rs` the script of the release notes, and `release_publish.rs` the one that publishes the release, against a stand-in for `gh`.
 
 ## Updating versions
 
-Renovate ([`renovate.json`](../renovate.json)) proposes updates as pull requests, once a release is 3 days old; a fix for a known vulnerability does not wait. Minor and patch updates merge by themselves once CI is green. The exceptions wait for a review: the agent bundle, crates, Rust images, the microsandbox runtime, major versions, new digests behind the same version and fixes for known vulnerabilities. CI rebuilds and checks the images. A pull request by hand works the same way.
+Renovate ([`renovate.json`](../renovate.json)) proposes updates as pull requests, once a release is 3 days old; a fix for a known vulnerability does not wait. Minor and patch updates merge by themselves once CI is green. The exceptions wait for a review: the agent bundle, the `cosign` of `install.sh`, crates, Rust images, the microsandbox runtime, major versions, new digests behind the same version and fixes for known vulnerabilities. CI rebuilds and checks the images. A pull request by hand works the same way.
 
 Few pull requests are open at a time: a new one that waits for a review opens only while fewer than two are open, a new one that merges by itself while fewer than three are. Fixes for known vulnerabilities have no limit. The [dependency dashboard](https://github.com/pmkDev/agent-microbox/issues/69) lists the rest; a tick there opens one at once.
 
@@ -150,10 +151,12 @@ Few pull requests are open at a time: a new one that waits for a review opens on
 | The agent bundle in `crates/microbox/src/agent/claude_code.rs` | The new version, without checksum and size | [Raise them](#raising-an-agent-bundle), then review. The box tests fail until then. |
 | Images of a toolchain bundle | Only a new digest behind the same version, and new versions of the second image of `rust-1.97`, which only supplies Debian packages | Review. A new toolchain version is a ticket: [Adding a bundle or a version](#adding-a-bundle-or-a-version). |
 | Files checked with `ADD --checksum` (patchelf, npm, TypeScript, rustfmt, clippy) | Nothing | Raise version and hash by hand. |
+| `cosign_version` in `install/install.sh` | The new version, without checksum | [Raise it](#raising-what-installsh-downloads), then review. The check `install` fails until then. |
+| The systems of `install/test/Dockerfile` | A new digest behind the same version | Review. |
 | Grype in `toolchains/scan.sh` | The new version | Update `grype_sha256`, or the scan fails. |
 | cargo-deny in `.github/workflows/deny.yml`, cargo-about in `images/cli/third-party-licences.sh` | The new version | Nothing for a minor or patch version. |
 | Crates | One pull request for all minor and patch versions: `Cargo.toml` and `Cargo.lock`, for a crate the process recorder also uses in both workspaces | Review. A test fails when the two lock files disagree and says how to repair it. cargo-deny fails for a licence or an advisory that `deny.toml` has no exception for. |
-| microsandbox runtime | After a tick in the dependency dashboard, one pull request with the crates (`microsandbox`, `microsandbox-image`, `oci-client`, `reqwest`), `MSB_VERSION` in the workflows and `PINNED_RUNTIME_VERSION` (INV-03) | Finish it: `oci-client` and `reqwest` in the versions the new SDK uses, the version in the tests, the runtime-log fixtures, the docs and the review of [ADR-0011](../docs/adr/0011-runtime-channel-msb.md). |
+| microsandbox runtime | After a tick in the dependency dashboard, one pull request with the crates (`microsandbox`, `microsandbox-image`, `oci-client`, `reqwest`), `MSB_VERSION` in the workflows, `runtime_version` in `install/install.sh` and `PINNED_RUNTIME_VERSION` (INV-03) | Finish it: [the checksum in `install.sh`](#raising-what-installsh-downloads), `oci-client` and `reqwest` in the versions the new SDK uses, the version in the tests, the runtime-log fixtures, the docs and the review of [ADR-0011](../docs/adr/0011-runtime-channel-msb.md). |
 
 After the merge of an image change, `images.yml` publishes new digests on `main`. `image-digests.json` and `toolchain-digests.json` are not Renovate's: a person copies the digests from the job summary in a second pull request ([Release](#release)).
 
@@ -171,6 +174,18 @@ The script downloads the archive, compares it with the integrity value of the np
 Review: the same command on the reviewer's machine changes nothing. The L2 test (`contract`, module `agent_bundle`) starts the new version in a box.
 
 `CLAUDE_CODE_VERSION` of the image is a pin of its own. The two can differ.
+
+### Raising what `install.sh` downloads
+
+`install/install.sh` pins the microsandbox runtime and `cosign` by version and SHA-256. The checksum alone decides what a user gets, so both rise together, in one pull request. Raise the version in the script to a release that is at least 3 days old, or use the branch of Renovate's pull request, then:
+
+```sh
+install/checksums.sh update
+```
+
+It downloads the two files, compares each with the list of checksums that its maker publishes beside it, and writes SHA-256 and the name of the runtime's library into the script. It stops when the runtime's archive holds anything but `msb` and that library.
+
+Review: `install/checksums.sh check` on the reviewer's machine agrees; the check `install` runs it too. `cosign` must stay at 3.1.6 or newer, because an [image store](../docs/configuration.md#image-store) needs it. The L2 test (`binary_l2`) starts a box with both files.
 
 ## Local build
 

@@ -21,8 +21,9 @@ only_text() {
   LC_ALL=C awk -F '\t' '
     $1 !~ /^:(100644|100755|000000) (100644|100755|000000) / { code = 1 }
 
-    # Read by a test: exit_codes.rs and release_artefact.rs.
+    # Read by a test: exit_codes.rs, release_artefact.rs and install/test/run.sh.
     $2 == "docs/configuration.md" || $2 == "docs/architecture.md" { code = 1 }
+    $2 == "docs/install.md" { code = 1 }
 
     # Markdown in the root, Markdown and images under docs/.
     $2 ~ /^[^\/]+\.md$/ { next }

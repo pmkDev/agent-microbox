@@ -314,7 +314,7 @@ Part of the public interface: numbers never change, new codes are only added. `-
 | 0 | `success` | The run finished and the agent exited 0; for `stop --all`, every box is gone; for `branch`, the branch exists; for `events`, `--version` and `--help`, the command worked. |
 | 1 | `internal_error` | Unexpected failure of the CLI or the runtime (workspace not creatable or removable, e.g. `HEAD` does not resolve or the directory is no git repository; state directory unusable; leftovers not destroyable; box failed to start, copy-in, exec or patch collection failed; runtime log not readable; box could not be destroyed or was stopped by `stop --all`; event file not creatable or writable or, for `events` and `branch`, not readable, empty or not valid; for `branch`, git failed; `stop --all` could not destroy a box). Nothing about the result can be trusted. |
 | 2 | `usage` | The command line could not be parsed (unknown command or option, missing value or `--task`, `stop` without `--all`, both `--image` and `--dev-image`, unknown profile, malformed `--secret-source`, `--toolchain` or run id, one secret or toolchain named twice, `--packages` twice or empty), no state directory can be determined (neither `--state-dir` nor `XDG_STATE_HOME` nor `HOME`), or `events` or `branch` names a run without an event file. No run happened. |
-| 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03: the version embedded in the installed microsandbox `msb` binary must be exactly 0.8.7). No box was started. |
+| 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03: the version embedded in the installed microsandbox `msb` binary must be exactly 0.8.7). For an [installation with its own copies](#the-runtime-and-cosign), also with `stop --all` and `fetch`: the directory of these copies is incomplete or can be changed by other users, so none of them is started. No box was started. |
 | 4 | `policy_rejected` | A profile or the project policy was rejected at load time, the project policy could not be read from the base commit (`--base` is not a commit), or a secret it references could not be loaded (including a `--secret-source` for a secret the policy does not have). No box was started. |
 | 5 | `limit_reached` | A setup, wall-clock or idle limit was hit. The box was destroyed; there is no patch. |
 | 6 | `patch_rejected` | The patch from the box broke a patch rule (INV-32). A `patch_rejected` event names reason and paths; no patch file is written. `branch` checks the patch file again and ends with this code when it breaks a rule now. |
@@ -353,9 +353,24 @@ microbox --version [--json]
 microbox --help
 ```
 
-`--help`, `-h`, `help` and no arguments print the usage on stdout and exit 0. A command line that does not parse prints the error and the usage on stderr and exits 2. There is no option to skip preflight or to run without KVM (INV-01). The CLI needs `git` and, depending on the run, `cosign` (every pinned image and toolchain) and `keepassxc-cli` (`keepassxc:` secrets) in `PATH`. Run workspaces, and the git directory of `microbox branch`, are created in `$TMPDIR/microbox-worktrees/<run_id>` (`/tmp` when `TMPDIR` is unset).
+`--help`, `-h`, `help` and no arguments print the usage on stdout and exit 0. A command line that does not parse prints the error and the usage on stderr and exits 2. There is no option to skip preflight or to run without KVM (INV-01). The CLI needs `git` and, depending on the run, `cosign` (every pinned image and toolchain) and `keepassxc-cli` (`keepassxc:` secrets) in `PATH`; which `cosign` and which runtime it takes is [below](#the-runtime-and-cosign). Run workspaces, and the git directory of `microbox branch`, are created in `$TMPDIR/microbox-worktrees/<run_id>` (`/tmp` when `TMPDIR` is unset).
 
 `--version` prints `microbox <version>` on stdout and exits 0; with `--json`, `{"schema_version":1,"version":"<version>"}`. The version is the release's tag without the `v`. It takes no other argument.
+
+### The runtime and `cosign`
+
+`microbox` starts two programs that decide what runs in a box: `msb`, the microsandbox runtime, and `cosign`. Where it takes them from depends only on whether the directory `microbox-private` lies beside the program's own file ([ADR-0018](adr/0018-installation-with-private-copies.md)). A link to the program is followed first.
+
+| | With `microbox-private` ([`install.sh`](install.md)) | Without it (CLI image, `cargo build`, a plain download) |
+|---|---|---|
+| `cosign` | `microbox-private/cosign` | The first one in `PATH` |
+| `msb` and `libkrunfw` | `microbox-private/` | The host's microsandbox: `MSB_PATH`, its `config.json`, `~/.microsandbox`, `PATH` |
+| Boxes, image cache, the runtime's settings | `~/.microbox` | `~/.microsandbox`, or `MSB_HOME` |
+
+- No option and no variable chooses another program for an installation with its own copies. If `MSB_PATH`, `MSB_LIBKRUNFW_PATH`, `MSB_AGENTD_PATH` or an administrator's `managed.json` names one, no box starts and the error says so.
+- The directory and the files in it must belong to root or to the owner of the program, must not be links, and must not be writable by their group or others. If one is wrong or missing, `microbox` starts none of them and ends with `preflight_failed` (3). It never falls back to the host's programs.
+- INV-03 holds either way: the runtime must be exactly the pinned version.
+- `HOME` must be an absolute path of at most 25 bytes or so: the runtime puts its sockets below `~/.microbox`, and the path of a socket has at most 107 bytes.
 
 ### `microbox run`
 
@@ -473,7 +488,7 @@ microbox fetch --store /srv/microbox-store --image microbox-claude --toolchain p
 microbox run --store /srv/microbox-store --toolchain python@3.13.18 --task "..."                # without
 ```
 
-- **What it trusts:** the digests and Sigstore's keys, both compiled into the binary, and `cosign` from `PATH`, which must be 3.1.6 or newer here: older ones do not say which digest a stored signature is for, and are refused. Not the store: each run checks the signature of what it takes (`cosign verify --local-image` with the identity above) and compares the manifest and everything it uses of the rest with the pinned digest: for the agent image the config and every layer, for a toolchain its one layer. It boots, or copies in, its own copy of the bytes it compared.
+- **What it trusts:** the digests and Sigstore's keys, both compiled into the binary, and [`cosign`](#the-runtime-and-cosign), which must be 3.1.6 or newer here: older ones do not say which digest a stored signature is for, and are refused. Not the store: each run checks the signature of what it takes (`cosign verify --local-image` with the identity above) and compares the manifest and everything it uses of the rest with the pinned digest: for the agent image the config and every layer, for a toolchain its one layer. It boots, or copies in, its own copy of the bytes it compared.
 - **What is refused:** an image that is missing, changed, not signed or signed by someone else, and a blob that is a link or a special file: `image_rejected` (9) before a box starts, for a toolchain `toolchain_rejected` (11). A run never falls back to the network. The runtime can also refuse a checked image that it cannot unpack (`internal_error`).
 - **Layout:** one directory `sha256-<hex>` per pinned digest, as `cosign save` writes it. A run only reads the store, which can be mounted read-only. `fetch` makes a new entry readable for every user and downloads to `.partial/` first. One user fills a store: `fetch` refuses a directory that belongs to another user or that its group or others can write to, because they could turn the download against that user's other files. Keep the directories above it closed to them too. A run does not care who can write to the store: a changed image never boots.
 - **Upkeep:** a new microbox release can pin new digests, so fetch again with the new binary. Entries it no longer pins are never used and can be deleted; microbox deletes none.

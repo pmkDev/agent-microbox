@@ -107,6 +107,7 @@ fn the_notes_start_with_what_is_new_and_the_image_follows() {
             "## What is new",
             "## What breaks",
             "## How to update",
+            "## Install",
             "## The program",
             "## CLI image",
             "## Verify",

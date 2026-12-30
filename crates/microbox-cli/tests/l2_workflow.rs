@@ -89,6 +89,7 @@ fn any_other_file_needs_the_boxes_also_next_to_text() {
         "images/image-digests.json",
         "docs/architecture.md",
         "docs/configuration.md",
+        "docs/install.md",
         // Text elsewhere can be part of an image, a fixture or a task.
         "images/README.md",
         "crates/microbox/README.md",

@@ -72,10 +72,26 @@ impl Host {
         };
         fs::create_dir_all(host.path("home")).unwrap();
         host.dir.program("curl", CURL);
+        host.system("Linux", "x86_64", "glibc 2.39", "64");
         host.dir.write("steps", "0");
         host.dir.write("kill-at", "0");
         host.serve("1.0.0");
         host
+    }
+
+    /// What `uname` and `getconf` say. On a system without glibc, `getconf` knows no version.
+    fn system(&self, kernel: &str, machine: &str, libc: &str, bits: &str) {
+        self.dir.program(
+            "uname",
+            &format!("#!/bin/sh\n[ \"$1\" = -s ] && echo {kernel} || echo {machine}\n"),
+        );
+        self.dir.program(
+            "getconf",
+            &format!(
+                "#!/bin/sh\n[ \"$1\" = LONG_BIT ] && echo {bits} && exit\n\
+                 [ -n \"{libc}\" ] && echo \"{libc}\"\n"
+            ),
+        );
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -472,18 +488,7 @@ fn an_unsupported_system_is_refused_before_anything_changes() {
     ] {
         let host = Host::new();
         let (kernel, machine, libc, bits) = system;
-        host.dir.program(
-            "uname",
-            &format!("#!/bin/sh\n[ \"$1\" = -s ] && echo {kernel} || echo {machine}\n"),
-        );
-        // As on a system with musl, `getconf` does not know the name.
-        host.dir.program(
-            "getconf",
-            &format!(
-                "#!/bin/sh\n[ \"$1\" = LONG_BIT ] && echo {bits} && exit\n\
-                 [ -n \"{libc}\" ] && echo \"{libc}\"\n"
-            ),
-        );
+        host.system(kernel, machine, libc, bits);
         let done = host.install();
         let Some(wrong) = wrong else {
             assert_done(&done);
@@ -501,12 +506,15 @@ fn an_unsupported_system_is_refused_before_anything_changes() {
 fn a_missing_tool_is_named_before_anything_changes() {
     let host = Host::new();
     // A `PATH` with everything the script needs but one program.
-    let tools = "cat chmod cp env find flock getconf grep gzip id ln mkdir mktemp mv readlink rm \
-                 sh sha256sum tar uname";
+    let tools =
+        "cat chmod cp env find flock grep gzip id ln mkdir mktemp mv readlink rm sh sha256sum tar";
     for tool in tools.split_whitespace() {
         let real = PathBuf::from("/usr/bin").join(tool);
         fs::create_dir_all(host.path("few")).unwrap();
         symlink(real, host.path("few").join(tool)).unwrap();
+    }
+    for tool in ["uname", "getconf"] {
+        symlink(host.path("bin").join(tool), host.path("few").join(tool)).unwrap();
     }
     let script = fs::read(host.path("install.sh")).unwrap();
     let few = host.path("few").display().to_string();

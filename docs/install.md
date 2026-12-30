@@ -14,9 +14,9 @@ You need:
 
 - Linux on x86_64 with glibc 2.39 or newer, for example Ubuntu 24.04, also in WSL2. On another system the script says why it stops, and changes nothing. The [live demo](https://amp-live-demo.philippkoulen.workers.dev) runs in a browser.
 - `curl`, `tar`, `gzip`, `find`, `flock` and `sha256sum`. Ubuntu has them; its small container images lack `curl`.
-- About 190 MB to download and 300 MB on disk. Most of it is `cosign`.
+- About 270 MB to download and 330 MB on disk, much of it `cosign`.
 
-It does not need KVM. Without KVM `microbox` is installed, but starts no box ([ADR-0007](adr/0007-no-kvm-no-box.md)).
+The installation does not need KVM or `git`, but a box does: without KVM `microbox` starts none ([ADR-0007](adr/0007-no-kvm-no-box.md)).
 
 ## What it puts where
 
