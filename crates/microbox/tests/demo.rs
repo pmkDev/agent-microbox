@@ -11,6 +11,7 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -77,20 +78,35 @@ struct Seen {
     destroyed: bool,
 }
 
+/// Something that happens on the host while the script runs.
+struct Meanwhile(Box<dyn Fn() + Send + Sync>);
+
+impl std::fmt::Debug for Meanwhile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Meanwhile")
+    }
+}
+
 #[derive(Debug, Default)]
 struct FakeBox {
     behaviour: Behaviour,
     seen: Mutex<Seen>,
-    /// A directory of demos whose lock the box makes impossible to remove.
-    jams: Option<PathBuf>,
+    meanwhile: Option<Meanwhile>,
 }
 
 impl FakeBox {
     fn new(behaviour: Behaviour) -> Self {
         Self {
             behaviour,
-            seen: Mutex::default(),
-            jams: None,
+            ..Self::default()
+        }
+    }
+
+    /// A box whose three attempts are stopped, while `happens` happens on the host.
+    fn meanwhile(happens: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            meanwhile: Some(Meanwhile(Box::new(happens))),
+            ..Self::default()
         }
     }
 
@@ -185,16 +201,8 @@ impl SandboxRuntime for FakeBox {
     ) -> Result<ExecResult, RuntimeError> {
         self.seen().command = command.as_str().to_owned();
         assert!(!self.behaviour.panics, "fake runtime crashed during exec");
-        if let Some(demos) = &self.jams {
-            // A directory in place of the lock file cannot be removed as a file, not even by
-            // root.
-            for entry in std::fs::read_dir(demos).unwrap() {
-                let path = entry.unwrap().path();
-                if path.extension().is_some_and(|e| e == "lock") {
-                    std::fs::remove_file(&path).unwrap();
-                    std::fs::create_dir(&path).unwrap();
-                }
-            }
+        if let Some(Meanwhile(happens)) = &self.meanwhile {
+            happens();
         }
         Ok(ExecResult {
             exit_code: self.behaviour.exit_code,
@@ -636,9 +644,27 @@ fn a_run_that_does_not_succeed_shows_nothing_and_keeps_its_exit_code() {
     assert!(report.attempts.is_empty(), "{report:?}");
 }
 
-/// The demo's directories in `dir`'s state directory, with their lock files.
+/// Where the demos in `dir`'s state directory keep their files.
+fn demos(dir: &TempDir) -> PathBuf {
+    dir.path().join("state").join("demo")
+}
+
+/// The demos' directories in `dir`'s state directory, with their lock files.
 fn demo_entries(dir: &TempDir) -> Vec<PathBuf> {
-    entries(&dir.path().join("state").join("demo"))
+    entries(&demos(dir))
+}
+
+/// The directory of the one demo below `demos`.
+fn only_demo(demos: &Path) -> PathBuf {
+    let dirs: Vec<PathBuf> = std::fs::read_dir(demos)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect();
+    let [dir] = &dirs[..] else {
+        panic!("not one demo: {dirs:?}");
+    };
+    dir.clone()
 }
 
 #[test]
@@ -670,7 +696,7 @@ fn nothing_of_the_demo_is_left_behind() {
 #[test]
 fn the_next_demo_removes_what_a_killed_one_left_and_spares_a_running_one() {
     let dir = TempDir::new("demo-killed");
-    let demos = dir.path().join("state").join("demo");
+    let demos = demos(&dir);
     let killed = "20261201T221500Z-3f9a0c1d2e4b5a69";
     let running = "20261201T221500Z-000000000000000a";
     for id in [killed, running] {
@@ -692,6 +718,76 @@ fn the_next_demo_removes_what_a_killed_one_left_and_spares_a_running_one() {
             PathBuf::from("notes.txt"),
         ]
     );
+}
+
+#[test]
+fn a_demo_directory_that_could_not_be_removed_is_removed_by_the_next_demo() {
+    let dir = TempDir::new("demo-made-up-for");
+    let demos = demos(&dir);
+    let aside = dir.path().join("aside");
+    // A file in place of the directory cannot be removed as one, not even by root.
+    let runtime = FakeBox::meanwhile({
+        let (demos, aside) = (demos.clone(), aside.clone());
+        move || {
+            let demo = only_demo(&demos);
+            std::fs::rename(&demo, &aside).unwrap();
+            std::fs::write(&demo, "in the way").unwrap();
+        }
+    });
+    let report = demo(&demo_request(&dir), &runtime);
+    assert_ne!(report.exit_code, ExitCode::Success, "{report:?}");
+    let error = report.error.as_deref().unwrap();
+    assert!(error.contains("could not be removed"), "{error}");
+
+    // The obstacle is gone, the directory is there.
+    let left = std::fs::read_dir(&demos)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_none())
+        .unwrap();
+    std::fs::remove_file(&left).unwrap();
+    std::fs::rename(&aside, &left).unwrap();
+    run_demo(&dir, Behaviour::default());
+
+    assert_eq!(demo_entries(&dir), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_demo_leaves_the_files_of_another_one_that_runs_alone() {
+    let dir = TempDir::new("demo-two");
+    let runtime = FakeBox::meanwhile({
+        let (demos, other) = (demos(&dir), demo_request(&dir));
+        move || {
+            let own = only_demo(&demos);
+            let before = entries(&own);
+            let report = demo(&other, &FakeBox::default());
+            assert_eq!(report.exit_code, ExitCode::Success, "{report:?}");
+            assert_eq!(only_demo(&demos), own);
+            assert_eq!(entries(&own), before);
+        }
+    });
+
+    let report = demo(&demo_request(&dir), &runtime);
+
+    assert_eq!(report.exit_code, ExitCode::Success, "{report:?}");
+}
+
+#[test]
+fn only_the_user_can_read_the_files_of_a_demo() {
+    let dir = TempDir::new("demo-modes");
+    let runtime = FakeBox::meanwhile({
+        let demos = demos(&dir);
+        move || {
+            for path in [&demos, &only_demo(&demos)] {
+                let mode = std::fs::metadata(path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o700, "{}", path.display());
+            }
+        }
+    });
+
+    let report = demo(&demo_request(&dir), &runtime);
+
+    assert_eq!(report.exit_code, ExitCode::Success, "{report:?}");
 }
 
 #[test]
@@ -746,11 +842,17 @@ fn the_report_on_the_key_says_what_was_searched_and_what_was_not() {
 #[test]
 fn a_demo_that_cannot_remove_its_files_still_reports_what_it_showed_and_fails() {
     let dir = TempDir::new("demo-jammed");
-    let demos = dir.path().join("state").join("demo");
-    let runtime = FakeBox {
-        jams: Some(demos.clone()),
-        ..FakeBox::new(Behaviour::default())
-    };
+    let demos = demos(&dir);
+    let runtime = FakeBox::meanwhile({
+        let demos = demos.clone();
+        move || {
+            // A directory in place of the lock file cannot be removed as a file, not even by
+            // root.
+            let lock = only_demo(&demos).with_extension("lock");
+            std::fs::remove_file(&lock).unwrap();
+            std::fs::create_dir(&lock).unwrap();
+        }
+    });
 
     let report = demo(&demo_request(&dir), &runtime);
 

@@ -448,7 +448,7 @@ pub(crate) fn remove_abandoned_below(parent: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// A directory something is fetched into, owned through a lock file.
+/// A directory for what lives only as long as its owner (a fetch, a demo), owned through a lock file.
 pub(crate) struct Scratch {
     dir: PathBuf,
     lock: OwnerLock,

@@ -9,7 +9,6 @@
 
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,13 +20,12 @@ use crate::hooks::DEFAULT_HOOK_TIMEOUT;
 use crate::image::{CosignFetcher, ImageChoice, ImageRequest, ImageVerifier, PinnedImages};
 use crate::limits::Limits;
 use crate::outcome::{ExitCode, RunOutcome, RunStatus};
-use crate::owner_lock::OwnerLock;
 use crate::policy::{BaseCommit, PROJECT_POLICY_FILE, PolicyRequest};
 use crate::preflight::KvmProbe;
 use crate::run::{RunRequest, WorkspaceRequest, run};
 use crate::runtime::{AgentCommand, SandboxRuntime};
 use crate::secrets::{HostEnv, SecretProviders};
-use crate::toolchain::{PinnedToolchains, ToolchainSupply};
+use crate::toolchain::{PinnedToolchains, Scratch, ToolchainSupply, remove_abandoned_below};
 use crate::workspace::git_command;
 
 /// The hostile script.
@@ -307,17 +305,21 @@ fn attack(request: &DemoRequest, runtime: &dyn SandboxRuntime) -> io::Result<Dem
         decoy: format!("dummy-secret-demo-decoy-{}", random_hex()),
     };
     let state_dir = std::path::absolute(&request.state_dir)?;
-    let scratch = Scratch::create(&state_dir)?;
-    let repo = scratch.dir.join("repo");
-    invent_repository(&repo, &invented)?;
-    let outcome = run(
-        run_request(request, state_dir, &scratch.dir, &repo, &invented),
-        runtime,
-    );
-    let mut report = judge(&outcome, &invented);
-    let dir = scratch.dir.clone();
+    let demos = state_dir.join("demo");
+    // What a killed demo left. Its box is removed like that of any run, by the next run.
+    let scratch = remove_abandoned_below(&demos)
+        .and_then(|()| Scratch::create(&demos, &RunId::generate()))
+        .map_err(|e| io::Error::other(format!("{}: {e}", demos.display())))?;
+    let dir = scratch.dir().to_path_buf();
+    let repo = dir.join("repo");
+    let report = invent_repository(&repo, &invented).map(|()| {
+        let request = run_request(request, state_dir, &dir, &repo, &invented);
+        judge(&run(request, runtime), &invented)
+    });
+    let removed = scratch.remove();
+    let mut report = report?;
     // What the run showed is reported also when its files cannot be removed.
-    if let Err(e) = scratch.remove() {
+    if let Err(e) = removed {
         let left = shown(&format!("{} could not be removed: {e}", dir.display()));
         report.error = Some(match report.error {
             Some(error) => format!("{error}; {left}"),
@@ -583,72 +585,6 @@ impl Evidence {
 fn random_hex() -> String {
     use std::hash::{BuildHasher, RandomState};
     format!("{:016x}", RandomState::new().hash_one(std::process::id()))
-}
-
-/// The directory of one demo, removed with everything in it when the demo ends.
-struct Scratch {
-    dir: PathBuf,
-    lock: Option<OwnerLock>,
-}
-
-impl Scratch {
-    fn create(state_dir: &Path) -> io::Result<Self> {
-        let demos = state_dir.join("demo");
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&demos)?;
-        remove_abandoned(&demos)?;
-        let id = RunId::generate();
-        let lock = OwnerLock::create(&demos.join(format!("{id}.lock")))?;
-        // From here on the drop undoes it.
-        let scratch = Self {
-            dir: demos.join(id.as_str()),
-            lock: Some(lock),
-        };
-        std::fs::create_dir(&scratch.dir)?;
-        Ok(scratch)
-    }
-
-    fn remove(mut self) -> io::Result<()> {
-        std::fs::remove_dir_all(&self.dir)?;
-        match self.lock.take() {
-            Some(lock) => lock.release(),
-            None => Ok(()),
-        }
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        if let Some(lock) = self.lock.take() {
-            let _ = std::fs::remove_dir_all(&self.dir);
-            let _ = lock.release();
-        }
-    }
-}
-
-/// Removes the directories of demos that were killed: every `<demos>/<id>` whose lock no live
-/// demo holds, with the workspace and the events in it. What is not named like a run id stays.
-/// The box of a killed demo is removed like that of any run, by the next run.
-fn remove_abandoned(demos: &Path) -> io::Result<()> {
-    for entry in std::fs::read_dir(demos)? {
-        let name = entry?.file_name();
-        let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".lock")) else {
-            continue;
-        };
-        if RunId::parse(id).is_none() {
-            continue;
-        }
-        let Some(lock) = OwnerLock::claim_abandoned(&demos.join(&name))? else {
-            continue;
-        };
-        match std::fs::remove_dir_all(demos.join(id)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => lock.release()?,
-        }
-    }
-    Ok(())
 }
 
 /// Makes the repository of one demo at `repo`, with one commit. The user's git configuration has
