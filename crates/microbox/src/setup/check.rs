@@ -518,6 +518,12 @@ impl<'a> Look<'a> {
     /// What helps on this machine when it has no KVM, and what remains if nothing does.
     fn without_kvm(&self) -> String {
         let is_there = |path: &str| self.machine.read(path).is_ok();
+        // What systemd says it runs in. Started by WSL itself, it says `wsl`.
+        let systemd_in = self.machine.read("/run/systemd/container");
+        let is_container = ["/.dockerenv", "/run/.containerenv"]
+            .into_iter()
+            .any(is_there)
+            || systemd_in.is_ok_and(|what| what.trim() != "wsl");
         let processor = self.machine.read("/proc/cpuinfo");
         let has = |flag: &str| {
             let text = processor.as_deref().unwrap_or_default();
@@ -526,14 +532,7 @@ impl<'a> Look<'a> {
         };
         let module = [("vmx", "kvm_intel"), ("svm", "kvm_amd")];
         let module = module.into_iter().find(|(flag, _)| has(flag));
-        let helps = if [
-            "/.dockerenv",
-            "/run/.containerenv",
-            "/run/systemd/container",
-        ]
-        .into_iter()
-        .any(is_there)
-        {
+        let helps = if is_container {
             "This is a container. Whoever starts it has to hand it /dev/kvm, with Docker \
              `--device /dev/kvm`, on a machine that has KVM."
                 .to_owned()
