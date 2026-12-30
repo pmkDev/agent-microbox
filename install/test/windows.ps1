@@ -370,6 +370,18 @@ Test 'a WSL without the Virtual Machine Platform gets only that' {
     Assert-Equal $m.Changes @()
 }
 
+Test 'WSL2 is there only with every part of it' {
+    foreach ($part in 'Service', 'Compute', 'Network', 'Platform') {
+        $machine = New-Machine @{ Answers = @('n') }
+        $machine.Wsl[$part] = if ($part -eq 'Platform') { 2 } else { $false }
+        # Without it no distribution is looked for.
+        $machine.Distributions = @{}
+        Start-It $machine
+        Assert-Equal $m.Changes @() $part
+        Assert-Said 'MISSING  WSL2'
+    }
+}
+
 Test 'a feature that WSL turned on since the last start of Windows needs a restart, whatever else is there' {
     $machine = New-Machine @{ Distributions = @{} }
     $machine.Wsl.SinceBoot = 'VirtualMachinePlatform'
@@ -818,6 +830,9 @@ Test 'only one named program runs as administrator, with nothing that a profile 
     Assert-Equal $script:started.UseShellExecute $true
     $begin = "-NoProfile -Command `"`$global:LASTEXITCODE = 1; & 'C:\Windows\System32\dism.exe' /online /norestart; "
     if (-not $script:started.Arguments.StartsWith($begin)) { throw "it runs: $($script:started.Arguments)" }
+    # A failure stays on the screen, and its exit code comes back.
+    $end = 'if (@(0, 3010) -notcontains $code) { $null = Read-Host ''That did not work. Enter closes this window'' }; exit $code"'
+    if (-not $script:started.Arguments.EndsWith($end)) { throw "it ends with: $($script:started.Arguments)" }
     if ($script:started.Arguments -match 'Bypass|Unrestricted') { throw 'it loosens the execution policy' }
 
     # As Windows answers a no to its question.
