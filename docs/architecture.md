@@ -117,7 +117,9 @@ create_branch
     config             written by git init, without template, user or system config
     objects ─► link    to the repository's objects
     refs    ─► link    to the repository's references (refs and packed-refs, or reftable)
-    read-tree, apply --cached, write-tree, commit-tree
+    read-tree, apply --cached
+    diff-index         no symlink or submodule added or changed? (INV-32)
+    write-tree, commit-tree
     update-ref         refs/heads/microbox/<run-id>, only if it does not exist
 ```
 
@@ -126,7 +128,8 @@ create_branch
 - **In the repository itself** git runs with its config for three questions only: where the git directory is, how references are stored, and who the user is (`rev-parse`, `git var`). None of them starts a program.
 - **The reference** is written by git, with its own lock and against the zero id, so an existing branch is never moved, also not when two commands race. The `reference-transaction` hook is not seen.
 - `core.protectHFS` and `core.protectNTFS` are on, so a name that macOS or Windows reads as `.git` does not get on the branch.
-- An attempt that fails after the commit was made leaves objects that nothing refers to; `git gc` removes them.
+- **Why the result is checked too:** a patch need not state the mode of a file that the base commit has. Git's patch for a moved symlink does not say that it is one.
+- An attempt that fails once the patch is applied leaves objects that nothing refers to; `git gc` removes them.
 
 ## Host state and cleanup
 

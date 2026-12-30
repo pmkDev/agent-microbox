@@ -18,7 +18,7 @@ use std::process::{Command, Output, Stdio};
 
 use crate::events::RunId;
 use crate::owner_lock::OwnerLock;
-use crate::patch::ValidatedPatch;
+use crate::patch::{ValidatedPatch, parse_mode};
 use crate::workspace::{
     CommitId, WorkspaceError, check, git, git_command, io_err, output_with_stdin, repository,
     worktree_lock,
@@ -120,6 +120,29 @@ impl CleanCheckout {
             Err(WorkspaceError::Git { message, .. }) => Ok(Err(message)),
             other => other.map(Ok),
         }
+    }
+
+    /// Path and new mode of every file that what was applied adds to the base commit or changes in
+    /// it. A renamed file counts as added. Deleted files are left out.
+    pub(crate) fn changed_modes(&self) -> Result<Vec<(Vec<u8>, u32)>, WorkspaceError> {
+        let out = self.git(&[
+            "diff-index",
+            "--cached",
+            "--raw",
+            "-z",
+            "--no-renames",
+            // A `.gitmodules` can ask git to leave a submodule out. Without files git does not
+            // read it today; this does not depend on that.
+            "--ignore-submodules=none",
+            "--diff-filter=d",
+            self.base.as_str(),
+        ])?;
+        let changed = parse_raw_diff(&out.stdout);
+        check(out, "diff-index")?;
+        changed.ok_or(WorkspaceError::Git {
+            action: "diff-index",
+            message: "unknown output".to_owned(),
+        })
     }
 
     /// Commits what was applied, on top of the base commit, by `author`, unsigned. No reference
@@ -225,6 +248,22 @@ impl RefFormat {
             Self::Reftable => &["reftable"],
         }
     }
+}
+
+/// `:<old mode> <new mode> <old id> <new id> <status>`, NUL, `<path>`, NUL, and so on.
+fn parse_raw_diff(raw: &[u8]) -> Option<Vec<(Vec<u8>, u32)>> {
+    if raw.is_empty() {
+        return Some(Vec::new());
+    }
+    let fields: Vec<&[u8]> = raw.strip_suffix(b"\0")?.split(|&b| b == 0).collect();
+    fields
+        .chunks(2)
+        .map(|change| {
+            let [meta, path] = change else { return None };
+            let new_mode = meta.strip_prefix(b":")?.split(|&b| b == b' ').nth(1)?;
+            Some((path.to_vec(), parse_mode(new_mode)?))
+        })
+        .collect()
 }
 
 fn object_id(out: Output, action: &'static str) -> Result<CommitId, WorkspaceError> {

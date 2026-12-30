@@ -16,7 +16,9 @@ use serde::Serialize;
 use crate::clean_checkout::{CleanCheckout, Identity};
 use crate::events::{EVENT_SCHEMA_VERSION, EventsReport, RunId, shown};
 use crate::outcome::ExitCode;
-use crate::patch::{DEFAULT_PATCH_LIMIT_BYTES, PatchRejection, UntrustedPatch, validate_patch};
+use crate::patch::{
+    DEFAULT_PATCH_LIMIT_BYTES, PatchRejection, UntrustedPatch, validate_patch, validate_result,
+};
 use crate::workspace::{CommitId, WorkspaceError, git_command, io_err, repository};
 
 /// Which run, and where its results and the repository are.
@@ -180,6 +182,7 @@ pub fn create_branch(request: &BranchRequest) -> Result<RunBranch, BranchError> 
             run_id: run_id.clone(),
             reason,
         })?;
+    validate_result(&checkout.changed_modes()?).map_err(BranchError::PatchRejected)?;
     let commit = checkout.commit(&author, &message(run_id, &base))?;
     checkout.create_ref(&reference, &commit).map_err(|e| {
         // Somebody else created it since the look above.

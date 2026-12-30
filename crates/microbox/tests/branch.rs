@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use microbox::{
-    BranchError, BranchRequest, ExitCode, RunBranch, RunId, RunOutcome, create_branch, run,
+    BranchError, BranchRequest, ExitCode, RejectReason, RunBranch, RunId, RunOutcome,
+    create_branch, run,
 };
 use support::{FakeRuntime, Script, TempDir, fixture_repo, git, kvm_present, read_events, request};
 
@@ -646,6 +647,170 @@ index 0000000..b680253
         assert!(!error.to_string().contains('\u{1b}'), "{error}");
         assert_eq!(microbox_branches(&repo), "");
     }
+}
+
+/// Adds a submodule entry `sub` to the base commit of the fixture repository.
+fn commit_submodule(repo: &Path) {
+    let entry = format!("160000,{},sub", "1".repeat(40));
+    git(repo, &["update-index", "--add", "--cacheinfo", &entry]);
+    git(repo, &["commit", "-q", "-m", "submodule"]);
+}
+
+/// Replaces the patch file of `outcome`.
+fn replace_patch(outcome: &RunOutcome, patch: &str) {
+    std::fs::write(outcome.patch_file.as_ref().unwrap(), patch).unwrap();
+}
+
+#[test]
+fn links_and_submodules_of_the_base_are_not_moved_copied_or_changed_by_a_patch_without_a_mode() {
+    use RejectReason::{Symlink, UnsupportedMode};
+    let dir = TempDir::new("branch-links-moved");
+    let repo = fixture_repo(&dir);
+    commit_submodule(&repo);
+    let outcome = run_in(&dir, &repo, MODIFY_LIB);
+    // What git itself says about a moved link: nothing in it tells that it is one.
+    let mover = dir.path().join("mover");
+    let (from, to) = (repo.to_str().unwrap(), mover.to_str().unwrap());
+    git(dir.path(), &["clone", "-q", from, to]);
+    git(&mover, &["mv", "link", "src/link"]);
+    let moved = git(&mover, &["diff", "--cached", "--binary"]);
+    assert!(!moved.contains("120000"), "{moved}");
+
+    let moved_or_copied = |how: &str, from: &str, to: &str| {
+        format!(
+            "diff --git a/{from} b/{to}\nsimilarity index 100%\n{how} from {from}\n{how} to {to}\n"
+        )
+    };
+    let changed = |path: &str, old: &str, new: &str, no_newline: &str| {
+        format!(
+            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n\
+             -{old}\n{no_newline}+{new}\n{no_newline}"
+        )
+    };
+    let retargeted = changed(
+        "link",
+        "README.md",
+        "/etc/passwd",
+        "\\ No newline at end of file\n",
+    );
+    let other_commit = changed(
+        "sub",
+        &format!("Subproject commit {}", "1".repeat(40)),
+        &format!("Subproject commit {}", "2".repeat(40)),
+        "",
+    );
+    // This file tells git to leave the submodule out when it compares.
+    let hidden = format!(
+        "diff --git a/.gitmodules b/.gitmodules\nnew file mode 100644\n--- /dev/null\n\
+         +++ b/.gitmodules\n@@ -0,0 +1,4 @@\n+[submodule \"sub\"]\n+\tpath = sub\n\
+         +\turl = https://example.invalid/sub\n+\tignore = all\n{other_commit}"
+    );
+    for (patch, reason, path) in [
+        (moved, Symlink, "src/link"),
+        (moved_or_copied("copy", "link", "copy"), Symlink, "copy"),
+        (retargeted, Symlink, "link"),
+        (
+            moved_or_copied("rename", "sub", "src/sub"),
+            UnsupportedMode,
+            "src/sub",
+        ),
+        (
+            moved_or_copied("copy", "sub", "copy"),
+            UnsupportedMode,
+            "copy",
+        ),
+        (other_commit, UnsupportedMode, "sub"),
+        (hidden, UnsupportedMode, "sub"),
+    ] {
+        replace_patch(&outcome, &patch);
+
+        let result = branch(&dir, &repo, &outcome.run_id);
+
+        let Err(BranchError::PatchRejected(rejection)) = &result else {
+            panic!("{result:?}\n{patch}");
+        };
+        let found: Vec<_> = rejection
+            .violations()
+            .iter()
+            .map(|v| (v.reason, v.path.as_deref()))
+            .collect();
+        assert_eq!(found, [(reason, Some(path))], "{patch}");
+        assert_eq!(
+            result.unwrap_err().exit_code(),
+            ExitCode::PatchRejected,
+            "{patch}"
+        );
+        assert_eq!(microbox_branches(&repo), "");
+    }
+}
+
+#[test]
+fn a_patch_may_delete_a_link_or_submodule_and_change_the_executable_bit() {
+    let dir = TempDir::new("branch-modes");
+    let repo = fixture_repo(&dir);
+    commit_submodule(&repo);
+    let commit = "1".repeat(40);
+    // The link becomes a file, `run.sh` keeps its mode, which the patch leaves out.
+    let patch = format!(
+        "\
+diff --git a/README.md b/README.md
+old mode 100644
+new mode 100755
+diff --git a/link b/link
+deleted file mode 120000
+index 42061c0..0000000
+--- a/link
++++ /dev/null
+@@ -1 +0,0 @@
+-README.md
+\\ No newline at end of file
+diff --git a/link b/link
+new file mode 100644
+index 0000000..42061c0
+--- /dev/null
++++ b/link
+@@ -0,0 +1 @@
++README.md
+diff --git a/run.sh b/run.sh
+--- a/run.sh
++++ b/run.sh
+@@ -1,2 +1,2 @@
+ #!/bin/sh
+-echo hi
++echo ho
+diff --git a/sub b/sub
+deleted file mode 160000
+index 1111111..0000000
+--- a/sub
++++ /dev/null
+@@ -1 +0,0 @@
+-Subproject commit {commit}
+"
+    );
+    let outcome = run_in(&dir, &repo, &patch);
+
+    let made = branch(&dir, &repo, &outcome.run_id).unwrap();
+
+    let modes: Vec<_> = git(
+        &repo,
+        &["diff", "--raw", "--no-renames", "HEAD", &made.commit],
+    )
+    .lines()
+    .map(|l| {
+        let (meta, path) = l.split_once('\t').unwrap();
+        let fields: Vec<&str> = meta.split(' ').collect();
+        format!("{} {} {path}", fields[0], fields[1])
+    })
+    .collect();
+    assert_eq!(
+        modes,
+        [
+            ":100644 100755 README.md",
+            ":120000 100644 link",
+            ":100755 100755 run.sh",
+            ":160000 000000 sub",
+        ]
+    );
 }
 
 #[test]
