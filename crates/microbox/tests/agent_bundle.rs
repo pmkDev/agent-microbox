@@ -528,7 +528,7 @@ fn a_curl_that_fails_or_is_missing_says_why() {
 fn a_download_that_is_too_long_or_takes_too_long_is_stopped() {
     let started = Instant::now();
     let error = curl("echo more than ten bytes; exec sleep 60", 10, PLENTY).unwrap_err();
-    assert!(error.contains("larger than the pinned 10 bytes"), "{error}");
+    assert!(error.contains("larger than the 10 bytes"), "{error}");
     let error = curl("exec sleep 60", 10, Duration::from_millis(200)).unwrap_err();
     assert!(error.contains("did not finish within 0.2 s"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(30));

@@ -86,7 +86,8 @@ fn the_environment_has_no_say_in_which_bundles_are_allowed() {
     // Every place that reads the environment, when microbox runs or when it is built: whether this
     // is CI, the state directory, where the boxes of an installation with its own runtime live
     // (never where that runtime is, ADR-0018), what a child process keeps, where the lock for
-    // signature checks lies, the snapshot in which policy secrets are looked up (`env`, and `vars`
+    // signature checks lies, whether the user turned the look for a newer release off, whose link
+    // `microbox update` moves (never what it installs, ADR-0020), the snapshot in which policy secrets are looked up (`env`, and `vars`
     // inside it), and where `secret-tool` finds the credential store.
     // A new one belongs here only if it cannot bring a toolchain into a box, nor say what an agent
     // bundle is or where it comes from (INV-06).
@@ -126,6 +127,7 @@ fn the_environment_has_no_say_in_which_bundles_are_allowed() {
             "microbox-cli/src/main.rs: env::var_os(name)",
             "microbox-cli/src/main.rs: non_empty(\"HOME\")",
             "microbox-cli/src/main.rs: non_empty(\"XDG_STATE_HOME\")",
+            "microbox-cli/src/update.rs: env::var_os(\"MICROBOX_NO_UPDATE_CHECK\")",
             "microbox/src/child_env.rs: env::var_os(key)",
             "microbox/src/image/cosign.rs: env::var_os(\"HOME\")",
             "microbox/src/secrets.rs: env.take(var)",
@@ -135,6 +137,7 @@ fn the_environment_has_no_say_in_which_bundles_are_allowed() {
             "microbox/src/secrets/env.rs: self.vars.keys()",
             "microbox/src/secrets/env.rs: self.vars.remove(name)",
             "microbox/src/secrets/keyring.rs: env.get(variable)",
+            "microbox/src/update/installation.rs: env::var_os(\"HOME\")",
         ]
     );
 }

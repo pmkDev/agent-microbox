@@ -11,7 +11,7 @@ Run any coding agent on real tasks with full permissions while guaranteeing, fro
 ```
 ┌──────────────────────────── host (trusted) ────────────────────────────┐
 │                                                                        │
-│  microbox CLI (Rust)   commands: run, fetch, stop, events, branch, key │
+│  microbox CLI (Rust)   run, fetch, stop, events, branch, key, update    │
 │   ├─ policy loader     profiles + .microbox.toml from the base commit  │
 │   ├─ secret providers  env, keepassxc, keyring, prompt → memory only   │
 │   ├─ image verifier    pinned digest + cosign identity                 │
@@ -26,6 +26,7 @@ Run any coding agent on real tasks with full permissions while guaranteeing, fro
 │   ├─ event pipeline    runtime.log → JSONL events → redactor → file    │
 │   ├─ patch validator   rejects .git/, .github/workflows/, symlinks, …  │
 │   ├─ branch            a run's patch as a commit, no foreign programs  │
+│   ├─ update            the newest release's install.sh, once verified  │
 │   └─ SandboxRuntime ── microsandbox adapter (only place using the SDK) │
 │                              │                                         │
 │  microsandbox runtime ◄──────┘  egress policy, TLS interception,       │
@@ -54,9 +55,9 @@ A box with a host service also has a process recorder: it reports every program 
 
 | Crate | Role |
 |---|---|
-| `crates/microbox` | Library. Main seam: `run(RunRequest, &dyn SandboxRuntime) -> RunOutcome`. Everything on the host: `policy`, `secrets`, `image`, `toolchain`, `agent`, `packages`, `private_copies`, `tar`, `workspace`, `patch`, `branch`, `clean_checkout`, `hooks`, `events`, `lifecycle`, `limits`, `login_state`, `owner_lock`, `preflight`, and the `SandboxRuntime` interface (`runtime.rs`). No runtime types. |
+| `crates/microbox` | Library. Main seam: `run(RunRequest, &dyn SandboxRuntime) -> RunOutcome`. Everything on the host: `policy`, `secrets`, `image`, `toolchain`, `agent`, `packages`, `private_copies`, `tar`, `workspace`, `patch`, `branch`, `clean_checkout`, `hooks`, `events`, `lifecycle`, `limits`, `login_state`, `owner_lock`, `preflight`, `curl`, `update`, and the `SandboxRuntime` interface (`runtime.rs`). No runtime types. |
 | `crates/microbox-microsandbox` | The microsandbox adapter, `MicrosandboxRuntime: SandboxRuntime`. Only `src/sdk.rs` uses SDK types; `plan.rs` (`BoxPlan`), `retry.rs` (when a box start is tried again), `guest.rs` (fixed commands, box names and paths) and `secret_log.rs` are plain data and L1-tested. |
-| `crates/microbox-cli` | The `microbox` binary: argument parsing (standard library only), `--json` output, exit codes. A thin shell over `run()`, `stop_all()`, `create_branch()`, `EventsReport` and, for `microbox key`, `Keyring` and `Terminal`, wired to the adapter. |
+| `crates/microbox-cli` | The `microbox` binary: argument parsing (standard library only), `--json` output, exit codes. A thin shell over `run()`, `stop_all()`, `create_branch()`, `EventsReport`, `Updater` and, for `microbox key`, `Keyring` and `Terminal`, wired to the adapter. |
 | `images/base/recorder` | The process recorder, `microbox-recorder`: not part of the CLI but of `microbox-base`, built with the image. `recording.rs` turns audit records into protocol records, `service.rs` sends them (both L1-tested), `kernel.rs` holds the audit socket and rules, `agent.rs` the agent's control group, `supervisor.rs` runs the agent's command. |
 
 ### `SandboxRuntime`
@@ -148,6 +149,7 @@ A killed CLI must leave nothing behind past the next run (INV-23, INV-42). Per-r
 | Checked agent bundles | `<state_dir>/agents/<name>-<version>.tgz` | Nobody: they are kept for the next runs, which compare them again |
 | Downloads of `microbox fetch` | `<store>/.partial/<id>` and `<id>.lock` | The `fetch` itself, or the next one into this store |
 | Box runtime home | `~/.microsandbox/mb/<id>` and `<id>.lock` (`MSB_HOME`, if set, instead of `~/.microsandbox`); `~/.microbox/<id>` for an [installation with its own copies](configuration.md#the-runtime-and-cosign) | `destroy`, or the next run through `leftovers()` (step 6) |
+| When `microbox` looked for a newer release, and which one the user did not want | `<state_dir>/update/memory.json`, only for the user; `lock` beside it | Nobody: it is overwritten. Downloads of an update lie there without a name, so a kill leaves none |
 | Turn for a signature check | `~/.sigstore/microbox.lock` | Released with the lock; the empty file stays |
 | Turn for `git worktree` | `<git common dir>/microbox-worktrees.lock` | Released with the lock; the empty file stays in the repository's git directory |
 
@@ -234,6 +236,7 @@ See [ADR-0001](adr/0001-the-box-is-the-boundary.md) and [SECURITY_INVARIANTS.md]
 | Prepared packages | none; scanned for login state, the caller answers for the rest |
 | Profiles and project policy | only as reviewed on `main` / the base commit |
 | CLI and runtime on the host | trusted computing base |
+| A newer release of `microbox` | its `install.sh` only with the signature of `release.yml` on that tag, everything else as that script says (INV-07) |
 | Model provider | an egress destination; its credential is a placeholder |
 | Local developer machine | same policies as CI, no relaxed mode |
 
@@ -249,9 +252,20 @@ Box start contract: images start as root; `/usr/local/bin/microbox-entrypoint` a
 
 ### Distribution
 
-For a person, `install.sh` of each release installs `microbox` below the home directory, with its own copies of the runtime and `cosign` ([install.md](install.md), [ADR-0018](adr/0018-installation-with-private-copies.md)).
+For a person, `install.sh` of each release installs `microbox` below the home directory, with its own copies of the runtime and `cosign` ([install.md](install.md), [ADR-0018](adr/0018-installation-with-private-copies.md)). `microbox update` runs the one of the newest release, after the installed `cosign` checked its signature, `install.sh.sigstore.json`, without network ([ADR-0020](adr/0020-an-update-is-the-signed-install-script.md)):
 
-The CLI itself ships as the CLI image `ghcr.io/pmkdev/microbox-cli`: `FROM scratch` with `/usr/local/bin/microbox` (linux x86_64, needs glibc >= 2.39 and `libgcc_s` in the consumer's image) and the licences of the third-party crates in it, a carrier for consumers that copy the binary into their own image, pinned by digest. `.github/workflows/release.yml` publishes it for a tag `vX.Y.Z` on a commit of `main` that matches the workspace version: the binary is compiled in a read-only job; a separate job packages those exact bytes, pushes, attaches SBOM (from `Cargo.lock`) and provenance attestations and signs keyless with cosign (GitHub OIDC, no secret). The GitHub release has the same bytes as a download, `microbox`, with `microbox.sha256`, the signature bundle `microbox.sigstore.json` and `install.sh`, which holds the checksums of both; a read-only job installs them in a fresh Ubuntu before the release is made; the workflow compares the file with the program in the pushed image, and publishes the release only when it offers exactly the files that were made. Its notes start with what is new, what breaks and how to update (`release-notes/<tag>.md`) and record the image's digest. Manual dispatch is a dry run. Consumers verify the image as the CLI verifies agent images, and the download with `cosign verify-blob`, both with the identity of the release workflow on the tag:
+```
+update                              question at the start of run, fetch
+  Installation    from install.sh, and ~/.local/bin/microbox leads to it? else stop
+  Memory          at most once in 24 h ......... only here; noted before the question
+  curl            .../releases/latest ─► the address it leads to ─► X.Y.Z or nothing
+  compare         newer than this one? ......... and not declined, then ask the user
+  curl            install.sh and install.sh.sigstore.json of vX.Y.Z
+  cosign          signed by release.yml@refs/tags/vX.Y.Z?   and does it install X.Y.Z?
+  sh install.sh   all checks of an installation; the link changes last
+```
+
+The CLI itself ships as the CLI image `ghcr.io/pmkdev/microbox-cli`: `FROM scratch` with `/usr/local/bin/microbox` (linux x86_64, needs glibc >= 2.39 and `libgcc_s` in the consumer's image) and the licences of the third-party crates in it, a carrier for consumers that copy the binary into their own image, pinned by digest. `.github/workflows/release.yml` publishes it for a tag `vX.Y.Z` on a commit of `main` that matches the workspace version: the binary is compiled in a read-only job; a separate job packages those exact bytes, pushes, attaches SBOM (from `Cargo.lock`) and provenance attestations and signs keyless with cosign (GitHub OIDC, no secret). The GitHub release has the same bytes as a download, `microbox`, with `microbox.sha256`, the signature bundle `microbox.sigstore.json` and `install.sh`, which holds the checksums of both and has a signature of its own; a read-only job installs them in a fresh Ubuntu before the release is made; the workflow compares the file with the program in the pushed image, and publishes the release only when it offers exactly the files that were made. Its notes start with what is new, what breaks and how to update (`release-notes/<tag>.md`) and record the image's digest. Manual dispatch is a dry run. Consumers verify the image as the CLI verifies agent images, and the download with `cosign verify-blob`, both with the identity of the release workflow on the tag:
 
 ```sh
 cosign verify ghcr.io/pmkdev/microbox-cli@sha256:<digest> \

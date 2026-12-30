@@ -10,6 +10,7 @@ use microbox::{
 };
 
 use crate::key::KeyArgs;
+use crate::update::UpdateArgs;
 
 pub const USAGE: &str = "\
 Usage:
@@ -23,6 +24,7 @@ Usage:
   microbox branch <run-id> [--events-dir <dir>] [--json]
   microbox key store <NAME> [--stdin] [--json]
   microbox key remove <NAME> [--json]
+  microbox update [--json]
   microbox --version [--json]
   microbox --help
 
@@ -43,6 +45,8 @@ source keyring finds it; --stdin reads it from stdin instead. A secret is never 
 It stores no Claude subscription token: take the source prompt or env for that.
 branch commits the changes of a run, unsigned, to the new branch microbox/<run-id> of the current
 repository. Your checkout stays as it is.
+update installs the newest release, for a microbox that install.sh installed. On a terminal, run
+and fetch look for one themselves, at most once a day; MICROBOX_NO_UPDATE_CHECK=1 turns that off.
 Exit codes: docs/configuration.md.
 ";
 
@@ -60,6 +64,27 @@ pub enum Command {
     Events(EventsArgs),
     Key(KeyArgs),
     Branch(BranchArgs),
+    Update(UpdateArgs),
+}
+
+impl Command {
+    /// Whether a newer release may be offered before this command, if somebody is there. Only before
+    /// one that takes its time anyway, uses the network and is not needed in a hurry, and never
+    /// before one whose output is all that counts. Every new command has to decide.
+    pub fn may_offer_update(&self) -> bool {
+        match self {
+            // With an image store a run takes nothing from the network.
+            Command::Run(args) => !args.json && args.store.is_none(),
+            Command::Fetch(args) => !args.json,
+            Command::StopAll(_) => false,
+            Command::Help
+            | Command::Version(_)
+            | Command::Events(_)
+            | Command::Key(_)
+            | Command::Branch(_)
+            | Command::Update(_) => false,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -139,6 +164,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> 
         Some("events") => parse_events(args).map(Command::Events),
         Some("key") => crate::key::parse(args).map(Command::Key),
         Some("branch") => parse_branch(args).map(Command::Branch),
+        Some("update") => crate::update::parse(args).map(Command::Update),
         Some(other) => Err(format!("unknown command `{other}`")),
     }
 }

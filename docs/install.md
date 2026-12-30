@@ -40,7 +40,7 @@ The script changes no shell profile. When `~/.local/bin` is not on your `PATH`, 
 
 - **A second run** of the same version checks the files by their checksums and changes nothing. A damaged installation is replaced.
 - **An interrupted run** leaves the version from before working. Run the script again; it removes what the interrupted one left.
-- **A newer version** is put beside the older one, then the link changes. The older one stays, because a run may still use it. Delete its directory when you no longer need it.
+- **A newer version** is put beside the older one, then the link changes. The older one stays, because a run may still use it. Delete its directory when you no longer need it. To get one: [Update](#update).
 
 A `microbox` that finds the directory `microbox-private` beside it takes the runtime and `cosign` from there and from nowhere else, whatever is on your `PATH`. Everything else it starts, such as `git`, `secret-tool` and `keepassxc-cli`, it takes from your `PATH`. It keeps its boxes and images in `~/.microbox`, away from another microsandbox's `~/.microsandbox`. Details: [Configuration](configuration.md#the-runtime-and-cosign).
 
@@ -60,6 +60,64 @@ sh install.sh
 A download that breaks off while `sh` reads the script does nothing: everything is in functions, and only the last line starts them.
 
 The keys in the script are the ones Sigstore had when the version was made. When Sigstore replaces them, newer signatures need a newer script, and each version brings its own.
+
+## Update
+
+```text
+microbox update
+```
+
+It asks GitHub for the newest release and installs it if it is newer than yours, never an older one. It is the installation from above, with the same checks and one more: your `microbox` runs the `install.sh` of the new release only after its own `cosign` found the signature of this repository's release workflow on exactly that tag ([ADR-0020](adr/0020-an-update-is-the-signed-install-script.md)). So, unlike the first time, you do not have to trust the script as it comes.
+
+The new version is put beside yours, and the link changes last. An update that fails or is interrupted leaves the one you have. Runs and boxes that are going on are not touched. The old version stays on disk until you delete its directory; `microbox update` names it.
+
+### The offer
+
+On a terminal, `microbox run` and `microbox fetch` look for a newer release themselves before they start, and ask whether to install it:
+
+- **At most once in 24 hours, for at most one second.** When you are offline, nothing is shown, and it counts as asked.
+- **Yes** installs it. The command you typed then goes on with the version it was started with.
+- **No**, or Enter, is remembered: this version is not offered again, the next one is. What you type is not shown, because a command can ask for a key next.
+- **Nobody is asked** when stdin, stdout or stderr is not a terminal, with `--json`, with the variable `CI`, or for a run with `--store`, which takes nothing from the network. The other commands never ask, `stop --all` least of all.
+- `MICROBOX_NO_UPDATE_CHECK=1` turns it off. `microbox update` still works.
+
+### What it sends
+
+One request to GitHub. This is all of it:
+
+```text
+GET /pmkDev/agent-microbox/releases/latest
+Host: github.com
+User-Agent: microbox
+Accept: */*
+```
+
+There is no version, no name, no token and nothing about your machine or your runs in it. As with every request, GitHub sees the internet address it comes from, and how `curl` sets up the encrypted connection. The answer is the address of the newest release; `microbox` takes three numbers from it and nothing else. This project gets none of it.
+
+### When an update is refused
+
+The version you have goes on working. The message says which of these it is:
+
+- **A download failed.** Try again later. `microbox` gives `curl` no proxy variables: if you reach the internet only through a proxy, use the command under [Install](#install).
+- **The release has no `install.sh.sigstore.json`,** or its signature is not valid. A release of this project has a valid one. Do not install it with the command above, which does not check the script; look at the [releases](https://github.com/pmkDev/agent-microbox/releases) and [report it](https://github.com/pmkDev/agent-microbox/security/advisories/new). There is one harmless reason: your version is old and Sigstore has replaced its keys since. A current `cosign` with network then finds the signature valid, and you can install by hand:
+
+  ```text
+  release=https://github.com/pmkDev/agent-microbox/releases/download/vX.Y.Z
+  curl -fsSLO $release/install.sh
+  curl -fsSLO $release/install.sh.sigstore.json
+  cosign verify-blob --bundle install.sh.sigstore.json \
+    --certificate-identity https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/vX.Y.Z \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    install.sh && sh install.sh
+  ```
+
+### Without install.sh
+
+Only a `microbox` from `install.sh`, the one that `~/.local/bin/microbox` leads to, updates itself or looks for a newer release. The others never ask GitHub, and `microbox update` says what to do:
+
+- **The CLI image, or an image with a copy from it:** raise the tag and the digest where you copy `microbox` from it.
+- **The program as a download:** download and check the new one, as the notes of the [release](https://github.com/pmkDev/agent-microbox/releases) say.
+- **Built from source:** build the new version.
 
 ## Remove microbox
 
@@ -94,6 +152,8 @@ What stays:
 
 `crates/microbox-cli/tests/install_script.rs` runs the script against stand-ins, on every pull request: each check, a kill at every step, a script that arrived only in part.
 
-`install/test/run.sh` runs it with the real downloads in a fresh Ubuntu 24.04 container, uses `microbox` there up to the start of a box, which needs KVM, and removes it as described above, on every pull request ([`install.yml`](../.github/workflows/install.yml)) and once more with the signed files before a release is published.
+`crates/microbox-cli/tests/update.rs` updates an installation of the real program with it: each check, a kill at every step, the question on a terminal and when there is none. `crates/microbox/tests/update.rs` has the question to GitHub, its answers and the signature of the script.
+
+`install/test/run.sh` runs it with the real downloads in a fresh Ubuntu 24.04 container, uses `microbox` there up to the start of a box, which needs KVM, updates it to an invented next release, writes down what the question to GitHub sends, and removes it as described above, on every pull request ([`install.yml`](../.github/workflows/install.yml)) and once more with the signed files before a release is published.
 
 The script has no option and no variable for another address, not even for tests: whoever could set it could bring other programs. In the tests the network lies instead. The container is in a network without a way out, where the name `github.com` leads to a server of the test, and it trusts a certificate authority that the test makes and throws away. Whoever can do that to your machine is already root on it.

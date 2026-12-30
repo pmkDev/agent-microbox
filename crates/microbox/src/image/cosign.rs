@@ -191,12 +191,38 @@ pub(super) fn verify_stored(
     check_output(&stdout, image, identity)
 }
 
-/// Runs `<program> <args> -- <image>`, with `input` on its stdin. Outer error: cosign could not be
+/// Verifies that `bundle` holds a signature of `identity` for the bytes of the file `blob`, without
+/// network, with the keys in [`TRUSTED_ROOT`]. cosign has no report for a file: it says yes with its
+/// exit code.
+pub(crate) fn verify_blob(
+    program: &Path,
+    blob: &str,
+    bundle: &str,
+    identity: &str,
+    issuer: &str,
+) -> Result<(), VerifyError> {
+    let args = [
+        "verify-blob",
+        "--trusted-root",
+        "/dev/stdin",
+        "--bundle",
+        bundle,
+        "--certificate-identity",
+        identity,
+        "--certificate-oidc-issuer",
+        issuer,
+    ];
+    cosign(program, &args, blob, Some(TRUSTED_ROOT), DEFAULT_TIMEOUT)?
+        .map(|_| ())
+        .map_err(VerifyError::new)
+}
+
+/// Runs `<program> <args> -- <target>`, with `input` on its stdin. Outer error: cosign could not be
 /// run to its end. Inner error: it failed, with its own reason. Otherwise its stdout.
 fn cosign(
     program: &Path,
     args: &[&str],
-    image: &str,
+    target: &str,
     input: Option<&'static str>,
     timeout: Duration,
 ) -> Result<Result<Vec<u8>, String>, VerifyError> {
@@ -205,14 +231,14 @@ fn cosign(
     let mut child = child_env::command(program)
         .args(args)
         // Whatever it starts with, it is no option.
-        .args(["--", image])
+        .args(["--", target])
         .stdin(input.map_or_else(Stdio::null, |_| Stdio::piped()))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| {
             VerifyError::new(format!(
-                "cannot run `{}` ({e}); cosign is required to verify images",
+                "cannot run `{}` ({e}); cosign is required to verify signatures",
                 program.display()
             ))
         })?;

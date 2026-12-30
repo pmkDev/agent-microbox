@@ -4,6 +4,7 @@
 
 mod args;
 mod key;
+mod update;
 
 use std::path::PathBuf;
 use std::process::ExitCode as ProcessExitCode;
@@ -24,7 +25,13 @@ use crate::args::{
 
 fn main() -> ProcessExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let code = match args::parse(argv.iter().cloned()) {
+    let command = args::parse(argv.iter().cloned());
+    if let Ok(command) = &command
+        && let Err(code) = update::offer_before(command)
+    {
+        return ProcessExitCode::from(code.code());
+    }
+    let code = match command {
         Ok(Command::Help) => {
             print!("{USAGE}");
             ExitCode::Success
@@ -36,6 +43,7 @@ fn main() -> ProcessExitCode {
         Ok(Command::Events(events_args)) => events_command(events_args),
         Ok(Command::Key(key_args)) => key::run(key_args),
         Ok(Command::Branch(branch_args)) => branch_command(branch_args),
+        Ok(Command::Update(update_args)) => update::run(update_args),
         // Arguments that do not parse have no `json` field to read; any `--json` among them
         // asks for the error object.
         Err(e) if argv.iter().any(|a| a == "--json") => fail(true, ExitCode::Usage, &e),

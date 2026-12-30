@@ -189,7 +189,7 @@ How a run uses them:
 | `keyring` | desktop | The credential store of the desktop (Secret Service, such as GNOME Keyring), through `secret-tool` from `PATH` (package `libsecret-tools` in Debian and Ubuntu). [`microbox key store <NAME>`](#microbox-key) puts a value there, but never a Claude subscription token. A value is an item with the attributes `service=microbox` and `name=<NAME>`; a line break at its end is dropped. If the store is locked, the desktop asks for its password. A call that takes longer than 120 s is given up. WSL2, a login over SSH and a server usually have no such store: the run then ends with an error that says so. |
 | `prompt` | terminal | The CLI asks for the value in every run, after every other secret was loaded, and names the hosts it is for. It asks on the controlling terminal, never on stdin, and what is typed or pasted is not shown. Backspace and Ctrl-U correct it, Ctrl-C ends the run. The terminal is put back then and after an error, but not after a `kill` from outside ([limits](limits.md#security-limits)). Without a terminal, with `--json` or with the variable `CI` set nobody is asked and the run is rejected. |
 
-**Child processes.** Every process the CLI starts (`git` for the policy, the workspace and patch application, hooks, `keepassxc-cli`, `secret-tool`, `cosign`, `curl`) gets an empty environment plus at most `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE` and `TMPDIR` (hooks: `PATH` and `HOME` only; `secret-tool` also `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR`, unless a secret was read from them). A secret may not be read from one of these variables (`env:PATH`, or a secret named `HOME` with `source = "env"`, is rejected at load time), so no child ever sees a loaded value.
+**Child processes.** Every process the CLI starts (`git` for the policy, the workspace and patch application, hooks, `keepassxc-cli`, `secret-tool`, `cosign`, `curl`, `install.sh` in an update) gets an empty environment plus at most `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE` and `TMPDIR` (hooks: `PATH` and `HOME` only; `secret-tool` also `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR`, unless a secret was read from them). A secret may not be read from one of these variables (`env:PATH`, or a secret named `HOME` with `source = "env"`, is rejected at load time), so no child ever sees a loaded value.
 
 `--secret-source <NAME>=<source>` (repeatable) reads a secret the policy defines from a different source on this host, e.g. `--secret-source CLAUDE_CODE_OAUTH_TOKEN=keepassxc:Dev/Claude` with `--keepassxc-db ~/vault.kdbx`, or `--profile llm-anthropic-key --secret-source ANTHROPIC_API_KEY=keyring`. `<source>` takes the same forms as `source` above. Hosts, headers and reason stay as the policy says. Naming a secret the effective policy does not have rejects the run (exit 4); a malformed value or the same name twice is a usage error (exit 2).
 
@@ -314,10 +314,10 @@ Part of the public interface: numbers never change, new codes are only added. `-
 
 | Code | Name | Meaning |
 |---|---|---|
-| 0 | `success` | The run finished and the agent exited 0; for `stop --all`, every box is gone; for `branch`, the branch exists; for `events`, `key`, `--version` and `--help`, the command worked. |
-| 1 | `internal_error` | Unexpected failure of the CLI or the runtime (workspace not creatable or removable, e.g. `HEAD` does not resolve or the directory is no git repository; state directory unusable; leftovers not destroyable; box failed to start, copy-in, exec or patch collection failed; runtime log not readable; box could not be destroyed or was stopped by `stop --all`; event file not creatable or writable or, for `events` and `branch`, not readable, empty or not valid; for `branch`, git failed; for `key`, Ctrl-C, or the credential store is missing, locked or failed; `stop --all` could not destroy a box, or found one of another `microbox`). Nothing about the result can be trusted. |
-| 2 | `usage` | The command line could not be parsed (unknown command or option, missing value or `--task`, `stop` without `--all`, both `--image` and `--dev-image`, unknown profile, malformed `--secret-source`, `--toolchain` or run id, one secret or toolchain named twice, `--packages` twice or empty), `key store` got a value it cannot use or does not store, or cannot ask for one, no state directory can be determined (neither `--state-dir` nor `XDG_STATE_HOME` nor `HOME`), `HOME` is not an absolute path although an [installation with its own copies](#the-runtime-and-cosign) keeps its boxes below it (`run` and `stop --all`), or `events` or `branch` names a run without an event file. No run happened. |
-| 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03: the version embedded in the installed microsandbox `msb` binary must be exactly 0.8.7), or the [home directory](#the-runtime-and-cosign) has too long a path for the runtime's sockets. For an [installation with its own copies](#the-runtime-and-cosign), also with `stop --all` and `fetch`: the directory of these copies is incomplete or can be changed by other users, so none of them is started. No box was started. |
+| 0 | `success` | The run finished and the agent exited 0; for `stop --all`, every box is gone; for `branch`, the branch exists; for `update`, the newest release is installed or none is newer; for `events`, `key`, `--version` and `--help`, the command worked. |
+| 1 | `internal_error` | Unexpected failure of the CLI or the runtime (workspace not creatable or removable, e.g. `HEAD` does not resolve or the directory is no git repository; state directory unusable; leftovers not destroyable; box failed to start, copy-in, exec or patch collection failed; runtime log not readable; box could not be destroyed or was stopped by `stop --all`; event file not creatable or writable or, for `events` and `branch`, not readable, empty or not valid; for `branch`, git failed; for `key`, Ctrl-C, or the credential store is missing, locked or failed; for `update`, GitHub did not say which release is the newest, a download failed, a check refused it or another `microbox` is updating; Ctrl-C at the [offer of an update](#microbox-update); `stop --all` could not destroy a box, or found one of another `microbox`). Nothing about the result can be trusted. |
+| 2 | `usage` | The command line could not be parsed (unknown command or option, missing value or `--task`, `stop` without `--all`, both `--image` and `--dev-image`, unknown profile, malformed `--secret-source`, `--toolchain` or run id, one secret or toolchain named twice, `--packages` twice or empty), `key store` got a value it cannot use or does not store, or cannot ask for one, no state directory can be determined (neither `--state-dir` nor `XDG_STATE_HOME` nor `HOME`), `HOME` is not an absolute path although an [installation with its own copies](#the-runtime-and-cosign) keeps its boxes below it (`run` and `stop --all`), `events` or `branch` names a run without an event file, or `update` was called in a `microbox` that `install.sh` did not install or that `~/.local/bin/microbox` does not lead to. No run happened. |
+| 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03: the version embedded in the installed microsandbox `msb` binary must be exactly 0.8.7), or the [home directory](#the-runtime-and-cosign) has too long a path for the runtime's sockets. For an [installation with its own copies](#the-runtime-and-cosign), also with `stop --all`, `fetch` and `update`: the directory of these copies is incomplete or can be changed by other users, so none of them is started. No box was started. |
 | 4 | `policy_rejected` | A profile or the project policy was rejected at load time, the project policy could not be read from the base commit (`--base` is not a commit), or a secret it references could not be loaded (including a `--secret-source` for a secret the policy does not have). No box was started. |
 | 5 | `limit_reached` | A setup, wall-clock or idle limit was hit. The box was destroyed; there is no patch. |
 | 6 | `patch_rejected` | The patch from the box broke a patch rule (INV-32). A `patch_rejected` event names reason and paths; no patch file is written. `branch` checks the patch file again and ends with this code when it breaks a rule now. |
@@ -354,6 +354,7 @@ microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [-
 microbox branch <run-id> [--events-dir <dir>] [--json]
 microbox key store <NAME> [--stdin] [--json]
 microbox key remove <NAME> [--json]
+microbox update [--json]
 microbox --version [--json]
 microbox --help
 ```
@@ -481,9 +482,30 @@ microbox key remove ANTHROPIC_API_KEY
 
 Exit codes: 2 (`usage`) for a value that is refused and when the value would have to be asked for but there is no terminal, `--json` is given or `CI` is set; 1 (`internal_error`) for Ctrl-C and when the credential store fails.
 
+### `microbox update`
+
+Installs the newest release, for a `microbox` that came from [`install.sh`](install.md#update). It asks nothing, also not on a terminal: calling it is the yes.
+
+- It needs `curl` in `PATH` and what [`install.sh`](install.md#install) needs. `HOME` must be the home directory it was installed in.
+- `--json`: one line on stdout. `result` is `updated`, or `current` when no release is newer; `installed` is the version that `~/.local/bin/microbox` starts now, `newest` what GitHub named. Without it, messages go to stderr. What `install.sh` says goes there in both cases.
+
+```json
+{"schema_version":1,"result":"updated","installed":"0.6.0","newest":"0.6.0"}
+```
+
+**The offer.** `run` (without `--store`) and `fetch` look for a newer release before they start and ask whether to install it, at most once in 24 hours, if stdin, stdout and stderr are terminals, `--json` is not given and `CI` is not set. The answer goes through the controlling terminal and is not shown. Ctrl-C there ends the command with exit code 1. [What is asked, sent and remembered](install.md#the-offer).
+
+| Variable | Meaning |
+|---|---|
+| `MICROBOX_NO_UPDATE_CHECK` | Set to `1` (or to anything but nothing): no command looks for a newer release by itself. `microbox update` still does. |
+
+What it remembers is in `update/` in the default state directory, also for a command with `--state-dir`: when it asked last, and the version you did not want. If that cannot be written, no command asks by itself. A damaged file counts as an empty one.
+
+Exit codes: 0, 1 (not updated, the message says why), 2 (this `microbox` is not updated this way, the message says how it is) and 3 (its own `cosign` cannot be trusted). Whatever the code, a `microbox` that worked before still does.
+
 ### Errors with `--json`
 
-When a command fails before it has a result of its own (arguments that do not parse, no state directory, the runtime adapter or the built-in pinned digests cannot be set up, `fetch` or `key` fails, `events` cannot find or read its event file, `branch` makes no branch), `--json` prints one line with the same `schema_version`, `status` (the exit code's name), `exit_code` and `error` fields on stdout, and the error on stderr:
+When a command fails before it has a result of its own (arguments that do not parse, no state directory, the runtime adapter or the built-in pinned digests cannot be set up, `fetch`, `key` or `update` fails, `events` cannot find or read its event file, `branch` makes no branch), `--json` prints one line with the same `schema_version`, `status` (the exit code's name), `exit_code` and `error` fields on stdout, and the error on stderr:
 
 ```json
 {"schema_version":1,"status":"usage","exit_code":2,"error":"unknown option `--bogus` for `run`"}

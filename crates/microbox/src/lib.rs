@@ -8,6 +8,7 @@ mod agent;
 mod branch;
 mod child_env;
 mod clean_checkout;
+mod curl;
 mod events;
 mod hooks;
 mod image;
@@ -28,6 +29,7 @@ mod shared_lock;
 mod tar;
 mod time;
 mod toolchain;
+mod update;
 mod workspace;
 
 pub use agent::{
@@ -78,6 +80,7 @@ pub use toolchain::{
     BundleFetcher, PinnedToolchains, PinnedToolchainsError, Toolchain, ToolchainRejection,
     ToolchainSupply,
 };
+pub use update::{Installation, NotUpdatable, ReleaseVersion, UpdateError, Updater};
 pub use workspace::{
     CommitId, Workspace, WorkspaceArchive, WorkspaceError, apply_in_clean_checkout,
 };
