@@ -308,22 +308,31 @@ fn nobody_is_asked_and_github_neither_where_a_question_does_not_belong() {
     assert_eq!(host.addresses(), [NEWEST]);
 }
 
-/// Each of them starts a box.
+/// The demo starts a box, and `fetch` takes something from the network.
 #[test]
-fn the_demo_offers_it_too() {
-    let host = installed();
-    let pty = Pty::new();
-    let mut demo = typed(&host, &pty, &["demo"], |_| {});
-    pty.answer(QUESTION, "n\r");
-    let status = demo.wait().unwrap();
-    pty.wait_for("shows nothing about the box");
-    assert_eq!(status.code(), Some(3), "{}", pty.screen());
-    assert_eq!(host.addresses(), [NEWEST]);
+fn demo_and_fetch_offer_it_too() {
+    for (args, last, code) in [
+        (&["demo"][..], "shows nothing about the box", 3),
+        (
+            &["fetch", "--store", "store", "--image", "none"],
+            "no pinned image",
+            9,
+        ),
+    ] {
+        let host = installed();
+        let pty = Pty::new();
+        let mut command = typed(&host, &pty, args, |_| {});
+        pty.answer(QUESTION, "n\r");
+        let status = command.wait().unwrap();
+        pty.wait_for(last);
+        assert_eq!(status.code(), Some(code), "{}", pty.screen());
+        assert_eq!(host.addresses(), [NEWEST]);
 
-    // The day's question was asked, whichever command comes next.
-    let pty = Pty::new();
-    typed(&host, &pty, &RUN, |_| {}).wait().unwrap();
-    assert!(!pty.screen().contains(QUESTION), "{}", pty.screen());
+        // The day's question was asked, whichever command comes next.
+        let pty = Pty::new();
+        typed(&host, &pty, &RUN, |_| {}).wait().unwrap();
+        assert!(!pty.screen().contains(QUESTION), "{}", pty.screen());
+    }
 }
 
 /// `microbox claude` has questions of its own. The offer comes first, and an answer to it, or what
