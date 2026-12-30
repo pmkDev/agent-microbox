@@ -1,9 +1,11 @@
 #!/bin/sh
 # Writes the install.sh of the release of $TAG (ticket #143): install/install.sh with the version,
-# the SHA-256 of the program and of its signature, and Sigstore's keys filled in.
+# the SHA-256 of the program and of its signature, and Sigstore's keys filled in. Beside it goes
+# install/install.ps1 for Windows (ticket #145) as it is: it starts the install.sh of the newest
+# release, so there is nothing to fill in.
 #
 # Usage: install-script.sh <dir>, from the repository's root. <dir> holds microbox and
-# microbox.sigstore.json, and gets install.sh.
+# microbox.sigstore.json, and gets install.sh and install.ps1.
 set -eu
 
 if [ "$#" -ne 1 ]; then
@@ -41,3 +43,5 @@ if grep -n '@[A-Z0-9_]*@' "$dir/install.sh" >&2; then
   echo "$0: $template has a gap that nothing fills" >&2
   exit 1
 fi
+
+cp install/install.ps1 "$dir/install.ps1"

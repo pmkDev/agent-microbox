@@ -166,6 +166,18 @@ fn the_notes_install_this_version_in_one_line() {
     assert!(commands.iter().any(|c| c == line), "{commands:#?}");
 }
 
+/// The script for Windows installs the newest release, so the notes name the newest script and
+/// not the one of their tag. It is the command that the script and `docs/install.md` name.
+#[test]
+fn the_notes_have_the_command_for_windows() {
+    let notes = notes_for(WRITTEN);
+    let command = "powershell -NoProfile -Command \"irm https://github.com/pmkDev/agent-microbox/releases/latest/download/install.ps1 | iex\"";
+    assert!(
+        notes.contains(&format!("\n```powershell\n{command}\n```\n")),
+        "{notes}"
+    );
+}
+
 #[test]
 fn the_notes_say_how_to_verify_the_program_with_and_without_network() {
     let notes = notes_for(WRITTEN);

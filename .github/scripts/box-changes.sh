@@ -21,7 +21,8 @@ only_text() {
   LC_ALL=C awk -F '\t' '
     $1 !~ /^:(100644|100755|000000) (100644|100755|000000) / { code = 1 }
 
-    # Read by a test: exit_codes.rs, release_artefact.rs and install/test/run.sh.
+    # Read by a test: exit_codes.rs, release_artefact.rs, install/test/run.sh and
+    # install/test/windows.ps1.
     $2 == "docs/configuration.md" || $2 == "docs/architecture.md" { code = 1 }
     $2 == "docs/install.md" { code = 1 }
 

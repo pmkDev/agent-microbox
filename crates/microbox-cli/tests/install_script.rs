@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 // Shared with the checks of the workflows; this file needs only a part of it.
 #[allow(dead_code)]
 mod workflow_support;
-use workflow_support::{Scratch, read};
+use workflow_support::{Scratch, read, workspace_root};
 // Shared with the tests of the update.
 #[allow(dead_code)]
 mod install_support;
@@ -646,6 +646,11 @@ fn the_script_of_a_release_is_not_made_from_half_of_its_files() {
         dir.write("microbox", "program");
         dir.write("microbox.sigstore.json", "signature");
         assert!(try_fill_in(&dir.path(""), "v1.0.0").status.success());
+        // The one for Windows is beside it, as it is in the repository.
+        assert_eq!(
+            fs::read(dir.path("install.ps1")).unwrap(),
+            fs::read(workspace_root().join("install/install.ps1")).unwrap()
+        );
         fs::remove_file(dir.path("install.sh")).unwrap();
         if !missing.is_empty() {
             dir.write(missing, "");

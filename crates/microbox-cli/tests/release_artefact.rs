@@ -441,6 +441,20 @@ fn the_program_is_released_only_with_the_signature_of_this_workflow_on_the_tag()
             ),
         ],
     );
+    assert_runs_exactly(
+        "Sign install.ps1 (keyless), and verify it",
+        &[("IDENTITY", &identity)],
+        &[
+            "cosign sign-blob --yes --bundle dist/install.ps1.sigstore.json dist/install.ps1"
+                .to_owned(),
+            format!(
+                "cosign verify-blob --bundle dist/install.ps1.sigstore.json \
+                 --certificate-identity {identity} \
+                 --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+                 dist/install.ps1"
+            ),
+        ],
+    );
     let image = "ghcr.io/pmkdev/microbox-cli@sha256:0000";
     assert_runs_exactly(
         "Sign with cosign (keyless) and verify the identity",
@@ -499,6 +513,7 @@ fn the_program_is_checked_and_signed_before_anything_is_pushed_and_then_released
         "- name: Sign the program (keyless), and verify it as the release notes say",
         "sh .github/scripts/install-script.sh dist",
         "- name: Sign install.sh (keyless), and verify it as microbox update does",
+        "- name: Sign install.ps1 (keyless), and verify it",
         "docker push",
         "- name: The CLI image holds the program of the release, byte for byte",
         "- name: Keep what the release is made of",
@@ -526,6 +541,8 @@ fn the_program_is_checked_and_signed_before_anything_is_pushed_and_then_released
             .map(|line| line.trim())
             .collect::<Vec<_>>(),
         [
+            "dist/install.ps1",
+            "dist/install.ps1.sigstore.json",
             "dist/install.sh",
             "dist/install.sh.sigstore.json",
             "dist/microbox",

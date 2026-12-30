@@ -1,6 +1,9 @@
 # The installation (ticket #143): install.sh with this checkout's program, piped into `sh` in a
 # fresh Ubuntu 24.04, against files served beside it (install/test/run.sh). No KVM needed. The
 # release workflow does the same with the signed files before it publishes them.
+#
+# And install.ps1 (ticket #145), which prepares Windows for it: its logic, on machines that do not
+# exist. The runner is no Windows 11, so what WSL really does is tried by hand (docs/install.md).
 name: install
 
 on:
@@ -38,3 +41,20 @@ jobs:
       # The pinned files are the ones their makers published, and nobody forgot a step of raising.
       - name: The pins are the makers' files
         run: install/checksums.sh check
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The one that every Windows has.
+      - name: Test install.ps1 with Windows PowerShell 5.1
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File install/test/windows.ps1
+
+      - name: Test install.ps1 with PowerShell 7
+        shell: pwsh
+        run: pwsh -NoProfile -File install/test/windows.ps1
