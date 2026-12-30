@@ -5,6 +5,7 @@
 pub mod claude;
 pub mod demo_box;
 pub mod pty;
+pub mod quiet_git;
 pub mod secret_tool;
 
 use std::path::{Path, PathBuf};
@@ -21,6 +22,7 @@ use microbox::{
     SecretProviders, SignatureIdentity, Toolchain, ToolchainSupply, UntrustedPatch, VerifyError,
     WorkspaceRequest,
 };
+use quiet_git::quiet_git;
 use sha2::{Digest, Sha256};
 
 /// How the fake agent behaves once `exec` is called.
@@ -826,7 +828,7 @@ pub fn base_commit_with_policy(dir: &TempDir, policy: &str) -> BaseCommit {
 
 /// Runs git for a test fixture, isolated from the user's global and system configuration.
 pub fn git(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
+    let out = quiet_git()
         .arg("-C")
         .arg(dir)
         .args([

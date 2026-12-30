@@ -6,9 +6,9 @@
 mod support;
 
 use std::path::Path;
-use std::process::Command;
 
 use microbox::{BaseCommit, EffectivePolicy, ExitCode, PolicyRequest, ProjectPolicy, run};
+use support::quiet_git::quiet_git;
 use support::{Call, FakeRuntime, Script, TempDir, kvm_present, read_events, request};
 
 const COMMITTED: &str = r#"
@@ -29,7 +29,7 @@ allow = [
 "#;
 
 fn git(repo: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = quiet_git()
         .arg("-C")
         .arg(repo)
         .args([

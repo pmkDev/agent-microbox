@@ -7,12 +7,15 @@
 #[allow(dead_code)]
 #[path = "../../microbox/tests/support/pty.rs"]
 mod pty;
+#[path = "../../microbox/tests/support/quiet_git.rs"]
+mod quiet_git;
 
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 use pty::Pty;
+use quiet_git::quiet_git;
 
 const KEY: (&str, &str) = ("ANTHROPIC_API_KEY", "dummy-secret-0000");
 const QUESTION: &str = "until they change? [y/N] ";
@@ -37,7 +40,7 @@ impl Dir {
             &["add", "-A"],
             &["commit", "-q", "-m", "base"],
         ] {
-            let done = Command::new("git")
+            let done = quiet_git()
                 .current_dir(dir.repo())
                 .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
                 .args(["-c", "commit.gpgsign=false"])
@@ -182,7 +185,7 @@ fn no_command_prints_a_line_that_a_repository_or_a_box_made_up() {
         "x".repeat(300)
     );
     std::fs::write(dir.repo().join(".microbox.toml"), policy).unwrap();
-    let committed = Command::new("git")
+    let committed = quiet_git()
         .current_dir(dir.repo())
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
         .args(["-c", "commit.gpgsign=false"])

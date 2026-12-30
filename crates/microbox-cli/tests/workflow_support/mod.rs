@@ -2,11 +2,16 @@
 //! `actions/checkout`'s, to run a look at the changed files on, a directory with stand-ins for
 //! programs, and just enough reading of a workflow file to check its jobs.
 
+#[path = "../../../microbox/tests/support/quiet_git.rs"]
+pub mod quiet_git;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+use quiet_git::quiet_git;
 
 pub fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -95,7 +100,7 @@ impl Repo {
     }
 
     fn git_in(&self, dir: &Path, args: &[&str]) {
-        let status = Command::new("git")
+        let status = quiet_git()
             .arg("-C")
             .arg(dir)
             .args([
