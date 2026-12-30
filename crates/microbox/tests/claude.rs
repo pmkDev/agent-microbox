@@ -267,6 +267,19 @@ fn uncommitted_changes_are_left_out_and_it_says_so() {
         assert!(!archive.contains("uncommitted edit"));
         assert!(!archive.contains("TOKEN="));
     }
+    // From a subfolder it is the same repository, with the results in that folder.
+    let subfolder = ClaudeRequest {
+        repo: repo.join("src"),
+        events_dir: repo.join("src/.microbox-runs"),
+        ..request.clone()
+    };
+    std::fs::remove_dir_all(&request.events_dir).unwrap();
+    for _ in 0..2 {
+        let (archive, text) = run(&subfolder);
+        assert!(text.contains("LEFT OUT: 2 change(s)"), "{text}");
+        assert!(String::from_utf8_lossy(&archive).contains("base readme"));
+    }
+    std::fs::remove_dir_all(&subfolder.events_dir).unwrap();
     assert_eq!(std::fs::read(repo.join(".git/index")).unwrap(), index);
 
     git(&repo, &["add", "README.md", ".env"]);

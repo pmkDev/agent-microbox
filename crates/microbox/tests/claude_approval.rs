@@ -188,8 +188,13 @@ fn the_yes_is_for_one_repository_with_all_its_worktrees_and_never_in_it() {
     );
     let link = dir.path().join("link");
     std::os::unix::fs::symlink(&request.repo, &link).unwrap();
+    let head = git(&request.repo, &["rev-parse", "HEAD"]);
     for same in [&worktree, &link, &request.repo.join("src")] {
-        assert!(without_terminal(&at(same)).0.is_ok(), "{}", same.display());
+        let report = without_terminal(&at(same)).0.unwrap();
+        // Not only without a question: the policy applies.
+        let events = read_events(&report.outcome.events_file.unwrap());
+        let applied = &events[0]["policy"]["project_policy"]["commit"];
+        assert_eq!(applied, head.trim(), "{}", same.display());
     }
 
     // A clone has the same file and the same commits, and is another repository.
@@ -203,6 +208,28 @@ fn the_yes_is_for_one_repository_with_all_its_worktrees_and_never_in_it() {
         error,
         ClaudeError::ApprovalMissing { changed: false }
     ));
+}
+
+#[test]
+fn a_subfolder_has_the_rules_of_its_repository_and_no_others() {
+    let dir = TempDir::new("approval-subfolder");
+    let (policy, trace) = hook_policy(&dir, "root");
+    let (other, other_trace) = hook_policy(&dir, "subfolder");
+    let src = dir.path().join("repo/src");
+    let mut request = claude_request(&dir, "task", KEY);
+    std::fs::write(src.join(".microbox.toml"), other).unwrap();
+    git(&request.repo, &["add", "src/.microbox.toml"]);
+    base_commit_with_policy(&dir, &policy);
+    request.repo = src;
+
+    let (result, terminal, started) = on_terminal(&request, Some("n"));
+    assert!(matches!(result, Err(ClaudeError::Declined)), "{result:?}");
+    assert!(terminal.contains("root.sh"), "{terminal}");
+    assert!(!terminal.contains("subfolder.sh"), "{terminal}");
+    assert!(!started);
+
+    on_terminal(&request, Some("y")).0.unwrap();
+    assert!(trace.exists() && !other_trace.exists());
 }
 
 #[test]

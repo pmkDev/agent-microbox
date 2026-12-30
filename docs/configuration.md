@@ -89,7 +89,7 @@ The contract for the consumer:
 
 ## Project policy (consuming repo, `.microbox.toml`)
 
-Read from the **base commit object** (`microbox run --base <rev>`) with git plumbing (`rev-parse`, `ls-tree`, `cat-file`), never from a working tree or the index: an edited, staged or untracked `.microbox.toml` has no effect (INV-11). Without `--base`, no project policy applies. [`microbox claude`](#microbox-claude) takes it from `HEAD` and asks you before it applies. A base commit without `.microbox.toml` means no project policy. The file must be a regular file at the repository root of that commit; a symlink or directory is rejected. A `--base` that does not name a commit, or an empty one or one that starts with `-`, is rejected too (exit 4).
+Read from the **base commit object** (`microbox run --base <rev>`) with git plumbing (`rev-parse`, `ls-tree`, `cat-file`), never from a working tree or the index: an edited, staged or untracked `.microbox.toml` has no effect (INV-11). Without `--base`, no project policy applies. [`microbox claude`](#microbox-claude) takes it from `HEAD` and asks you before it applies. A base commit without `.microbox.toml` means no project policy. The file must be a regular file at the repository root of that commit, also when you start `microbox` in a subfolder: a `.microbox.toml` in a subfolder never counts. A symlink or directory is rejected. A `--base` that does not name a commit, or an empty one or one that starts with `-`, is rejected too (exit 4).
 
 ```toml
 profiles = ["llm-anthropic"]

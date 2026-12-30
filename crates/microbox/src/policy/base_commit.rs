@@ -32,7 +32,10 @@ pub(super) fn read_file(
     let commit = commit.trim().to_owned();
 
     // `<mode> SP <type> SP <object> TAB <path> NUL`, or nothing if the path does not exist.
-    let listing = git(base, &["ls-tree", "-z", &commit, "--", path]).map_err(fail)?;
+    // Without `--full-tree` git would look for the path below the directory `base.repo`, which can
+    // be a subfolder of the checkout.
+    let listing =
+        git(base, &["ls-tree", "--full-tree", "-z", &commit, "--", path]).map_err(fail)?;
     let Some(record) = listing.split('\0').find(|r| !r.is_empty()) else {
         return Ok(None);
     };
