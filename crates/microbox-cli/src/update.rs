@@ -5,7 +5,7 @@ use std::io::IsTerminal;
 use std::time::SystemTime;
 
 use microbox::{
-    EVENT_SCHEMA_VERSION, ExitCode, Installation, ReleaseVersion, Terminal, TerminalError,
+    EVENT_SCHEMA_VERSION, ExitCode, Installation, ReleaseVersion, Screen, Terminal, TerminalError,
     UpdateError, Updater,
 };
 
@@ -37,7 +37,7 @@ pub fn run(args: UpdateArgs) -> ExitCode {
         },
         Err(e) => return crate::fail(args.json, e.exit_code(), &e.to_string()),
     };
-    match update(&updater) {
+    match update(&updater, &crate::screen(args.json)) {
         Ok((installed, newest)) => {
             if args.json {
                 let result = if installed == updater.installation().version() {
@@ -58,11 +58,14 @@ pub fn run(args: UpdateArgs) -> ExitCode {
 
 /// Installs the newest release if it is newer. Returns the version that is installed now, and the
 /// newest one.
-fn update(updater: &Updater) -> Result<(ReleaseVersion, ReleaseVersion), UpdateError> {
+fn update(
+    updater: &Updater,
+    screen: &Screen,
+) -> Result<(ReleaseVersion, ReleaseVersion), UpdateError> {
     let ours = updater.installation().version();
     let newest = updater.newest(SystemTime::now())?;
     if newest > ours {
-        install(updater, newest)?;
+        install(updater, newest, screen)?;
         return Ok((newest, newest));
     }
     say(&if newest == ours {
@@ -73,8 +76,8 @@ fn update(updater: &Updater) -> Result<(ReleaseVersion, ReleaseVersion), UpdateE
     Ok((ours, newest))
 }
 
-fn install(updater: &Updater, version: ReleaseVersion) -> Result<(), UpdateError> {
-    updater.install(version)?;
+fn install(updater: &Updater, version: ReleaseVersion, screen: &Screen) -> Result<(), UpdateError> {
+    updater.install(version, screen)?;
     let before = updater.installation();
     say(&format!(
         "microbox {} is still in {}, because a run may use it. Delete that directory when none does",
@@ -121,7 +124,7 @@ pub fn offer_before(command: &Command) -> Result<(), ExitCode> {
         Err(_) => return Ok(()),
     };
     match answer.as_str() {
-        "y" | "yes" => match install(&updater, version) {
+        "y" | "yes" => match install(&updater, version, &crate::screen(false)) {
             Ok(()) => say(&format!(
                 "this command goes on with microbox {}, the next one starts {version}",
                 updater.installation().version()
@@ -148,9 +151,7 @@ pub fn offer_before(command: &Command) -> Result<(), ExitCode> {
 /// `MICROBOX_NO_UPDATE_CHECK` turns it off; `microbox update` still asks GitHub.
 fn is_wanted() -> bool {
     let off = std::env::var_os("MICROBOX_NO_UPDATE_CHECK").is_some_and(|value| !value.is_empty());
-    !off && !crate::in_ci()
-        && std::io::stdin().is_terminal()
-        && std::io::stderr().is_terminal()
+    !off && crate::is_anybody_there(false)
         && std::io::stdout().is_terminal()
         && Terminal::default().is_ours()
 }

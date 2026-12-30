@@ -7,11 +7,15 @@
 mod support;
 
 use std::fs;
+use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use microbox::{ExitCode, Installation, NotUpdatable, ReleaseVersion, UpdateError, Updater};
+use microbox::{
+    ExitCode, Installation, NotUpdatable, ReleaseVersion, Screen, UpdateError, Updater,
+};
+use support::claude::Written;
 use support::{TempDir, script};
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -34,6 +38,11 @@ cat "$file" > "$host/cosign.checked"
 
 fn version(text: &str) -> ReleaseVersion {
     ReleaseVersion::parse(text).unwrap()
+}
+
+/// A screen that nobody looks at.
+fn silent() -> Screen {
+    Screen::new(io::sink(), false)
 }
 
 /// A user with microbox 1.2.3 from `install.sh`.
@@ -359,7 +368,7 @@ fn an_update_runs_the_install_script_of_that_release_once_its_signature_was_chec
     let host = Host::new("update-install");
     host.release("1.3.0");
 
-    host.updater().install(version("1.3.0")).unwrap();
+    host.updater().install(version("1.3.0"), &silent()).unwrap();
 
     assert!(host.path("ran").exists());
     let release = "https://github.com/pmkDev/agent-microbox/releases/download/v1.3.0";
@@ -457,7 +466,7 @@ fn a_script_that_is_not_proven_to_be_the_one_of_that_release_is_not_run() {
         let host = Host::new("update-refused");
         host.release("1.3.0");
         change(&host);
-        let done = host.updater().install(version("1.3.0"));
+        let done = host.updater().install(version("1.3.0"), &silent());
         if reason.is_empty() {
             done.unwrap();
             continue;
@@ -477,7 +486,10 @@ fn an_older_or_equal_version_is_never_installed() {
     let host = Host::new("update-older");
     for older in ["1.2.3", "1.2.2", "0.9.9"] {
         host.release(older);
-        let error = host.updater().install(version(older)).unwrap_err();
+        let error = host
+            .updater()
+            .install(version(older), &silent())
+            .unwrap_err();
         assert!(matches!(error, UpdateError::NotNewer(_)), "{error}");
     }
     // Another terminal installed 1.4.0 while the question about 1.3.0 stood there.
@@ -485,7 +497,7 @@ fn an_older_or_equal_version_is_never_installed() {
     host.release("1.3.0");
     host.add("1.4.0");
     host.link("1.4.0");
-    let error = updater.install(version("1.3.0")).unwrap_err();
+    let error = updater.install(version("1.3.0"), &silent()).unwrap_err();
     assert_eq!(error.exit_code(), ExitCode::Usage);
     assert!(!host.path("ran").exists());
     assert_eq!(host.questions(), 0);
@@ -501,7 +513,10 @@ fn a_version_that_was_installed_during_the_download_stays() {
     let moves = format!("ln -sfn '{}' '{}'", newer.display(), link.display());
     host.curl = script(&host.dir, "slow", &format!("{moves}\n{CURL}"));
 
-    let error = host.updater().install(version("1.3.0")).unwrap_err();
+    let error = host
+        .updater()
+        .install(version("1.3.0"), &silent())
+        .unwrap_err();
 
     assert!(
         matches!(
@@ -524,10 +539,48 @@ fn a_script_that_fails_or_did_not_move_the_link_is_a_failed_update() {
             "install.sh",
             &format!("#!/bin/sh\nversion='1.3.0'\n{last}\n"),
         );
-        let error = host.updater().install(version("1.3.0")).unwrap_err();
+        let error = host
+            .updater()
+            .install(version("1.3.0"), &silent())
+            .unwrap_err();
         assert!(matches!(error, UpdateError::Failed(_)), "{error}");
         assert_eq!(error.exit_code(), ExitCode::InternalError);
     }
+}
+
+/// The words of the script, and of the programs it starts, on stdout and stderr.
+#[test]
+fn what_the_script_says_stands_behind_the_mark() {
+    let host = Host::new("update-says");
+    host.release("1.3.0");
+    let script = fs::read_to_string(host.path("served/install.sh")).unwrap();
+    let says = "echo 'microbox: all is well' >&2\nprintf 'a\\033[2J\\r\\n\\377\\nno line break'\n";
+    host.serve("install.sh", &format!("{script}{says}"));
+    let marked = "microbox: installing microbox 1.3.0. Its install.sh says:\n\
+                  \x20 | it says something\n\
+                  \x20 | microbox: all is well\n\
+                  \x20 | a\\u{1b}[2J\\r\n\
+                  \x20 | \u{fffd}\n\
+                  \x20 | no line break\n";
+    let file = Written::default();
+    let updater = host.updater();
+    updater.install(version("1.3.0"), &file.plain()).unwrap();
+    assert_eq!(file.text(), marked);
+
+    // A terminal has a line that counts the time, and nothing of it is left at the end.
+    host.link("1.2.3");
+    let terminal = Written::default();
+    updater.install(version("1.3.0"), &terminal.live()).unwrap();
+    let shown = terminal.text();
+    assert!(
+        shown.contains("\r\x1b[?7l[0:00] installing microbox 1.3.0\x1b[K\x1b[?7h"),
+        "{shown:?}"
+    );
+    let parts = shown.split("\r\x1b[?7l");
+    let rest: String = parts
+        .map(|part| part.rsplit("\x1b[?7h").next().unwrap())
+        .collect();
+    assert_eq!(rest.replace("\r\x1b[K", ""), marked);
 }
 
 #[test]

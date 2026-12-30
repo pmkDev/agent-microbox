@@ -1,14 +1,12 @@
-//! `microbox claude "<task>"`: a thin shell over `microbox::claude`. It decides one thing itself,
-//! whether anybody is there to be asked.
+//! `microbox claude "<task>"`: a thin shell over `microbox::claude`.
 
-use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use microbox::{
     AgentBundle, CLAUDE_CODE, ClaudeRequest, CosignFetcher, CosignVerifier, CurlFetcher,
     DEFAULT_EVENTS_DIR, ExitCode, HostEnv, ImageChoice, ImageRequest, Keyring, KvmProbe,
-    PinnedImages, PinnedToolchains, Screen, SecretProviders, Terminal, ToolchainSupply, claude,
+    PinnedImages, PinnedToolchains, SecretProviders, Terminal, ToolchainSupply, claude,
 };
 
 /// Claude Code comes from its maker as an agent bundle, so the image needs none.
@@ -85,7 +83,7 @@ pub fn run(args: ClaudeArgs) -> ExitCode {
         secrets: SecretProviders {
             env: HostEnv::from_process(),
             keyring: Keyring::new(),
-            terminal: is_anybody_there(json).then(Terminal::default),
+            terminal: crate::is_anybody_there(json).then(Terminal::default),
             ..SecretProviders::default()
         },
         image: ImageRequest {
@@ -105,9 +103,7 @@ pub fn run(args: ClaudeArgs) -> ExitCode {
             fetcher: Arc::new(CurlFetcher::new()),
         },
     };
-    let dumb = std::env::var_os("TERM").is_none_or(|term| term.is_empty() || term == "dumb");
-    let live = is_anybody_there(json) && !dumb;
-    let screen = Arc::new(Screen::stderr(live));
+    let screen = Arc::new(crate::screen(json));
     match claude(request, &runtime, &screen) {
         Ok(report) => {
             if json {
@@ -117,10 +113,4 @@ pub fn run(args: ClaudeArgs) -> ExitCode {
         }
         Err(e) => crate::fail(json, e.exit_code(), &e.to_string()),
     }
-}
-
-/// Whether questions may be asked: not for a machine caller, not in CI, and only when a person
-/// reads the messages and can type.
-fn is_anybody_there(json: bool) -> bool {
-    !json && !crate::in_ci() && std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }

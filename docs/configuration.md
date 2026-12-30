@@ -589,7 +589,7 @@ Exit codes: 2 (`usage`) for a value that is refused and when the value would hav
 Installs the newest release, for a `microbox` that came from [`install.sh`](install.md#update). It asks nothing, also not on a terminal: calling it is the yes.
 
 - It needs `curl` in `PATH` and what [`install.sh`](install.md#install) needs. `HOME` must be `claude` has no key or no yes to the project policy, the home directory it was installed in.
-- `--json`: one line on stdout. `result` is `updated`, or `current` when no release is newer; `installed` is the version that `~/.local/bin/microbox` starts now, `newest` what GitHub named. Without it, messages go to stderr. What `install.sh` says goes there in both cases.
+- `--json`: one line on stdout. `result` is `updated`, or `current` when no release is newer; `installed` is the version that `~/.local/bin/microbox` starts now, `newest` what GitHub named. Without it, messages go to stderr. What `install.sh` says goes there in both cases, each line behind the mark `  | `.
 
 ```json
 {"schema_version":1,"result":"updated","installed":"0.6.0","newest":"0.6.0"}

@@ -7,16 +7,19 @@
 //! tag.
 
 use std::fs::File;
-use std::io;
+use std::io::{self, BufRead, BufReader};
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::time::{Duration, SystemTime};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::child_env;
 use crate::curl::Request;
 use crate::image::{SIGNATURE_IDENTITY, verify_blob};
 use crate::outcome::ExitCode;
+use crate::screen::Screen;
+use crate::time::minutes;
 
 mod installation;
 mod memory;
@@ -47,6 +50,8 @@ const PATIENT: Duration = Duration::from_secs(30);
 /// longer than its question can take for a user who asked for something.
 const LOCK_AT_START: Duration = Duration::from_millis(100);
 const LOCK_PATIENT: Duration = Duration::from_secs(3);
+/// How often the line that counts the time of an installation goes on.
+const TICK: Duration = Duration::from_secs(1);
 /// More than an address or a small file of a release has.
 const MAX_ANSWER: u64 = 64 * 1024;
 const MAX_FILE: u64 = 1024 * 1024;
@@ -142,8 +147,8 @@ impl Updater {
 
     /// Installs `version`, which must be newer, beside this one, and moves the user's link to it at
     /// the end. This one stays where it is, for runs that still use it. What the installation says
-    /// goes to stderr.
-    pub fn install(&self, version: ReleaseVersion) -> Result<(), UpdateError> {
+    /// goes to `screen`.
+    pub fn install(&self, version: ReleaseVersion, screen: &Screen) -> Result<(), UpdateError> {
         if version <= self.installation.version() {
             return Err(UpdateError::NotNewer(version));
         }
@@ -154,14 +159,12 @@ impl Updater {
         let script = self.install_script(version, &memory).map_err(refused)?;
         // Or during the downloads. The script would move the link back from a newer one.
         self.installation.check_current()?;
-        let done = child_env::command("/bin/sh")
-            .arg(path_of(&script))
-            .stdin(Stdio::null())
-            // stdout belongs to the command that offered the update.
-            .stdout(io::stderr())
-            .status()
+        screen.say(&format!(
+            "installing microbox {version}. Its install.sh says:"
+        ));
+        let done = run_script(&script, version, screen)
             .map_err(|e| refused(format!("cannot run `/bin/sh` ({e})")))?;
-        if done.success() && self.installation.is_replaced_by(version) {
+        if done && self.installation.is_replaced_by(version) {
             Ok(())
         } else {
             Err(UpdateError::Failed(version))
@@ -251,6 +254,42 @@ impl Updater {
             Err(e) => Err(e.to_string()),
         }
     }
+}
+
+/// Runs the `install.sh` of `version`, and says whether it succeeded. Its words stand behind the mark
+/// of `screen`: neither they nor those of the programs that it starts pass for `microbox`'s own.
+fn run_script(script: &File, version: ReleaseVersion, screen: &Screen) -> io::Result<bool> {
+    let (says, words) = io::pipe()?;
+    let mut shell = child_env::command("/bin/sh");
+    shell
+        .arg(path_of(script))
+        .stdin(Stdio::null())
+        // stdout belongs to the command that offered the update.
+        .stdout(words.try_clone()?)
+        .stderr(words);
+    let mut child = shell.spawn()?;
+    // It holds the end that the script writes to, and the last one to close it ends the loop.
+    drop(shell);
+    let (sender, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        let lines = BufReader::new(says).split(b'\n').map_while(Result::ok);
+        // Nobody hears it any more only when this process ends.
+        lines.for_each(|line| drop(sender.send(line)));
+    });
+    let started = Instant::now();
+    loop {
+        if screen.is_live() {
+            let time = minutes(started.elapsed());
+            screen.live_line(&format!("[{time}] installing microbox {version}"));
+        }
+        match lines.recv_timeout(TICK) {
+            Ok(line) => screen.quote(&String::from_utf8_lossy(&line)),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    screen.end_live_line();
+    Ok(child.wait()?.success())
 }
 
 /// Whether `script` is an `install.sh` that names exactly `version` as the one it installs

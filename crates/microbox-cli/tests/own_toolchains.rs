@@ -91,8 +91,8 @@ fn the_environment_has_no_say_in_which_bundles_are_allowed() {
     // signature checks lies, whether the user turned the look for a newer release off, whose link
     // `microbox update` moves (never what it installs, ADR-0020), the snapshot in which policy
     // secrets are looked up (`env`, and `vars` inside it), where `secret-tool` finds the credential
-    // store, and for `microbox claude` whether the terminal can write over a line and whether one
-    // of the two keys is set.
+    // store, whether the terminal can write over a line, and for `microbox claude` whether one of
+    // the two keys is set.
     // A new one belongs here only if it cannot bring a toolchain into a box, nor say what an agent
     // bundle is or where it comes from (INV-06).
     let calls = [
@@ -126,9 +126,9 @@ fn the_environment_has_no_say_in_which_bundles_are_allowed() {
     assert_eq!(
         reads,
         [
-            "microbox-cli/src/claude.rs: env::var_os(\"TERM\")",
             "microbox-cli/src/main.rs: env::var_os(\"CI\")",
             "microbox-cli/src/main.rs: env::var_os(\"HOME\")",
+            "microbox-cli/src/main.rs: env::var_os(\"TERM\")",
             "microbox-cli/src/main.rs: env::var_os(name)",
             "microbox-cli/src/main.rs: non_empty(\"HOME\")",
             "microbox-cli/src/main.rs: non_empty(\"XDG_STATE_HOME\")",

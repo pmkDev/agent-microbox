@@ -5,13 +5,13 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::ClaudeRequest;
-use super::progress::minutes;
 use crate::branch::{BranchError, BranchRequest, RunBranch, create_branch, read_file};
 use crate::events::EventsReport;
 use crate::outcome::{RunOutcome, RunStatus};
 use crate::patch::{UntrustedPatch, ValidatedPatch, validate_patch};
 use crate::screen::{Screen, message, visible};
 use crate::secrets::Terminal;
+use crate::time::minutes;
 
 /// Where a run writes its events and its patch, below the directory it is started in, unless the
 /// user names another.

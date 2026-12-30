@@ -8,6 +8,7 @@ mod demo;
 mod key;
 mod update;
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode as ProcessExitCode;
 use std::sync::Arc;
@@ -87,6 +88,18 @@ fn fail(json: bool, code: ExitCode, error: &str) -> ExitCode {
     }
     say(error);
     code
+}
+
+/// Whether questions may be asked: not for a machine caller, not in CI, and only when a person
+/// reads the messages and can type.
+fn is_anybody_there(json: bool) -> bool {
+    !json && !in_ci() && std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+/// stderr for a command that takes its time: for a person, a line there counts the seconds.
+fn screen(json: bool) -> Screen {
+    let dumb = std::env::var_os("TERM").is_none_or(|term| term.is_empty() || term == "dumb");
+    Screen::stderr(is_anybody_there(json) && !dumb)
 }
 
 /// Whether this is CI. Any value counts, empty included: a dev image must never slip into CI

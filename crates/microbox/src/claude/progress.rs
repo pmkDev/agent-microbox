@@ -19,6 +19,7 @@ use crate::runtime::{
     SecretViolation,
 };
 use crate::screen::{Screen, visible};
+use crate::time::minutes;
 
 /// How often the live line counts on.
 const TICK: Duration = Duration::from_secs(1);
@@ -203,12 +204,6 @@ impl State {
 
 fn megabytes(bytes: u64) -> u64 {
     bytes / 1_000_000
-}
-
-/// `<minutes>:<seconds>`
-pub(super) fn minutes(time: Duration) -> String {
-    let seconds = time.as_secs();
-    format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 /// Runs its closure when it is dropped, a panic included.
