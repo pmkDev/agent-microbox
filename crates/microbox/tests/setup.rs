@@ -1083,6 +1083,8 @@ fn started_with_sudo_it_says_to_start_it_as_the_user_and_changes_nothing() {
         assert_eq!(code, ExitCode::Usage);
         assert!(text.contains("`microbox setup` without `sudo`"), "{text}");
         assert!(text.contains("Nothing was changed"), "{text}");
+        // `SUDO_UID` stays set in the shell of `sudo -i`.
+        assert!(text.contains("leave it with `exit` first"), "{text}");
         assert!(changes.is_empty());
         assert!(!demo_ran);
     }
@@ -1307,6 +1309,18 @@ fn an_answer_to_an_earlier_question_is_no_task() {
         );
         assert!(!text.contains(DUMMY), "{text}");
     }
+}
+
+#[test]
+fn a_task_without_spaces_can_be_in_a_language_that_has_none() {
+    let machine = FakeMachine::ready();
+    let runtime = DemoThenClaude::new(Behaviour::default());
+    let (_, text) = sit_at(&mut request_on(&machine, &runtime), |pty| {
+        pty.answer(DEMO, "y\n");
+        pty.answer(TASK, "修复失败的测试\n");
+        pty.answer(START, "y\n");
+    });
+    assert!(runtime.claude.started(), "{text}");
 }
 
 #[test]
