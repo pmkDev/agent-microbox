@@ -365,7 +365,7 @@ traps! {
             t.config("core.askPass", &t.program);
             t.config("credential.helper", &t.program);
             t.config("core.pager", &t.program);
-            for command in ["rev-parse", "var"] {
+            for command in ["rev-parse", "config", "var"] {
                 t.config(&format!("pager.{command}"), &t.program);
             }
         };
@@ -377,7 +377,7 @@ traps! {
 
     fn aliases(trapped) {
         let set = |t: &Trapped| {
-            for command in ["evil", "rev-parse", "var", "init", "apply", "commit-tree"] {
+            for command in ["evil", "rev-parse", "config", "var", "init", "apply", "commit-tree"] {
                 t.config(&format!("alias.{command}"), &format!("!{}", t.program));
             }
         };

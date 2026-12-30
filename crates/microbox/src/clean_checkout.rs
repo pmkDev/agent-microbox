@@ -6,7 +6,9 @@
 //! does not try to switch each of them off. It gives git another git directory, made for this one
 //! use, whose config this program wrote. Of the user's repository only two things are linked into
 //! it: the objects and the references. Its config, hooks, attributes, index and files are never
-//! read here, and neither is the user's own or the system's git config.
+//! read here, and neither is the user's own or the system's git config. One setting is taken over,
+//! as a value that this program checked: for whom new objects and references are readable and
+//! writable ([`shared_repository`]).
 //!
 //! The checkout is an index without files. So no file is converted by a filter, no name in the
 //! patch reaches the file system, and nothing has to be deleted that a patch named.
@@ -49,6 +51,7 @@ impl CleanCheckout {
     ) -> Result<Option<Self>, WorkspaceError> {
         let common_dir = repository(repo)?;
         let refs = RefFormat::of(repo)?;
+        let shared = shared_repository(repo)?;
         std::fs::create_dir_all(worktrees_dir).map_err(io_err("create the worktrees directory"))?;
         let id = RunId::generate();
         let lock = OwnerLock::create(&worktree_lock(worktrees_dir, id.as_str()))
@@ -64,6 +67,12 @@ impl CleanCheckout {
             .create(&checkout.path)
             .map_err(io_err("create the clean checkout"))?;
         checkout.init(refs)?;
+        if let Some(shared) = shared {
+            // After `init`, which would open this directory to the others too.
+            checkout
+                .git(&["config", "core.sharedRepository", &shared])
+                .and_then(|out| check(out, "config"))?;
+        }
         checkout
             .link(&common_dir, refs)
             .map_err(io_err("link the repository's objects and references"))?;
@@ -207,6 +216,58 @@ impl Drop for CleanCheckout {
         if let Some(lock) = self.lock.take() {
             let _ = lock.release();
         }
+    }
+}
+
+/// The repository's `core.sharedRepository`, in a form that git writes itself. `None` if it is not
+/// shared. Without it, the other users of a shared repository could neither write below the new
+/// directories nor read what has a stricter mode.
+fn shared_repository(repo: &Path) -> Result<Option<String>, WorkspaceError> {
+    // `--get` prints a key without a value like one with an empty value; for git they differ.
+    let out = git(
+        repo,
+        &["config", "-z", "--get-regexp", r"^core\.sharedrepository$"],
+    )?;
+    if out.status.code() == Some(1) {
+        return Ok(None);
+    }
+    let printed = String::from_utf8_lossy(&out.stdout).into_owned();
+    check(out, "config --get-regexp")?;
+    // `<key>\n<value>\0` for each file that sets it. The last one counts.
+    let last = printed.trim_end_matches('\0').rsplit('\0').next();
+    match last.and_then(|setting| setting.split_once('\n')) {
+        None => Ok(Some("group".to_owned())),
+        Some((_, value)) => {
+            known_sharing(value).ok_or_else(|| WorkspaceError::UnknownSharing(value.to_owned()))
+        }
+    }
+}
+
+/// `value` as git reads it (gitconfig(5), `core.sharedRepository`): the outer `None` for a value
+/// that git refuses or that only an accident of its parser accepts, the inner one for "not shared".
+fn known_sharing(value: &str) -> Option<Option<String>> {
+    let named = |name: &str| Some(Some(name.to_owned()));
+    match value {
+        "" | "umask" => return Some(None),
+        "group" => return named("group"),
+        "all" | "world" | "everybody" => return named("all"),
+        _ => {}
+    }
+    match value.to_ascii_lowercase().as_str() {
+        "false" | "no" | "off" => return Some(None),
+        "true" | "yes" | "on" => return named("group"),
+        _ => {}
+    }
+    if !value.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+        return None;
+    }
+    match u32::from_str_radix(value, 8).ok()? {
+        0 => Some(None),
+        1 => named("group"),
+        2 => named("all"),
+        // The owner always reads and writes.
+        mode @ 0o600..=0o777 => Some(Some(format!("0{mode:o}"))),
+        _ => None,
     }
 }
 

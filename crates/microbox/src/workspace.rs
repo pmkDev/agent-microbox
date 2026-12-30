@@ -38,6 +38,8 @@ pub enum WorkspaceError {
     },
     #[error("the repository's references are in a format this build does not know: {0}")]
     UnknownRefFormat(String),
+    #[error("the repository's `core.sharedRepository` has a value this build does not know: {0}")]
+    UnknownSharing(String),
     #[error("{action}: {source}")]
     Io {
         action: &'static str,

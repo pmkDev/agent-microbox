@@ -404,6 +404,139 @@ fn a_repository_with_reftables_works_too() {
     ));
 }
 
+/// Mode and path of the files and directories below `root` that are not in `before`.
+fn new_entries(root: &Path, before: &[PathBuf]) -> Vec<(u32, PathBuf)> {
+    use std::os::unix::fs::MetadataExt;
+    all_entries(root)
+        .into_iter()
+        .filter(|path| !before.contains(path))
+        .map(|path| (path.symlink_metadata().unwrap().mode() & 0o7777, path))
+        .collect()
+}
+
+fn all_entries(root: &Path) -> Vec<PathBuf> {
+    let paths = support::list_tree(root);
+    paths.iter().map(|path| root.join(path)).collect()
+}
+
+#[test]
+fn in_a_shared_repository_others_can_use_what_the_branch_adds() {
+    // The mode of a new directory, a reference and an object. The first three values are the
+    // forms of git's documentation, the others older or shorter ones that git takes too.
+    // "all" lets everybody read, but only the group write, as with plain git.
+    let group = (0o2775, 0o664, 0o444);
+    for (value, (dir_mode, ref_mode, object_mode)) in [
+        ("group", group),
+        ("all", group),
+        ("0660", (0o2770, 0o660, 0o440)),
+        ("true", group),
+        ("1", group),
+        ("world", group),
+        ("everybody", group),
+        ("2", group),
+        ("640", (0o2750, 0o640, 0o440)),
+        ("0666", (0o2777, 0o666, 0o444)),
+    ] {
+        let dir = TempDir::new("branch-shared");
+        let (repo, outcome) = run_with_patch(&dir, MODIFY_LIB);
+        git(&repo, &["config", "core.sharedRepository", value]);
+        let git_dir = repo.join(".git");
+        let before = all_entries(&git_dir);
+
+        let made = branch(&dir, &repo, &outcome.run_id).unwrap();
+
+        assert_lib_modified(&repo, &outcome, &made);
+        let new = new_entries(&git_dir, &before);
+        let of = |below: &str, is_dir: bool| {
+            let below = git_dir.join(below);
+            let modes: Vec<u32> = new
+                .iter()
+                .filter(|(_, path)| path.starts_with(&below) && path.is_dir() == is_dir)
+                .map(|(mode, _)| *mode)
+                .collect();
+            assert!(!modes.is_empty(), "{new:?}");
+            modes
+        };
+        for (what, modes, wanted) in [
+            ("references", of("refs/heads", true), dir_mode),
+            ("reference", of("refs/heads", false), ref_mode),
+            ("objects", of("objects", true), dir_mode),
+            ("object", of("objects", false), object_mode),
+        ] {
+            for mode in modes {
+                assert_eq!(
+                    format!("{mode:o}"),
+                    format!("{wanted:o}"),
+                    "{value}, {what}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shared_repository_is_also_known_by_a_key_without_a_value_and_by_the_last_one_that_counts() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = TempDir::new("branch-shared-key");
+    let (repo, outcome) = run_with_patch(&dir, MODIFY_LIB);
+    let config = repo.join(".git/config");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        format!("{text}[core]\n\tsharedRepository = 0600\n\tsharedRepository\n"),
+    )
+    .unwrap();
+
+    branch(&dir, &repo, &outcome.run_id).unwrap();
+
+    let made = repo.join(".git/refs/heads/microbox").metadata().unwrap();
+    assert_eq!(format!("{:o}", made.mode() & 0o7777), "2775");
+}
+
+#[test]
+fn a_repository_that_is_not_shared_stays_so() {
+    for value in ["umask", "false", "0", ""] {
+        let dir = TempDir::new("branch-not-shared");
+        let (repo, outcome) = run_with_patch(&dir, MODIFY_LIB);
+        git(&repo, &["config", "core.sharedRepository", value]);
+
+        branch(&dir, &repo, &outcome.run_id).unwrap();
+
+        git(&repo, &["branch", "plain/git"]);
+        let mode = |path: &str| {
+            use std::os::unix::fs::MetadataExt;
+            let path = repo.join(".git/refs/heads").join(path);
+            path.metadata().unwrap().mode()
+        };
+        assert_eq!(mode("microbox"), mode("plain"), "{value}");
+        let name = format!("microbox/{}", outcome.run_id);
+        assert_eq!(mode(&name), mode("plain/git"), "{value}");
+    }
+}
+
+#[test]
+fn a_repository_shared_in_an_unknown_way_is_refused_and_named() {
+    let dir = TempDir::new("branch-shared-unknown");
+    let (repo, outcome) = run_with_patch(&dir, MODIFY_LIB);
+    // Plain git refuses all but the last one, which it reads as `0600` with a bit it drops. That
+    // goes for `git config` too, so the values are written past it.
+    let config = repo.join(".git/config");
+    let original = std::fs::read_to_string(&config).unwrap();
+    for value in ["everyone", "0400", "3", "0o660", "0660\u{1b}[2J", "01600"] {
+        let shared = format!("{original}[core]\n\tsharedRepository = \"{value}\"\n");
+        std::fs::write(&config, shared).unwrap();
+
+        let error = branch(&dir, &repo, &outcome.run_id).unwrap_err();
+
+        assert!(matches!(error, BranchError::Workspace(_)), "{error}");
+        let text = error.to_string();
+        assert!(text.contains("core.sharedRepository"), "{text}");
+        assert!(!text.contains('\u{1b}'), "{text}");
+    }
+    std::fs::write(&config, original).unwrap();
+    assert_eq!(microbox_branches(&repo), "");
+}
+
 #[test]
 fn an_existing_branch_is_refused_and_keeps_its_commit() {
     let dir = TempDir::new("branch-exists");

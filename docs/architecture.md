@@ -114,7 +114,8 @@ create_branch
   Record::read         the run's events: succeeded? which repository, base commit, patch limit?
   validate_patch       the patch rules again (INV-32)
   CleanCheckout        a git directory of its own, <tmp>/microbox-worktrees/<id>
-    config             written by git init, without template, user or system config
+    config             written by git init, without template, user or system config; plus the
+                       repository's core.sharedRepository, if it is one of the known values
     objects ─► link    to the repository's objects
     refs    ─► link    to the repository's references (refs and packed-refs, or reftable)
     read-tree, apply --cached
@@ -125,8 +126,9 @@ create_branch
 
 - **Why its own git directory:** git starts programs that a repository's config names, and there are more with each version. Since git 2.54, for example, the config itself can hold hooks (`hook.<name>.command`), which `core.hooksPath` does not switch off. So no list of dangerous keys decides here: git does not see the repository's config at all. A `.gitattributes` in the patch can name a filter or driver, but nothing says which program that is. An object that is missing in a partial clone is an error and starts no download.
 - **Why no files:** the patch is applied to an index. No file is converted by a filter, no path from the patch reaches the file system, and names that differ only in case cannot collide.
-- **In the repository itself** git runs with its config for three questions only: where the git directory is, how references are stored, and who the user is (`rev-parse`, `git var`). None of them starts a program.
+- **In the repository itself** git runs with its config for four questions only: where the git directory is, how references are stored, who shares the repository, and who the user is (`rev-parse`, `git config`, `git var`). None of them starts a program.
 - **The reference** is written by git, with its own lock and against the zero id, so an existing branch is never moved, also not when two commands race. The `reference-transaction` hook is not seen.
+- **In a shared repository** (`core.sharedRepository`) new objects, references and their directories get the modes that plain git gives them, so the others can go on working. A value that it does not know is an error (1).
 - `core.protectHFS` and `core.protectNTFS` are on, so a name that macOS or Windows reads as `.git` does not get on the branch.
 - **Why the result is checked too:** a patch need not state the mode of a file that the base commit has. Git's patch for a moved symlink does not say that it is one.
 - An attempt that fails once the patch is applied leaves objects that nothing refers to; `git gc` removes them.
