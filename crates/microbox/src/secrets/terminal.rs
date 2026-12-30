@@ -10,8 +10,9 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{Mode, OFlags};
+use rustix::process::getpgrp;
 use rustix::termios::{
-    LocalModes, OptionalActions, SpecialCodeIndex, Termios, tcgetattr, tcsetattr,
+    LocalModes, OptionalActions, SpecialCodeIndex, Termios, tcgetattr, tcgetpgrp, tcsetattr,
 };
 
 use super::SecretValue;
@@ -56,6 +57,15 @@ impl Terminal {
         Self {
             device: device.into(),
         }
+    }
+
+    /// Whether this process may ask here now: its process group is the terminal's foreground group.
+    /// Job control stops any other one at the question (SIGTTOU), such as `timeout 20 microbox ...`
+    /// or one started with `&`. This look itself stops nobody.
+    pub fn is_ours(&self) -> bool {
+        open(&self.device)
+            .and_then(|terminal| Ok(tcgetpgrp(&terminal)?))
+            .is_ok_and(|foreground| foreground == getpgrp())
     }
 
     /// Shows `question` and reads one line without echo. Backspace and Ctrl-U correct it, Enter or

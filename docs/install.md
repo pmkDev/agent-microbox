@@ -78,7 +78,7 @@ On a terminal, `microbox run` and `microbox fetch` look for a newer release them
 - **At most once in 24 hours, for at most one second.** When you are offline, nothing is shown, and it counts as asked.
 - **Yes** installs it. The command you typed then goes on with the version it was started with.
 - **No**, or Enter, is remembered: this version is not offered again, the next one is. What you type is not shown, because a command can ask for a key next.
-- **Nobody is asked** when stdin, stdout or stderr is not a terminal, with `--json`, with the variable `CI`, or for a run with `--store`, which takes nothing from the network. The other commands never ask, `stop --all` least of all.
+- **Nobody is asked** when stdin, stdout or stderr is not a terminal, in the background of the terminal (`microbox run ... &`, `timeout 600 microbox run ...`), with `--json`, with the variable `CI`, or for a run with `--store`, which takes nothing from the network. The other commands never ask, `stop --all` least of all.
 - `MICROBOX_NO_UPDATE_CHECK=1` turns it off. `microbox update` still works.
 
 ### What it sends

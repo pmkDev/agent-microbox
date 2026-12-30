@@ -99,6 +99,12 @@ pub fn offer_before(command: &Command) -> Result<(), ExitCode> {
     let Some(version) = updater.offer(SystemTime::now()) else {
         return Ok(());
     };
+    // The user can have sent this command to the background while it waited for GitHub. What is left
+    // of that moment, between this look and the question, ends as with any program that asks: it is
+    // stopped until `fg`.
+    if !Terminal::default().is_ours() {
+        return Ok(());
+    }
     let question = format!(
         "microbox: microbox {version} is out, you have {}. What is new and what breaks:\n  {}\n\
          Install it now (about 270 MB)? [y/N] ",
@@ -146,6 +152,7 @@ fn is_wanted() -> bool {
         && std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal()
         && std::io::stderr().is_terminal()
+        && Terminal::default().is_ours()
 }
 
 fn say(message: &str) {
