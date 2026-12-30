@@ -6,6 +6,7 @@
 
 use std::fmt;
 use std::io::Read;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -175,6 +176,12 @@ pub trait SandboxRuntime: Sync {
     /// Version of the runtime installed on the host, compared against the pinned one (INV-03).
     fn version(&self) -> Result<String, RuntimeError>;
 
+    /// Why no box can start on this host, if there is a reason besides KVM and the version. Part
+    /// of preflight, so before anything is downloaded. By default there is none.
+    fn check_host(&self) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
     /// Boots a box for `spec`. The run's setup limit counts from this call; it is not
     /// interrupted, but a box returned after the limit ran out is destroyed at once. An
     /// implementation may try more than once within that limit. After an error nothing of a box
@@ -235,6 +242,12 @@ pub trait SandboxRuntime: Sync {
     /// another, are never listed. The run destroys each before it starts its own box (INV-23,
     /// INV-42). An error fails the run closed.
     fn leftovers(&self) -> Result<Vec<BoxId>, RuntimeError>;
+
+    /// The directory with everything this runtime keeps of the box on the host, whether the box
+    /// exists or not. Two runtimes on one host that share a state directory but not their boxes
+    /// give different ones, and every process with the same runtime gives the same one: a run
+    /// records it, and only a runtime that agrees with the record destroys the box (INV-41).
+    fn box_home(&self, id: &BoxId) -> Result<PathBuf, RuntimeError>;
 
     /// Destroys the box and its host-side state. Called on every exit path after a start, also
     /// while `exec` is still running (limit, `stop --all`) and for leftovers of earlier runs.

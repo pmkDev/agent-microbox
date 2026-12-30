@@ -69,6 +69,11 @@ pub fn run(args: ClaudeArgs) -> ExitCode {
         Ok(pins) => pins,
         Err(e) => return crate::fail(json, ExitCode::InternalError, &e),
     };
+    // An installation starts only its own copy (ADR-0018).
+    let cosign = match crate::cosign(json) {
+        Ok(cosign) => cosign,
+        Err(code) => return code,
+    };
     let request = ClaudeRequest {
         task: args.task,
         repo: PathBuf::from("."),
@@ -86,14 +91,14 @@ pub fn run(args: ClaudeArgs) -> ExitCode {
         image: ImageRequest {
             choice: ImageChoice::Pinned(IMAGE.to_owned()),
             pinned,
-            verifier: Arc::new(CosignVerifier::new()),
+            verifier: Arc::new(CosignVerifier::with_program(cosign.clone())),
             store: None,
             ci: crate::in_ci(),
         },
         toolchains: ToolchainSupply {
             pinned: toolchains,
-            verifier: Arc::new(CosignVerifier::new()),
-            fetcher: Arc::new(CosignFetcher::new()),
+            verifier: Arc::new(CosignVerifier::with_program(cosign.clone())),
+            fetcher: Arc::new(CosignFetcher::with_program(cosign)),
         },
         agent: AgentBundle {
             recipe: CLAUDE_CODE,

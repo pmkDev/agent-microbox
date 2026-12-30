@@ -288,7 +288,7 @@ fn no_secret_value_survives_a_killed_cli() {
     require_kvm();
     let dir = Dir::new("secret-crash");
     let repo = repo(&dir);
-    let msb_home = msb_home();
+    let boxes = msb_home().join("mb");
 
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
@@ -324,8 +324,9 @@ fn no_secret_value_survives_a_killed_cli() {
     };
     // Let the agent start (the record is written right after the box started).
     std::thread::sleep(std::time::Duration::from_secs(5));
-    let box_id = std::fs::read_to_string(&record).unwrap();
-    let home = microbox_microsandbox::box_home(&msb_home, box_id.trim());
+    let recorded = std::fs::read_to_string(&record).unwrap();
+    let box_id = recorded.lines().next().unwrap();
+    let home = microbox_microsandbox::box_home(&boxes, box_id);
     // The CLI stands still while the box's processes die, so neither can clean up for the other.
     let cli = child.id().to_string();
     signal("STOP", &cli);
@@ -367,7 +368,7 @@ fn no_secret_value_survives_a_killed_cli() {
         "the killed run's box home survived the next run"
     );
     assert!(
-        !microbox_microsandbox::box_lock(&msb_home, box_id.trim()).exists(),
+        !microbox_microsandbox::box_lock(&boxes, box_id).exists(),
         "the killed run's lock file survived the next run"
     );
     assert!(

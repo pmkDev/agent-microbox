@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Read;
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -219,8 +220,7 @@ impl<F: FnMut()> Drop for OnDrop<F> {
     }
 }
 
-/// The runtime of the run, with [`Progress`] looking on. Every call goes to `inner` unchanged. A
-/// method with a default in the trait must be passed on too, or the default would answer.
+/// The runtime of the run, with [`Progress`] looking on. Every call goes to `inner` unchanged.
 pub(super) struct WatchedRuntime<'a> {
     pub(super) inner: &'a dyn SandboxRuntime,
     pub(super) progress: &'a Progress,
@@ -253,9 +253,16 @@ impl WatchedRuntime<'_> {
     }
 }
 
+/// The compiler misses only a method without a default. For the others clippy does: `inner` might
+/// answer something else than the default.
+#[deny(clippy::missing_trait_methods)]
 impl SandboxRuntime for WatchedRuntime<'_> {
     fn version(&self) -> Result<String, RuntimeError> {
         self.inner.version()
+    }
+
+    fn check_host(&self) -> Result<(), RuntimeError> {
+        self.inner.check_host()
     }
 
     fn start(&self, spec: &BoxSpec) -> Result<BoxId, RuntimeError> {
@@ -312,6 +319,10 @@ impl SandboxRuntime for WatchedRuntime<'_> {
     fn leftovers(&self) -> Result<Vec<BoxId>, RuntimeError> {
         self.progress.enter(Stage::Preparing);
         self.inner.leftovers()
+    }
+
+    fn box_home(&self, id: &BoxId) -> Result<PathBuf, RuntimeError> {
+        self.inner.box_home(id)
     }
 
     fn destroy(&self, id: &BoxId) -> Result<(), RuntimeError> {

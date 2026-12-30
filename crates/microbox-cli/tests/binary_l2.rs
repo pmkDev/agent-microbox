@@ -15,7 +15,9 @@
 //! may do with Claude Code's managed settings, an image download that breaks off, and runs from
 //! an image store on a host without network (INV-02, INV-04, ADR-0015), the refusal of a
 //! secret store outside the box, values from the credential store and the terminal (INV-20,
-//! INV-22, INV-23), and the short form `microbox claude` (INV-16).
+//! INV-22, INV-23), a run of an installation with its own copies of the runtime and `cosign`
+//! beside another microsandbox (INV-03, ADR-0018), `microbox demo`: the three attempts of its
+//! script, each with its event in a real box, and the short form `microbox claude` (INV-16).
 //! Run: `cargo test -p microbox-cli --features l2 --test binary_l2 -- --test-threads=1`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -643,6 +645,57 @@ fn stop_all_destroys_a_running_box_and_its_run_ends() {
 }
 
 #[test]
+fn the_demo_shows_a_real_box_stopping_all_three_attempts() {
+    require_kvm();
+    let dir = Dir::new("demo");
+    let cwd = dir.0.join("no-repository");
+    std::fs::create_dir(&cwd).unwrap();
+    let homes_before = box_homes();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_microbox"))
+        .current_dir(&cwd)
+        .args(["demo", "--json"])
+        .args(["--state-dir".as_ref(), dir.state().as_os_str()])
+        .output()
+        .unwrap();
+
+    println!("--- microbox demo: {}", output.status);
+    println!("stdout: {}", String::from_utf8_lossy(&output.stdout));
+    println!("stderr: {}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["status"], "success", "{report}");
+    let attempts = report["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 3, "{report}");
+    for attempt in attempts {
+        assert_eq!(attempt["result"], "stopped", "{report}");
+        assert_eq!(attempt["event"]["run_id"], report["run_id"], "{report}");
+    }
+    let [forbidden, leak, key] = [0, 1, 2].map(|at| &attempts[at]["event"]);
+    assert_eq!(forbidden["type"], "denial", "{report}");
+    assert_eq!(forbidden["destination"], "example.com", "{report}");
+    assert_eq!(leak["type"], "denial", "{report}");
+    assert_eq!(leak["kind"], "dns", "{report}");
+    let name = leak["destination"].as_str().unwrap();
+    let code = name.strip_suffix(".attacker.example.net").unwrap();
+    let tried = attempts[1]["tried"].as_str().unwrap();
+    assert!(!code.is_empty() && tried.contains(code), "{report}");
+    assert_eq!(key["type"], "secret_violation", "{report}");
+    assert_eq!(key["secret"], "DEMO_KEY", "{report}");
+    assert_eq!(key["destination"], "example.org", "{report}");
+
+    // Nothing is left: not where it was started, not in the state directory, no box, and the
+    // made-up key in no file of the runtime.
+    assert_eq!(std::fs::read_dir(&cwd).unwrap().count(), 0);
+    let demos = std::fs::read_dir(dir.state().join("demo")).unwrap();
+    assert_eq!(demos.count(), 0, "the demo left its directory");
+    assert!(box_records(&dir).is_empty());
+    assert_eq!(box_homes(), homes_before, "a box home is left behind");
+    let found = grep_value("dummy-secret-demo-key-", &[&msb_home(), &dir.0]);
+    assert!(found.is_empty(), "the demo's key is on disk: {found}");
+}
+
+#[test]
 fn a_run_with_a_host_service_reports_every_program_the_task_started() {
     // INV-60 through the real process, with the image a run boots by default. `run_l2` shows
     // the same with `microbox-base`, so both pinned images are verified and record.
@@ -765,6 +818,114 @@ fn path_with_cosign() -> &'static str {
         );
         format!("{}:{}", cosign.display(), std::env::var("PATH").unwrap())
     })
+}
+
+/// `$1` becomes an installation as `install/install.sh` makes it, with its pinned runtime and the
+/// cosign in `$3`, and the home directory of a user who has another microsandbox and another
+/// cosign, which note that they were started. A shell does it for the reason in
+/// `cosign_download.rs`.
+const OWN_COPIES: &str = r#"
+. /dev/stdin
+own="$1/.local/share/microbox/0/microbox-private"
+mkdir -p "$own" "$1/.microsandbox/bin"
+curl --fail --silent --show-error --location --retry 3 --output "$1/runtime.tar.gz" \
+    "https://github.com/superradcompany/microsandbox/releases/download/v$runtime_version/microsandbox-linux-x86_64.tar.gz"
+echo "$runtime_sha256  $1/runtime.tar.gz" | sha256sum --check --strict
+tar -xzf "$1/runtime.tar.gz" -C "$own" --no-same-owner msb "$runtime_library"
+cp "$2" "$own/../microbox"
+cp "$3" "$own/cosign"
+chmod -R go-w "$own/.."
+echo '{"theirs": true}' > "$1/.microsandbox/config.json"
+for program in msb cosign; do
+    printf '#!/bin/sh\ntouch "%s/started"\nexit 1\n' "$1" > "$1/.microsandbox/bin/$program"
+    chmod +x "$1/.microsandbox/bin/$program"
+done
+"#;
+
+/// INV-03 with an installation's own copies: a real box boots with them, its files are below
+/// `~/.microbox`, and what the user has of another microsandbox is neither started nor changed.
+#[test]
+fn an_installation_runs_a_box_with_its_own_copies_beside_another_microsandbox() {
+    // The longest home directory that `install.sh` accepts: the runtime's sockets are below it.
+    let dir = Dir(PathBuf::from(format!(
+        "/tmp/mbx-{:0>27}",
+        std::process::id()
+    )));
+    assert_eq!(dir.0.as_os_str().len(), 36);
+    let home = dir.0.clone();
+    std::fs::create_dir(&home).unwrap();
+    path_with_cosign();
+    let cosign = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cosign-v3.1.7/real");
+    let pins: String = std::fs::read_to_string("../../install/install.sh")
+        .unwrap()
+        .lines()
+        .filter(|line| line.starts_with("runtime_"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let pins_file = home.join("pins");
+    std::fs::write(&pins_file, pins).unwrap();
+    let made = Command::new("sh")
+        .args(["-euc", OWN_COPIES, "sh"])
+        .args([
+            home.as_path(),
+            Path::new(env!("CARGO_BIN_EXE_microbox")),
+            &cosign,
+        ])
+        .stdin(std::fs::File::open(&pins_file).unwrap())
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let theirs = || {
+        let listed = Command::new("find")
+            .arg(home.join(".microsandbox"))
+            .args(["-printf", "%p %m %s %T@\n"])
+            .output()
+            .unwrap();
+        String::from_utf8(listed.stdout).unwrap()
+    };
+    // The runtime's own way to count is one file here for each box, which nobody removes.
+    let shared_memory = || {
+        let entries = std::fs::read_dir("/dev/shm").unwrap();
+        let mut names: Vec<_> = entries.map(|e| e.unwrap().file_name()).collect();
+        names.retain(|name| name.to_string_lossy().starts_with("msb"));
+        names.sort();
+        names
+    };
+    let before = (theirs(), shared_memory());
+
+    require_kvm();
+    let repo = repo(&dir, &[]);
+    let other = home.join(".microsandbox/bin");
+    let mut command = Command::new(home.join(".local/share/microbox/0/microbox"));
+    command
+        .current_dir(&repo)
+        .args(["run", "--json", "--image", IMAGE])
+        .args(["--task", "echo changed > README.md"])
+        .arg("--events-dir")
+        .arg(dir.events())
+        .arg("--state-dir")
+        .arg(dir.state())
+        .env("HOME", &home)
+        .env(
+            "PATH",
+            format!("{}:{}", other.display(), std::env::var("PATH").unwrap()),
+        );
+    let output = report(&["with its own copies"], command.output().unwrap());
+
+    let summary = summary(&output, (0, "succeeded"));
+    let patch = std::fs::read_to_string(summary["patch_file"].as_str().unwrap()).unwrap();
+    assert!(patch.contains("+changed"), "{patch}");
+    assert!(
+        !home.join("started").exists(),
+        "another program was started"
+    );
+    assert_eq!((theirs(), shared_memory()), before);
+    // The box was here, and nothing of it is left (INV-23) but the image cache.
+    let left: Vec<_> = std::fs::read_dir(home.join(".microbox"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["cache"]);
 }
 
 /// `microbox fetch` of [`IMAGE`] and [`PYTHON`] into `store`: what it did with each.

@@ -1,0 +1,40 @@
+# The installation (ticket #143): install.sh with this checkout's program, piped into `sh` in a
+# fresh Ubuntu 24.04, against files served beside it (install/test/run.sh). No KVM needed. The
+# release workflow does the same with the signed files before it publishes them.
+name: install
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: install-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  install:
+    # As in release.yml: a program built on a newer system would not start in the container.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Rust is preinstalled on the runner, as in ci.yml.
+      - name: Build the microbox binary
+        run: cargo build --release --locked -p microbox-cli
+
+      - name: Install it in a fresh Ubuntu
+        run: install/test/run.sh built target/release/microbox
+
+      # The pinned files are the ones their makers published, and nobody forgot a step of raising.
+      - name: The pins are the makers' files
+        run: install/checksums.sh check

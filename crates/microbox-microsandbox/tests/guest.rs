@@ -286,16 +286,21 @@ fn box_names_are_fresh_and_only_such_names_are_accepted_as_box_ids() {
     let b = new_box_name();
     assert_ne!(a, b);
     assert!(
-        a.starts_with("microbox-") && a.len() == "microbox-".len() + 16,
+        a.starts_with("microbox-") && a.len() == "microbox-".len() + 8,
         "{a}"
     );
-    assert_eq!(box_name(&BoxId::new(a.clone())).unwrap(), a);
+    // The second as versions up to 0.4.0 made them.
+    for good in [a.as_str(), "microbox-0123456789abcdef"] {
+        assert_eq!(box_name(&BoxId::new(good)).unwrap(), good);
+    }
 
     // A box id read back from the state directory must not lead the adapter anywhere else.
     for bad in [
         "../../etc",
         "microbox-../x",
         "microbox-0123456789abcdeg",
+        "microbox-0123456",
+        "microbox-012345678",
         "microbox-0123456789ABCDEF",
         "other-0123456789abcdef",
         "",
@@ -310,11 +315,8 @@ fn each_box_has_its_own_runtime_home_with_a_short_path() {
     // directory, logs, TLS CA) lives in its own home and goes away with the box (INV-23).
     // Short, because the runtime derives Unix socket paths from it.
     assert_eq!(
-        box_home(
-            Path::new("/home/u/.microsandbox"),
-            "microbox-0123456789abcdef"
-        ),
-        Path::new("/home/u/.microsandbox/mb/0123456789abcdef")
+        box_home(Path::new("/home/u/.microbox"), "microbox-01234567"),
+        Path::new("/home/u/.microbox/01234567")
     );
 }
 
@@ -334,15 +336,12 @@ fn the_runtime_log_of_a_box_lies_in_its_sandbox_directory_in_its_home() {
 #[test]
 fn a_box_home_is_guarded_by_a_lock_file_next_to_it() {
     assert_eq!(
-        box_lock(
-            Path::new("/home/u/.microsandbox"),
-            "microbox-0123456789abcdef"
-        ),
-        Path::new("/home/u/.microsandbox/mb/0123456789abcdef.lock")
+        box_lock(Path::new("/home/u/.microbox"), "microbox-01234567"),
+        Path::new("/home/u/.microbox/01234567.lock")
     );
 }
 
-fn temp_msb_home(label: &str) -> std::path::PathBuf {
+fn temp_boxes(label: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "microbox-guest-{label}-{}-{}",
         std::process::id(),
@@ -351,7 +350,7 @@ fn temp_msb_home(label: &str) -> std::path::PathBuf {
             .unwrap()
             .as_nanos()
     ));
-    std::fs::create_dir_all(dir.join("mb")).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
@@ -359,39 +358,39 @@ fn temp_msb_home(label: &str) -> std::path::PathBuf {
 fn box_homes_nobody_holds_are_leftovers_and_held_ones_are_not() {
     // INV-23: a CLI killed before it recorded its box leaves the home (with the secret value
     // in its catalog) behind; the next run finds it here. A live box's home is never listed.
-    let msb = temp_msb_home("leftovers");
+    let boxes = temp_boxes("leftovers");
     let crashed = "microbox-00000000000000a1";
     let live = "microbox-00000000000000b2";
     let lock_only = "microbox-00000000000000c3";
-    std::fs::create_dir_all(box_home(&msb, crashed)).unwrap();
+    std::fs::create_dir_all(box_home(&boxes, crashed)).unwrap();
     // Its owner died: the lock file stays, the lock is gone.
-    drop(OwnerLock::create(&box_lock(&msb, crashed)).unwrap());
-    let _held = OwnerLock::create(&box_lock(&msb, live)).unwrap();
-    std::fs::create_dir_all(box_home(&msb, live)).unwrap();
-    drop(OwnerLock::create(&box_lock(&msb, lock_only)).unwrap());
+    drop(OwnerLock::create(&box_lock(&boxes, crashed)).unwrap());
+    let _held = OwnerLock::create(&box_lock(&boxes, live)).unwrap();
+    std::fs::create_dir_all(box_home(&boxes, live)).unwrap();
+    drop(OwnerLock::create(&box_lock(&boxes, lock_only)).unwrap());
     // Not a box home of this adapter: never touched.
-    std::fs::create_dir_all(msb.join("mb").join("something-else")).unwrap();
+    std::fs::create_dir_all(boxes.join("cache")).unwrap();
 
-    let leftovers = abandoned_boxes(&msb).unwrap();
+    let leftovers = abandoned_boxes(&boxes).unwrap();
 
     assert_eq!(
         leftovers,
         [BoxId::new(crashed), BoxId::new(lock_only)],
         "{leftovers:?}"
     );
-    assert!(msb.join("mb").join("something-else").exists());
-    let _ = std::fs::remove_dir_all(&msb);
+    assert!(boxes.join("cache").exists());
+    let _ = std::fs::remove_dir_all(&boxes);
 }
 
 #[test]
 fn a_home_without_its_lock_file_is_a_leftover() {
     // Homes from before lock files existed.
-    let msb = temp_msb_home("nolock");
+    let boxes = temp_boxes("nolock");
     let name = "microbox-00000000000000d4";
-    std::fs::create_dir_all(box_home(&msb, name)).unwrap();
+    std::fs::create_dir_all(box_home(&boxes, name)).unwrap();
 
-    assert_eq!(abandoned_boxes(&msb).unwrap(), [BoxId::new(name)]);
-    let _ = std::fs::remove_dir_all(&msb);
+    assert_eq!(abandoned_boxes(&boxes).unwrap(), [BoxId::new(name)]);
+    let _ = std::fs::remove_dir_all(&boxes);
 }
 
 #[test]
@@ -434,6 +433,6 @@ fn the_scan_output_is_read_as_one_path_per_line_and_printable_only() {
 
 #[test]
 fn a_host_without_box_homes_has_no_leftovers() {
-    let msb = std::env::temp_dir().join(format!("microbox-guest-none-{}", std::process::id()));
-    assert!(abandoned_boxes(&msb).unwrap().is_empty());
+    let boxes = std::env::temp_dir().join(format!("microbox-guest-none-{}", std::process::id()));
+    assert!(abandoned_boxes(&boxes).unwrap().is_empty());
 }

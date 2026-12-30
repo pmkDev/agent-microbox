@@ -4,6 +4,7 @@
 
 mod args;
 mod claude;
+mod demo;
 mod key;
 
 use std::path::PathBuf;
@@ -14,8 +15,8 @@ use microbox::{
     BaseCommit, BranchRequest, BundleFetcher, CosignFetcher, CosignVerifier, DEFAULT_HOOK_TIMEOUT,
     EVENT_SCHEMA_VERSION, EventsReport, ExitCode, FetchReport, HostEnv, ImageChoice, ImageRequest,
     ImageStore, ImageVerifier, Keepassxc, Keyring, KvmProbe, Limits, PinnedImages,
-    PinnedToolchains, RunRequest, Screen, SecretProviders, StoreError, Terminal, ToolchainSupply,
-    WorkspaceRequest, create_branch, for_stdout, run, stop_all,
+    PinnedToolchains, PrivateCopies, RunRequest, Screen, SecretProviders, StoreError, Terminal,
+    ToolchainSupply, WorkspaceRequest, create_branch, for_stdout, run, stop_all,
 };
 use microbox_microsandbox::MicrosandboxRuntime;
 
@@ -38,6 +39,7 @@ fn main() -> ProcessExitCode {
         Ok(Command::Events(events_args)) => events_command(events_args),
         Ok(Command::Key(key_args)) => key::run(key_args),
         Ok(Command::Branch(branch_args)) => branch_command(branch_args),
+        Ok(Command::Demo(demo_args)) => demo::command(demo_args),
         // Arguments that do not parse have no `json` field to read; any `--json` among them
         // asks for the error object.
         Err(e) if argv.iter().any(|a| a == "--json") => fail(true, ExitCode::Usage, &e),
@@ -106,6 +108,34 @@ fn worktrees_dir() -> PathBuf {
     std::env::temp_dir().join("microbox-worktrees")
 }
 
+/// The runtime and `cosign` that `install.sh` put beside this program, if it did (ADR-0018).
+fn private_copies(json: bool) -> Result<Option<PrivateCopies>, ExitCode> {
+    PrivateCopies::of_this_program()
+        .map_err(|e| fail(json, ExitCode::PreflightFailed, &e.to_string()))
+}
+
+/// This installation's `cosign`, else the one on `PATH`.
+fn cosign(json: bool) -> Result<PathBuf, ExitCode> {
+    Ok(private_copies(json)?.map_or_else(|| "cosign".into(), |copies| copies.cosign()))
+}
+
+/// The runtime of this installation, with everything of its boxes in `~/.microbox`, else the
+/// host's microsandbox.
+fn runtime(json: bool) -> Result<MicrosandboxRuntime, ExitCode> {
+    let runtime = match private_copies(json)? {
+        None => MicrosandboxRuntime::new(),
+        Some(copies) => {
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let Some(home) = home.filter(|home| home.is_absolute()) else {
+                return Err(fail(json, ExitCode::Usage, "HOME is not an absolute path"));
+            };
+            // Not deeper: the runtime puts sockets below it, whose paths have at most 107 bytes.
+            MicrosandboxRuntime::with_private_copy(copies.msb(), home.join(".microbox"))
+        }
+    };
+    runtime.map_err(|e| fail(json, ExitCode::InternalError, &e.to_string()))
+}
+
 /// What `run` and `stop` share: the host-wide state directory and the runtime adapter
 /// (creating it starts no box and reads no runtime state). On failure, reports it and returns
 /// the exit code.
@@ -114,9 +144,7 @@ fn host_setup(
     json: bool,
 ) -> Result<(PathBuf, MicrosandboxRuntime), ExitCode> {
     let state_dir = state_dir(explicit_state_dir).map_err(|e| fail(json, ExitCode::Usage, &e))?;
-    let runtime = MicrosandboxRuntime::new()
-        .map_err(|e| fail(json, ExitCode::InternalError, &e.to_string()))?;
-    Ok((state_dir, runtime))
+    Ok((state_dir, runtime(json)?))
 }
 
 fn run_command(args: RunArgs) -> ExitCode {
@@ -134,13 +162,19 @@ fn run_command(args: RunArgs) -> ExitCode {
         Ok(pinned) => pinned,
         Err(e) => return fail(args.json, ExitCode::InternalError, &e.to_string()),
     };
+    let cosign = match cosign(args.json) {
+        Ok(cosign) => cosign,
+        Err(code) => return code,
+    };
     // With a store, everything signed comes from there and nothing from the network (ADR-0015).
-    let store = args.store.map(ImageStore::new);
+    let store = args
+        .store
+        .map(|dir| ImageStore::with_cosign(dir, cosign.clone()));
     let (verifier, fetcher): (Arc<dyn ImageVerifier>, Arc<dyn BundleFetcher>) = match &store {
         Some(store) => (Arc::new(store.clone()), Arc::new(store.clone())),
         None => (
-            Arc::new(CosignVerifier::new()),
-            Arc::new(CosignFetcher::new()),
+            Arc::new(CosignVerifier::with_program(cosign.clone())),
+            Arc::new(CosignFetcher::with_program(cosign)),
         ),
     };
     let toolchains = match PinnedToolchains::builtin() {
@@ -246,10 +280,15 @@ fn fetch_command(args: FetchArgs) -> ExitCode {
         };
         wanted.push((toolchain.to_string(), bundle, ExitCode::ToolchainRejected));
     }
-    let store = ImageStore::new(&args.store);
+    let cosign = match cosign(args.json) {
+        Ok(cosign) => cosign,
+        Err(code) => return code,
+    };
+    let store = ImageStore::with_cosign(&args.store, cosign.clone());
+    let fetcher = CosignFetcher::with_program(cosign);
     let mut report = FetchReport::default();
     for (name, image, rejected) in wanted {
-        let fetched = match store.fetch(image, &CosignFetcher::new()) {
+        let fetched = match store.fetch(image, &fetcher) {
             Ok(fetched) => fetched,
             Err(e @ StoreError::Refused { .. }) => {
                 return fail(args.json, rejected, &e.to_string());

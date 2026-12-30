@@ -50,6 +50,7 @@ pub enum SetupHang {
 #[derive(Debug, Clone)]
 pub struct Script {
     pub version: Result<String, String>,
+    pub check_host: Result<(), String>,
     pub start: Result<(), String>,
     pub copy_in: Result<(), String>,
     pub exec_exit_code: Result<i32, String>,
@@ -62,6 +63,8 @@ pub struct Script {
     /// Secret violations the runtime reports for the box.
     pub secret_violations: Vec<microbox::SecretViolation>,
     pub destroy: Result<(), String>,
+    /// The directory this runtime keeps its boxes in, each in one with its id as the name.
+    pub home: PathBuf,
     /// Boxes the runtime holds host-side state for without a live owner (crashed runs).
     pub leftovers: Result<Vec<String>, String>,
     /// Agent login state the runtime finds in the box's image (INV-24).
@@ -78,6 +81,7 @@ impl Default for Script {
     fn default() -> Self {
         Self {
             version: Ok(PINNED_RUNTIME_VERSION.to_owned()),
+            check_host: Ok(()),
             start: Ok(()),
             copy_in: Ok(()),
             exec_exit_code: Ok(0),
@@ -86,6 +90,7 @@ impl Default for Script {
             runtime_log: Ok(Vec::new()),
             secret_violations: Vec::new(),
             destroy: Ok(()),
+            home: "/fake-runtime".into(),
             leftovers: Ok(Vec::new()),
             login_state: Ok(Vec::new()),
             box_id: "fake-box-1".to_owned(),
@@ -261,6 +266,10 @@ impl SandboxRuntime for FakeRuntime {
         self.script.version.clone().map_err(RuntimeError::new)
     }
 
+    fn check_host(&self) -> Result<(), RuntimeError> {
+        self.script.check_host.clone().map_err(RuntimeError::new)
+    }
+
     fn start(&self, spec: &BoxSpec) -> Result<BoxId, RuntimeError> {
         let n = {
             let mut log = self.log();
@@ -399,6 +408,10 @@ impl SandboxRuntime for FakeRuntime {
         self.script.login_state.clone().map_err(RuntimeError::new)
     }
 
+    fn box_home(&self, id: &BoxId) -> Result<PathBuf, RuntimeError> {
+        Ok(self.script.home.join(id.as_str()))
+    }
+
     fn destroy(&self, id: &BoxId) -> Result<(), RuntimeError> {
         self.record(Call::Destroy(id.clone()));
         self.script.destroy.clone().map_err(RuntimeError::new)
@@ -406,6 +419,7 @@ impl SandboxRuntime for FakeRuntime {
 }
 
 /// A temporary directory removed on drop. Uses only std to keep dev-dependencies at zero.
+#[derive(Debug)]
 pub struct TempDir(PathBuf);
 
 impl TempDir {

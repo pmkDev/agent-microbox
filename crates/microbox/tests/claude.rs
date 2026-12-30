@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use microbox::{
     AgentFetcher, ClaudeError, ClaudeReport, ClaudeRequest, DownloadError, ExitCode, Keyring,
-    LimitKind, RunStatus, SecretViolation, Terminal, claude,
+    LimitKind, RunStatus, SecretViolation, Terminal, claude, stop_all,
 };
 use support::claude::{Written, claude_request};
 use support::pty::Pty;
@@ -332,6 +332,37 @@ fn a_bare_repository_has_no_uncommitted_changes() {
     let report = claude(request, &patching(), &screen.plain()).unwrap();
     assert_eq!(report.outcome.status, RunStatus::Succeeded);
     assert!(!screen.text().contains("LEFT OUT"), "{}", screen.text());
+}
+
+/// The runtime of the run is wrapped to show the progress: what it says about the host, and where
+/// it keeps a box, must still be its own word.
+#[test]
+fn the_runtime_has_the_same_say_as_in_any_run() {
+    let dir = TempDir::new("claude-host");
+    let runtime = FakeRuntime::new(Script {
+        check_host: Err("the home directory has too long a path".to_owned()),
+        ..Script::default()
+    });
+    let request = claude_request(&dir, "task", [(API_KEY, DUMMY)]);
+    let report = claude(request.clone(), &runtime, &Written::default().plain()).unwrap();
+    assert_eq!(report.exit_code(), ExitCode::PreflightFailed);
+    assert!(!runtime.started());
+
+    // `stop --all` asks the runtime itself which boxes are its own.
+    let runtime = Arc::new(FakeRuntime::new(Script {
+        exec_mode: ExecMode::HangUntilDestroyed,
+        ..Script::default()
+    }));
+    let state = request.state_dir.clone();
+    let working = std::thread::spawn({
+        let runtime = Arc::clone(&runtime);
+        move || claude(request, &*runtime, &Written::default().plain()).unwrap()
+    });
+    runtime.wait_until_exec(Duration::from_secs(20));
+    let stopped = stop_all(&state, &*runtime);
+    assert!(stopped.failed.is_empty(), "{stopped:?}");
+    assert_eq!(stopped.stopped.len(), 1);
+    assert_eq!(working.join().unwrap().exit_code(), ExitCode::InternalError);
 }
 
 /// A real line of the runtime's log (0.8.7), about `name`. The agent chooses the name.

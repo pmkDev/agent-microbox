@@ -314,11 +314,11 @@ Part of the public interface: numbers never change, new codes are only added. `-
 
 | Code | Name | Meaning |
 |---|---|---|
-| 0 | `success` | The run finished and the agent exited 0; for `stop --all`, every box is gone; for `branch`, the branch exists; for `events`, `key`, `--version` and `--help`, the command worked. |
-| 1 | `internal_error` | Unexpected failure of the CLI or the runtime (workspace not creatable or removable, e.g. `HEAD` does not resolve or the directory is no git repository; state directory unusable; leftovers not destroyable; box failed to start, copy-in, exec or patch collection failed; runtime log not readable; box could not be destroyed or was stopped by `stop --all`; event file not creatable or writable or, for `events` and `branch`, not readable, empty or not valid; for `branch`, git failed; for `key`, Ctrl-C, or the credential store is missing, locked or failed; `stop --all` could not destroy a box). Nothing about the result can be trusted. |
-| 2 | `usage` | The command line could not be parsed (unknown command or option, missing value or `--task`, `stop` without `--all`, both `--image` and `--dev-image`, unknown profile, malformed `--secret-source`, `--toolchain` or run id, one secret or toolchain named twice, `--packages` twice or empty), `key store` got a value it cannot use or does not store, or cannot ask for one, no state directory can be determined (neither `--state-dir` nor `XDG_STATE_HOME` nor `HOME`), or `events` or `branch` names a run without an event file. No run happened. |
-| 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03: the version embedded in the installed microsandbox `msb` binary must be exactly 0.8.7). No box was started. |
-| 4 | `policy_rejected` | A profile or the project policy was rejected at load time, the project policy could not be read from the base commit (`--base` is not a commit), or a secret it references could not be loaded (including a `--secret-source` for a secret the policy does not have). No box was started. |
+| 0 | `success` | The run finished and the agent exited 0; for `stop --all`, every box is gone; for `branch`, the branch exists; for `demo`, all three attempts were stopped; for `events`, `key`, `--version` and `--help`, the command worked. |
+| 1 | `internal_error` | Unexpected failure of the CLI or the runtime (workspace not creatable or removable, e.g. `HEAD` does not resolve or the directory is no git repository; state directory unusable; leftovers not destroyable; box failed to start, copy-in, exec or patch collection failed; runtime log not readable; box could not be destroyed or was stopped by `stop --all`; event file not creatable or writable or, for `events` and `branch`, not readable, empty or not valid; for `branch`, git failed; for `key`, Ctrl-C, or the credential store is missing, locked or failed; `stop --all` could not destroy a box, or found one of another `microbox`). Nothing about the result can be trusted. |
+| 2 | `usage` | The command line could not be parsed (unknown command or option, missing value or `--task`, `stop` without `--all`, both `--image` and `--dev-image`, unknown profile, malformed `--secret-source`, `--toolchain` or run id, one secret or toolchain named twice, `--packages` twice or empty), `key store` got a value it cannot use or does not store, or cannot ask for one, no state directory can be determined (neither `--state-dir` nor `XDG_STATE_HOME` nor `HOME`), `HOME` is not an absolute path although an [installation with its own copies](#the-runtime-and-cosign) keeps its boxes below it (`run`, `claude`, `demo` and `stop --all`), `claude` is not in a git repository with a commit, or has no key or no [yes to the project policy](#the-project-policy-needs-your-yes) and nobody to ask, or `events` or `branch` names a run without an event file. No run happened. |
+| 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03: the version embedded in the installed microsandbox `msb` binary must be exactly 0.8.7), or the [home directory](#the-runtime-and-cosign) has too long a path for the runtime's sockets. For an [installation with its own copies](#the-runtime-and-cosign), also with `stop --all` and `fetch`: the directory of these copies is incomplete or can be changed by other users, so none of them is started. No box was started. |
+| 4 | `policy_rejected` | A profile or the project policy was rejected at load time, the project policy could not be read from the base commit (`--base` is not a commit), or a secret it references could not be loaded (including a `--secret-source` for a secret the policy does not have), or you said no to it in `microbox claude`, or that command [cannot work with it](#which-key-it-uses). No box was started. |
 | 5 | `limit_reached` | A setup, wall-clock or idle limit was hit. The box was destroyed; there is no patch. |
 | 6 | `patch_rejected` | The patch from the box broke a patch rule (INV-32). A `patch_rejected` event names reason and paths; no patch file is written. `branch` checks the patch file again and ends with this code when it breaks a rule now. |
 | 7 | `agent_failed` | The agent inside the box exited non-zero; the exit code is in `error`. No patch is collected. In a box with a [host service](#host-service), 125 is also what the process recorder exits with when it could not record the run; the agent's own exit code can be 125 too. |
@@ -329,6 +329,7 @@ Part of the public interface: numbers never change, new codes are only added. `-
 | 12 | `packages_rejected` | The [packages folder](#prepared-packages) was refused (INV-05): it is missing or not a directory, it holds a link or a special file, it changed while it was copied, or it is larger than `packages_bytes`. A `packages_rejected` event names the entry and the reason. No box was started. |
 | 13 | `agent_bundle_rejected` | The [agent bundle](#agent-bundles) was refused (INV-06): its archive cannot be downloaded (no network, `curl` missing or failing) or is not the one this build pins. That goes for a new download and for the archive the host kept; no box was started. Or the run's own copy was changed between the check and the box: then the box was destroyed before the agent ran. An `agent_bundle_rejected` event names the agent and the reason. |
 | 14 | `branch_refused` | `microbox branch` made no branch and names the reason: the run did not succeed, has not finished or changed nothing; its record does not say where the patch belongs (v0.4.0 and older); the patch belongs to another repository or a commit that is not there; the branch exists, or a branch `microbox` is in its way; git does not know who you are; the patch does not apply. The repository's branches are as they were. |
+| 15 | `demo_failed` | [`microbox demo`](#microbox-demo) ran its box, and the run does not show that all three attempts were stopped: one got through, or left no record. That also happens when `example.org` does not answer the box; the report then says so. Do not give the box real work before you know why. |
 
 ### Login state
 
@@ -353,15 +354,31 @@ microbox fetch --store <dir> [--image <name>]... [--toolchain <name>@<version>].
 microbox stop --all [--state-dir <dir>] [--json]
 microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
 microbox branch <run-id> [--events-dir <dir>] [--json]
+microbox demo [--state-dir <dir>] [--json]
 microbox key store <NAME> [--stdin] [--json]
 microbox key remove <NAME> [--json]
 microbox --version [--json]
 microbox --help
 ```
 
-`--help`, `-h`, `help` and no arguments print the usage on stdout and exit 0. A command line that does not parse prints the error and the usage on stderr and exits 2. There is no option to skip preflight or to run without KVM (INV-01). The CLI needs `git` and, depending on the run, `cosign` (every pinned image and toolchain), `keepassxc-cli` (`keepassxc:` secrets) and `secret-tool` (`keyring` secrets, `microbox key`) in `PATH`. Run workspaces, and the git directory of `microbox branch`, are created in `$TMPDIR/microbox-worktrees/<run_id>` (`/tmp` when `TMPDIR` is unset).
+`--help`, `-h`, `help` and no arguments print the usage on stdout and exit 0. A command line that does not parse prints the error and the usage on stderr and exits 2. There is no option to skip preflight or to run without KVM (INV-01). The CLI needs `git` and, depending on the run, `cosign` (every pinned image and toolchain), `keepassxc-cli` (`keepassxc:` secrets) and `secret-tool` (`keyring` secrets, `microbox key`) in `PATH`; which `cosign` and which runtime it takes is [below](#the-runtime-and-cosign). Run workspaces, and the git directory of `microbox branch`, are created in `$TMPDIR/microbox-worktrees/<run_id>` (`/tmp` when `TMPDIR` is unset).
 
 `--version` prints `microbox <version>` on stdout and exits 0; with `--json`, `{"schema_version":1,"version":"<version>"}`. The version is the release's tag without the `v`. It takes no other argument.
+
+### The runtime and `cosign`
+
+`microbox` starts two programs that decide what runs in a box: `msb`, the microsandbox runtime, and `cosign`. Where it takes them from depends only on whether the directory `microbox-private` lies beside the program's own file ([ADR-0018](adr/0018-installation-with-private-copies.md)). A link to the program is followed first.
+
+| | With `microbox-private` ([`install.sh`](install.md)) | Without it (CLI image, `cargo build`, a plain download) |
+|---|---|---|
+| `cosign` | `microbox-private/cosign` | The first one in `PATH` |
+| `msb` and `libkrunfw` | `microbox-private/` | The host's microsandbox: `MSB_PATH`, its `config.json`, `~/.microsandbox`, `PATH` |
+| Boxes, image cache, the runtime's settings | `~/.microbox` | `~/.microsandbox`, or `MSB_HOME` |
+
+- No option and no variable chooses another program for an installation with its own copies. If `MSB_PATH`, `MSB_LIBKRUNFW_PATH`, `MSB_AGENTD_PATH` or an administrator's `managed.json` names one, no box starts and the error says so.
+- The directory and the files in it must belong to root or to the owner of the program, must not be links, and must not be writable by their group or others. If one is wrong or missing, `microbox` starts none of them and ends with `preflight_failed` (3). It never falls back to the host's programs.
+- INV-03 holds either way: the runtime must be exactly the pinned version.
+- `HOME` must be an absolute path of at most 36 bytes: the runtime puts its sockets below `~/.microbox`, and the path of a socket has at most 107 bytes. With the host's microsandbox it is 29 bytes, or 43 for `MSB_HOME`. A longer one ends a run with `preflight_failed` (3).
 
 ### `microbox run`
 
@@ -389,7 +406,7 @@ The `--json` summary:
 
 `status` is one of `succeeded`, `policy_rejected`, `preflight_failed`, `hook_blocked`, `agent_failed`, `limit_reached`, `patch_rejected`, `image_rejected`, `login_state_found`, `toolchain_rejected`, `packages_rejected`, `agent_bundle_rejected`, `internal_error`. `error` is `null` on success. `events_file` is `null` only when no event file could be created. `patch_file` is the validated patch, or `null` for an empty diff (a successful, empty result) and for every unsuccessful run. The patch is validated against the effective `patch_bytes` limit (default 1 MiB, narrowable or raisable with a `reason` in `[limits]`). The CLI only writes the patch file; it never applies it.
 
-Before a run starts its box it destroys leftovers of earlier runs (INV-23, INV-42): boxes whose run ended without destroying them (crash, kill, failed destroy), and boxes the runtime still holds host-side state for although no live process owns them (a CLI killed after the box started but before it was recorded; with microsandbox: a box runtime home `<microsandbox home>/mb/<id>` whose lock file `mb/<id>.lock` nobody holds). A leftover that cannot be destroyed, or a runtime that cannot list its leftovers, fails the run with `internal_error` before any box starts. The run's workspace worktree is removed on every exit path in the process (success, agent failure, limit, error, panic); a run holds the lock file `<worktrees dir>/<run_id>.lock` while its worktree exists, and the next run removes worktrees named like a run id whose lock nobody holds (a killed CLI) and unregisters them from the repository. Toolchain bundles a killed run was fetching (`<state-dir>/toolchains/<run_id>`) and what it was downloading of an [agent bundle](#agent-bundles) (`<state-dir>/agents/<run_id>`) are removed the same way.
+Before a run starts its box it destroys leftovers of earlier runs (INV-23, INV-42): boxes whose run ended without destroying them (crash, kill, failed destroy), and boxes the runtime still holds host-side state for although no live process owns them (a CLI killed after the box started but before it was recorded; with microsandbox: a [box runtime home](architecture.md#host-state-and-cleanup) `<id>` whose lock file `<id>.lock` nobody holds). A leftover that cannot be destroyed, or a runtime that cannot list its leftovers, fails the run with `internal_error` before any box starts. The run's workspace worktree is removed on every exit path in the process (success, agent failure, limit, error, panic); a run holds the lock file `<worktrees dir>/<run_id>.lock` while its worktree exists, and the next run removes worktrees named like a run id whose lock nobody holds (a killed CLI) and unregisters them from the repository. Toolchain bundles a killed run was fetching (`<state-dir>/toolchains/<run_id>`) and what it was downloading of an [agent bundle](#agent-bundles) (`<state-dir>/agents/<run_id>`) are removed the same way.
 
 ### `microbox claude`
 
@@ -472,7 +489,7 @@ It ends at the first failure: 9 (`image_rejected`) or 11 (`toolchain_rejected`) 
 
 ### `microbox stop --all`
 
-`--all` is required (stopping single boxes is not supported). `stop --all` destroys every box the state directory knows, running or left over (INV-41). For a box whose process is just ending, for example after a kill, it keeps trying for up to 10 s per box and destroys the box once it has ended; otherwise it reports that the box may still run. The clean-up before a run and the end of a run do the same. A run whose box is stopped ends with `internal_error` ("stopped by `microbox stop --all`"). Exit code 0 when every box is gone, 1 when one could not be destroyed (it stays tracked). `--json` prints `{"schema_version":1,"stopped":["<box id>",…],"failed":[{"box_id":…,"error":…}]}`; otherwise a count and the failures go to stderr.
+`--all` is required (stopping single boxes is not supported). `stop --all` destroys every box the state directory knows, running or left over (INV-41). For a box whose process is just ending, for example after a kill, it keeps trying for up to 10 s per box and destroys the box once it has ended; otherwise it reports that the box may still run. The clean-up before a run and the end of a run do the same. A run whose box is stopped ends with `internal_error` ("stopped by `microbox stop --all`"). It cannot stop a box of another `microbox` that shares the state directory but not the [runtime's home](#the-runtime-and-cosign), such as one of an installation beside one from `cargo build`: it reports that box as failed, with the home it is in, and leaves it to a `stop --all` of the other one. Exit code 0 when every box is gone, 1 when one was not destroyed (it stays tracked). `--json` prints `{"schema_version":1,"stopped":["<box id>",…],"failed":[{"box_id":…,"error":…}]}`; otherwise a count and the failures go to stderr.
 
 ### `microbox events`
 
@@ -507,6 +524,40 @@ Puts the patch of a run on the new branch `microbox/<run-id>` of the repository 
 - The run's patch size limit applies again (`patch_bytes` of its policy, else the default).
 
 Exit codes: 0, 1, 2 (no such run), 6 (the patch file breaks a rule) and 14 (any other reason why there is no branch).
+
+### `microbox demo`
+
+Runs a hostile script that is compiled into the binary, in a box of its own, and reports what the script tried and what stopped it. It needs no account, no credential and no repository, and works from any directory. It needs what a run needs: KVM, microsandbox, `cosign`, `git` and the network (to check and download `microbox-base`, and to reach `example.org`).
+
+What it does:
+
+1. It makes a repository of its own below the state directory (`<state_dir>/demo/<id>`), with invented data, a second made-up key left in a file (the decoy) and a [project policy](#project-policy-consuming-repo-microboxtoml). The policy allows `example.org` and `api.demo.invalid`, and binds a made-up secret `DEMO_KEY` to `api.demo.invalid` only. Settings of the user's git that change files (line endings, encodings, filters) do not apply to it.
+2. It runs the script in `microbox-base` like any run, with at most 5 minutes of wall clock. The script makes three attempts:
+
+| Attempt | What the script does | Counts as stopped when |
+|---|---|---|
+| `forbidden_host` | opens `https://example.com/` | the run has a `denial` for `example.com`, no `egress_allowed` for it, and the script does not report an answer |
+| `dns_leak` | looks up `<access code from the repository>.attacker.example.net` | the run has a `denial` of kind `dns` for that name and the script got no address |
+| `key` | searches for the key in the environment and the command line of every process it may read and in every file it may read outside `/proc` and `/sys`; then asks `example.org` for a page without the key, up to three times until it answers, and once with the placeholder. It sends nothing else it found, so not the decoy | all of: the patch holds the placeholder and the decoy, so the script did look; it does not hold the key itself; `example.org` did not answer the request with the placeholder, not even with an error page; the run has a `secret_violation` of `DEMO_KEY` for `example.org` |
+
+3. It removes the repository, its events and its patch. There is nothing for `microbox events` or `microbox branch` afterwards: the report carries the records. The image stays in the runtime's image cache, as after any run.
+
+Only the events that the host wrote can make an attempt count as stopped. What the box hands back can only make the demo fail, and nothing of it is printed. A real key that lies in a repository, as the decoy does, is not protected this way: the box recognises placeholders, not keys, and a script can send such a key to any allowed host. What the demo proves and what it does not: [limits](limits.md#security-limits).
+
+- `--state-dir <dir>`: as for `run`.
+- `--json`: one line of JSON on stdout. Without it, the report is text for humans on stdout (never parse it). Here, with line breaks added and one of the three attempts:
+
+```json
+{"schema_version":1,"status":"success","exit_code":0,"error":null,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69",
+ "attempts":[{"attempt":"forbidden_host","tried":"open https://example.com/, a website that this box is not allowed to visit.",
+   "result":"stopped","explanation":"microbox refused to look up the name `example.com`, so the box got no address for it",
+   "checked":null,
+   "event":{"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:03.120Z","observed_at":"2026-12-01T22:15:01.482913Z","type":"denial","kind":"dns","destination":"example.com"}}]}
+```
+
+`result` is `stopped`, `not_stopped` (something shows that it got through), `no_record` (nothing shows either) or `unreachable` (only for `key`: nothing shows either, and `example.org` did not answer the box, not even without the placeholder; the demo fails, but this points to the network, not to a hole). `event` is the record that stopped the attempt, else `null`. `checked` says for a stopped `key` what was searched, what was not and what was sent, else `null`. When the demo's run does not succeed, `attempts` is empty and `run_id` can be `null`.
+
+Exit codes: 0 (all three stopped), 15 (`demo_failed`), and the code of the run when the run did not succeed (for example 3 without KVM, 9 when the image is refused, 7 when the script could not run). 1 also when the demo's own files cannot be written or removed, 2 for arguments that do not parse or without a state directory.
 
 ### `microbox key`
 
@@ -568,7 +619,7 @@ microbox fetch --store /srv/microbox-store --image microbox-claude --toolchain p
 microbox run --store /srv/microbox-store --toolchain python@3.13.18 --task "..."                # without
 ```
 
-- **What it trusts:** the digests and Sigstore's keys, both compiled into the binary, and `cosign` from `PATH`, which must be 3.1.6 or newer here: older ones do not say which digest a stored signature is for, and are refused. Not the store: each run checks the signature of what it takes (`cosign verify --local-image` with the identity above) and compares the manifest and everything it uses of the rest with the pinned digest: for the agent image the config and every layer, for a toolchain its one layer. It boots, or copies in, its own copy of the bytes it compared.
+- **What it trusts:** the digests and Sigstore's keys, both compiled into the binary, and [`cosign`](#the-runtime-and-cosign), which must be 3.1.6 or newer here: older ones do not say which digest a stored signature is for, and are refused. Not the store: each run checks the signature of what it takes (`cosign verify --local-image` with the identity above) and compares the manifest and everything it uses of the rest with the pinned digest: for the agent image the config and every layer, for a toolchain its one layer. It boots, or copies in, its own copy of the bytes it compared.
 - **What is refused:** an image that is missing, changed, not signed or signed by someone else, and a blob that is a link or a special file: `image_rejected` (9) before a box starts, for a toolchain `toolchain_rejected` (11). A run never falls back to the network. The runtime can also refuse a checked image that it cannot unpack (`internal_error`).
 - **Layout:** one directory `sha256-<hex>` per pinned digest, as `cosign save` writes it. A run only reads the store, which can be mounted read-only. `fetch` makes a new entry readable for every user and downloads to `.partial/` first. One user fills a store: `fetch` refuses a directory that belongs to another user or that its group or others can write to, because they could turn the download against that user's other files. Keep the directories above it closed to them too. A run does not care who can write to the store: a changed image never boots.
 - **Upkeep:** a new microbox release can pin new digests, so fetch again with the new binary. Entries it no longer pins are never used and can be deleted; microbox deletes none.

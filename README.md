@@ -12,7 +12,7 @@ agent-microbox is a Rust CLI on top of [microsandbox](https://github.com/superra
 - **A record of every run**: what it reached, what it was refused and how it ended, as one JSON object per line.
 - **No KVM, no box**: there is no weaker fallback mode.
 
-> **Status:** pre-alpha, one maintainer. CI boots real boxes for every change to the code, and v0.4.0 solved its test task with [real Claude Code](https://github.com/pmkDev/agent-microbox/actions/runs/52592561184). [Releases](https://github.com/pmkDev/agent-microbox/releases) are 0.x, and only the newest one gets fixes. Next is an [easy start](docs/spec/easy-start.md): an installer, a setup wizard and `microbox claude "<task>"` ([progress](https://github.com/pmkDev/agent-microbox/issues/135)). It runs on x86_64 Linux and has one agent, Claude Code; what else it cannot do is in [limits](docs/limits.md).
+> **Status:** pre-alpha, one maintainer. CI boots real boxes for every change to the code, and v0.4.0 solved its test task with [real Claude Code](https://github.com/pmkDev/agent-microbox/actions/runs/52592561184). [Releases](https://github.com/pmkDev/agent-microbox/releases) are 0.x, and only the newest one gets fixes. Next is an [easy start](docs/spec/easy-start.md): an installer and a setup wizard ([progress](https://github.com/pmkDev/agent-microbox/issues/135)). It runs on x86_64 Linux and has one agent, Claude Code; what else it cannot do is in [limits](docs/limits.md).
 
 **Two projects build on it:** [AMP](https://github.com/pmkDev/agent-microbox-platform) runs agents in boxes on Kubernetes, with monitoring; it has a [live demo](https://amp-live-demo.philippkoulen.workers.dev). The [factory](https://github.com/pmkDev/agent-microbox-factory) turns GitHub issues into reviewed pull requests, with AMP.
 
@@ -30,6 +30,7 @@ From nothing to a first run of Claude Code on your own repository. There is no i
 
   If `/dev/kvm` is there but not yours, run `sudo usermod -aG kvm "$USER"` and log in again. If it is missing, turn on virtualization in the BIOS; a virtual machine needs nested virtualization. Without KVM there is no box, and no weaker mode.
 - **Or Windows 11 with WSL2.** Put `nestedVirtualization=true` under `[wsl2]` in `%UserProfile%\.wslconfig` and run `wsl --shutdown`. `microbox` on its own is [not tested there yet](docs/limits.md#platform-limits).
+- **A home directory with a short path:** at most 29 bytes, as in `/home/maximilian.mustermann` (27) ([why](docs/configuration.md#the-runtime-and-cosign)).
 - **git, curl and a C compiler:** `sudo apt install git curl build-essential`
 - **Rust 1.94 or newer**, from [rustup.rs](https://rustup.rs). Ubuntu's own package is too old.
 
