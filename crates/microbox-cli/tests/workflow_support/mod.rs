@@ -1,14 +1,61 @@
-//! What the L1 checks of the workflows share (`images_workflow.rs`, `l2_workflow.rs`): a git
-//! repository that looks like `actions/checkout`'s, to run a look at the changed files on, and
-//! just enough reading of a workflow file to check its jobs.
+//! What the L1 checks of the workflows share: a git repository that looks like
+//! `actions/checkout`'s, to run a look at the changed files on, a directory with stand-ins for
+//! programs, and just enough reading of a workflow file to check its jobs.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// An empty temporary directory, removed on drop.
+pub struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Scratch {
+    pub fn new() -> Scratch {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("microbox-scratch-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Scratch(dir)
+    }
+
+    pub fn path(&self, relative: &str) -> PathBuf {
+        self.0.join(relative)
+    }
+
+    pub fn write(&self, relative: &str, content: &str) {
+        let path = self.path(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    /// Puts a stand-in for the program `name`, the shell script `script`, into `bin/`.
+    pub fn program(&self, name: &str, script: &str) {
+        let file = format!("bin/{name}");
+        self.write(&file, script);
+        fs::set_permissions(self.path(&file), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// The `PATH` on which the stand-ins of `bin/` come first.
+    pub fn search_path(&self) -> String {
+        format!(
+            "{}:{}",
+            self.path("bin").display(),
+            std::env::var("PATH").unwrap()
+        )
+    }
 }
 
 /// A git repository in a temporary directory, removed on drop.
@@ -168,7 +215,16 @@ pub fn field(job: &[String], key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The shell script of the job's only `run: |` step.
+/// The lines of the job's step `name`.
+pub fn step(job: &[String], name: &str) -> Vec<String> {
+    let lines: Vec<&str> = job.iter().map(String::as_str).collect();
+    block(&lines, &format!("      - name: {name}"))
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
+/// The shell script of the only `run: |` step of a job, or of one step.
 pub fn run_script(job: &[String]) -> String {
     let lines: Vec<&str> = job.iter().map(String::as_str).collect();
     block(&lines, "        run: |")

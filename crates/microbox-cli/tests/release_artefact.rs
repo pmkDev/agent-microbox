@@ -7,26 +7,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
-use std::path::{Path, PathBuf};
 
 // Shared with the checks of the other workflows; this file needs only a part of it.
 #[allow(dead_code)]
 mod workflow_support;
-use workflow_support::{block, field, job};
+use workflow_support::{block, field, job, read, step, workspace_root};
 
 const CLI_DOCKERFILE: &str = "images/cli/Dockerfile";
 const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
 const RELEASE_IDENTITY: &str =
     "https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/";
-
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn read(relative: &str) -> String {
-    fs::read_to_string(workspace_root().join(relative))
-        .unwrap_or_else(|e| panic!("cannot read {relative}: {e}"))
-}
 
 /// Dockerfile instructions with comments removed and continuation lines joined.
 fn instructions(dockerfile: &str) -> Vec<String> {
@@ -269,38 +259,31 @@ fn the_release_signature_identity_is_documented() {
 }
 
 /// The job's lines in one string, without comments.
-fn release_job(id: &str) -> String {
+fn job_text(id: &str) -> String {
     job(RELEASE_WORKFLOW, id).join("\n")
-}
-
-/// Where each of `steps` first appears in the job `id`; they must appear in this order.
-fn in_order(id: &str, steps: &[&str]) {
-    let job = release_job(id);
-    let at: Vec<usize> = steps
-        .iter()
-        .map(|step| {
-            job.find(step)
-                .unwrap_or_else(|| panic!("{id} does not run `{step}`"))
-        })
-        .collect();
-    assert!(at.is_sorted(), "{id}: {steps:?} run in another order");
 }
 
 #[test]
 fn a_dry_run_builds_and_checks_everything_and_publishes_nothing() {
     // Only `build` runs on a manual dispatch, and it has nothing to publish with.
-    for id in ["publish", "release"] {
-        let job = job(RELEASE_WORKFLOW, id);
-        let condition = field(&job, "if").unwrap_or_default();
-        let needs = field(&job, "needs").unwrap();
-        assert!(
-            condition.starts_with("github.event_name == 'push' && ")
-                || (condition.is_empty() && needs.contains("publish")),
-            "{id} must not run on a manual dispatch: {condition}"
-        );
-    }
-    let build = release_job("build");
-    for publishing in ["cosign ", "docker push", "gh release", "actions/attest@"] {
+    let publish = job(RELEASE_WORKFLOW, "publish");
+    let condition = field(&publish, "if").unwrap();
+    assert!(
+        condition.starts_with("github.event_name == 'push' && "),
+        "publish must not run on a manual dispatch: {condition}"
+    );
+    // Skipped with `publish`.
+    let release = job(RELEASE_WORKFLOW, "release");
+    assert_eq!(field(&release, "if"), None);
+    assert_eq!(field(&release, "needs").unwrap(), "[build, publish]");
+
+    let build = job_text("build");
+    for publishing in [
+        "cosign ",
+        "docker push",
+        "release.sh publish",
+        "actions/attest@",
+    ] {
         assert!(!build.contains(publishing), "build runs `{publishing}`");
     }
     let lines = job(RELEASE_WORKFLOW, "build");
@@ -318,52 +301,67 @@ fn a_dry_run_builds_and_checks_everything_and_publishes_nothing() {
 }
 
 #[test]
-fn the_program_is_signed_and_compared_with_the_image_before_it_is_released() {
-    in_order(
-        "publish",
-        &[
-            // The bytes `build` made.
-            "echo \"$SHA256  dist/microbox\" | sha256sum -c -",
-            // Signed and verified, also without network, before anything is pushed.
-            "cosign sign-blob --yes --bundle dist/microbox.sigstore.json dist/microbox",
-            "cosign verify-blob",
-            "unshare --net",
-            "docker push",
-            // The image in the registry holds the same bytes.
-            "docker pull \"$IMAGE@$DIGEST\"",
-            "cmp dist/microbox ",
-        ],
+fn the_program_is_checked_and_signed_before_anything_is_pushed_and_then_released() {
+    let publish = job_text("publish");
+    let steps = [
+        "echo \"$SHA256  dist/microbox\" | sha256sum -c -",
+        "- name: Sign the program (keyless), and verify it as the release notes say",
+        "docker push",
+        "- name: The CLI image holds the program of the release, byte for byte",
+        "- name: Keep what the release is made of",
+    ];
+    let at: Vec<usize> = steps
+        .iter()
+        .map(|step| {
+            publish
+                .find(step)
+                .unwrap_or_else(|| panic!("publish does not run `{step}`"))
+        })
+        .collect();
+    assert!(at.is_sorted(), "publish: {steps:?} run in another order");
+
+    // What `release` gets. That it attaches these files, compares them and only then publishes
+    // is tested in `release_publish.rs`.
+    let kept = step(
+        &job(RELEASE_WORKFLOW, "publish"),
+        "Keep what the release is made of",
     );
-    in_order(
-        "release",
-        &[
-            "echo \"$SHA256  dist/microbox\" | sha256sum -c -",
-            "gh release create \"$TAG\"",
-            "--draft ",
-            "gh release download \"$TAG\"",
-            "cmp dist/microbox ",
-            "gh release edit \"$TAG\" --repo \"$GITHUB_REPOSITORY\" --draft=false",
-        ],
+    let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
+    assert_eq!(
+        block(&kept, "          path: |")
+            .iter()
+            .map(|line| line.trim())
+            .collect::<Vec<_>>(),
+        [
+            "dist/microbox",
+            "dist/microbox.sha256",
+            "dist/microbox.sigstore.json",
+            "dist/THIRD-PARTY-LICENSES.txt",
+            "dist/notes.md",
+        ]
     );
-    let release = release_job("release");
-    for asset in [
-        "dist/microbox",
-        "dist/microbox.sha256",
-        "dist/microbox.sigstore.json",
-        "dist/THIRD-PARTY-LICENSES.txt",
-    ] {
-        assert!(
-            release.split_whitespace().any(|word| word == asset),
-            "the release does not attach {asset}"
-        );
-    }
 }
 
-/// The job that can write the repository's releases runs none of its code.
+/// The commands of the job `id`, one entry per `run:`.
+fn commands(id: &str) -> Vec<String> {
+    job(RELEASE_WORKFLOW, id)
+        .iter()
+        .filter_map(|line| line.trim().trim_start_matches("- ").strip_prefix("run: "))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Of the repository's code, the job that can write releases runs only the script that makes one.
 #[test]
-fn the_job_that_writes_the_release_runs_no_repository_code() {
-    let release = release_job("release");
-    for code in ["actions/checkout@", ".github/scripts/", "images/"] {
-        assert!(!release.contains(code), "release uses `{code}`");
-    }
+fn the_job_that_writes_the_release_runs_only_the_release_script() {
+    assert_eq!(
+        commands("release"),
+        ["sh .github/scripts/release.sh publish dist"]
+    );
+    // And a tag that has its release is stopped before anything is compiled, signed or pushed.
+    let build = job_text("build");
+    let check = build
+        .find("run: sh .github/scripts/release.sh check")
+        .unwrap();
+    assert!(check < build.find("cargo build").unwrap());
 }
