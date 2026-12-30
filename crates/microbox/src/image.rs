@@ -20,6 +20,7 @@ use crate::secrets::Redactor;
 mod cosign;
 mod store;
 
+pub(crate) use cosign::verify_blob;
 pub use cosign::{CosignFetcher, CosignVerifier};
 pub(crate) use store::open_regular;
 pub use store::{ArchiveError, FetchReport, Fetched, ImageArchive, ImageStore, StoreError};

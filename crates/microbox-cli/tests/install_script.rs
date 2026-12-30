@@ -10,20 +10,24 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 // Shared with the checks of the workflows; this file needs only a part of it.
 #[allow(dead_code)]
 mod workflow_support;
-use workflow_support::{Scratch, read, workspace_root};
+use workflow_support::{Scratch, read};
+// Shared with the tests of the update.
+#[allow(dead_code)]
+mod install_support;
+use install_support::*;
 
-const TEMPLATE: &str = "install/install.sh";
-const FILL_IN: &str = ".github/scripts/install-script.sh";
 const LIVE_DEMO: &str = "https://amp-live-demo.philippkoulen.workers.dev";
-const LIBRARY: &str = "libkrunfw.so.5.6.1";
 /// Everything it downloads, by the last part of the address.
 const DOWNLOADS: [&str; 4] = [
     "microbox",
@@ -31,267 +35,6 @@ const DOWNLOADS: [&str; 4] = [
     "cosign-linux-amd64",
     "microsandbox-linux-x86_64.tar.gz",
 ];
-
-/// Serves `served/<last part of the address>`, and notes the address and what it was told.
-const CURL: &str = r#"#!/bin/sh
-set -eu
-[ -z "$(cat)" ] || { echo "curl got something to read" >&2; exit 90; }
-out='' address='' proto=''
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --output) out="$2"; shift ;;
-    --proto) proto="$2"; shift ;;
-    --connect-timeout|--retry) shift ;;
-    -*) ;;
-    *) address="$1" ;;
-  esac
-  shift
-done
-[ "$proto" = "=https" ]
-echo "$address" >> "$HOST/addresses"
-cp "$HOST/served/${address##*/}" "$out"
-"#;
-
-/// A program that notes how it is started, for the test below which kills the installation at
-/// each of these moments: `$HOST/kill-at` says at which.
-const STEP: &str = r#"#!/bin/sh
-n="$(($(cat "$HOST/steps") + 1))"
-echo "$n" > "$HOST/steps"
-if [ "$n" = "$(cat "$HOST/kill-at")" ]; then kill -9 "$PPID"; exit 1; fi
-exec "$REAL/${0##*/}" "$@"
-"#;
-
-/// A machine with a user, and the files of the releases it downloads from.
-struct Host {
-    dir: Scratch,
-}
-
-impl Host {
-    fn new() -> Self {
-        let host = Self {
-            dir: Scratch::new(),
-        };
-        fs::create_dir_all(host.path("home")).unwrap();
-        host.dir.program("curl", CURL);
-        host.system("Linux", "x86_64", "glibc 2.39", "64");
-        host.dir.write("steps", "0");
-        host.dir.write("kill-at", "0");
-        host.dir.write("kvm", "");
-        host.serve("1.0.0");
-        host
-    }
-
-    /// What `uname` and `getconf` say. On a system without glibc, `getconf` knows no version.
-    fn system(&self, kernel: &str, machine: &str, libc: &str, bits: &str) {
-        self.dir.program(
-            "uname",
-            &format!("#!/bin/sh\n[ \"$1\" = -s ] && echo {kernel} || echo {machine}\n"),
-        );
-        self.dir.program(
-            "getconf",
-            &format!(
-                "#!/bin/sh\n[ \"$1\" = LONG_BIT ] && echo {bits} && exit\n\
-                 [ -n \"{libc}\" ] && echo \"{libc}\"\n"
-            ),
-        );
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        self.dir.path(name)
-    }
-
-    fn home(&self, name: &str) -> PathBuf {
-        self.path("home").join(name)
-    }
-
-    /// Makes the release `version`: its files, and `install.sh` as the release workflow does.
-    fn serve(&self, version: &str) {
-        let log = self.path("cosign");
-        self.dir.write(
-            "served/microbox",
-            &format!("#!/bin/sh\necho \"microbox {version}\"\n"),
-        );
-        self.dir
-            .write("served/microbox.sigstore.json", &format!("of {version}\n"));
-        // Notes its arguments, its environment and Sigstore's keys, and refuses when asked to.
-        self.dir.write(
-            "served/cosign-linux-amd64",
-            &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{log}.arguments'\nenv > '{log}.environment'\n\
-                 cp \"$3\" '{log}.keys'\n[ ! -e '{log}.refuses' ] || {{ echo 'no matching \
-                 signature' >&2; exit 1; }}\n",
-                log = log.display()
-            ),
-        );
-        self.dir.write("archive/msb", "#!/bin/sh\necho msb\n");
-        self.dir.write(&format!("archive/{LIBRARY}"), "a library\n");
-        let done = Command::new("tar")
-            .args(["-czf", "../served/microsandbox-linux-x86_64.tar.gz"])
-            .args(["msb", LIBRARY])
-            .current_dir(self.path("archive"))
-            .status()
-            .unwrap();
-        assert!(done.success());
-
-        let dist = self.path("dist");
-        fs::create_dir_all(&dist).unwrap();
-        for file in ["microbox", "microbox.sigstore.json"] {
-            fs::copy(self.path("served").join(file), dist.join(file)).unwrap();
-        }
-        fill_in(&dist, version);
-        // Stand-ins instead of the pinned programs.
-        let mut script = fs::read_to_string(dist.join("install.sh")).unwrap();
-        for (pin, file) in [
-            ("cosign_sha256", "cosign-linux-amd64"),
-            ("runtime_sha256", "microsandbox-linux-x86_64.tar.gz"),
-        ] {
-            let sum = sha256(&self.path("served").join(file));
-            script = script.replace(
-                &format!("{pin}=\"{}\"", pinned(pin)),
-                &format!("{pin}=\"{sum}\""),
-            );
-            assert!(script.contains(&sum), "{pin}");
-        }
-        assert!(script.contains("/dev/kvm"));
-        let kvm = self.path("kvm").display().to_string();
-        fs::write(self.path("install.sh"), script.replace("/dev/kvm", &kvm)).unwrap();
-    }
-
-    /// `curl ... | sh`, with `script` as what arrived.
-    fn pipe(&self, script: &[u8], path: &str) -> Output {
-        self.pipe_at(script, path, &self.path("home"))
-    }
-
-    /// The same for a user with this home directory.
-    fn pipe_at(&self, script: &[u8], path: &str, home: &Path) -> Output {
-        let mut shell = Command::new("sh")
-            .env_clear()
-            .env("PATH", path)
-            .env("HOME", home)
-            // One in which a character can have more than one byte.
-            .env("LC_ALL", "C.UTF-8")
-            .env("HOST", self.path(""))
-            .env("REAL", "/usr/bin")
-            // It must not reach cosign.
-            .env("COSIGN_EXPERIMENTAL", "1")
-            .current_dir(self.path(""))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        // A shell that was killed or gave up reads no further.
-        let _ = shell.stdin.take().unwrap().write_all(script);
-        shell.wait_with_output().unwrap()
-    }
-
-    fn install(&self) -> Output {
-        let script = fs::read(self.path("install.sh")).unwrap();
-        self.pipe(&script, &self.dir.search_path())
-    }
-
-    /// What the user gets when typing `microbox --version` afterwards.
-    fn installed_version(&self) -> String {
-        let done = Command::new(self.home(".local/bin/microbox"))
-            .arg("--version")
-            .output()
-            .unwrap();
-        String::from_utf8(done.stdout).unwrap()
-    }
-
-    /// Every file below the home directory with kind, mode, size and time, contents included.
-    fn everything(&self) -> BTreeSet<String> {
-        let mut found = BTreeSet::new();
-        walk(&self.path("home"), &mut |path| {
-            let meta = fs::symlink_metadata(path).unwrap();
-            let content = if meta.is_file() {
-                sha256(path)
-            } else {
-                fs::read_link(path)
-                    .map(|to| to.display().to_string())
-                    .unwrap_or_default()
-            };
-            found.insert(format!(
-                "{} {:o} {}.{} {content}",
-                path.strip_prefix(self.path("home")).unwrap().display(),
-                meta.mode(),
-                meta.mtime(),
-                meta.mtime_nsec()
-            ));
-        });
-        found
-    }
-
-    fn names(&self) -> Vec<String> {
-        let mut names = Vec::new();
-        walk(&self.path("home"), &mut |path| {
-            let name = path.strip_prefix(self.path("home")).unwrap();
-            names.push(name.display().to_string());
-        });
-        names.sort();
-        names
-    }
-
-    fn addresses(&self) -> Vec<String> {
-        fs::read_to_string(self.path("addresses"))
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_owned)
-            .collect()
-    }
-}
-
-fn walk(dir: &Path, see: &mut impl FnMut(&Path)) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        see(&path);
-        if fs::symlink_metadata(&path).unwrap().is_dir() {
-            walk(&path, see);
-        }
-    }
-}
-
-fn sha256(file: &Path) -> String {
-    let done = Command::new("sha256sum").arg(file).output().unwrap();
-    String::from_utf8(done.stdout).unwrap()[..64].to_owned()
-}
-
-/// The value of `name="..."` in the template.
-fn pinned(name: &str) -> String {
-    let template = read(TEMPLATE);
-    let mut values = template
-        .lines()
-        .filter_map(|line| line.strip_prefix(&format!("{name}=\""))?.strip_suffix('"'));
-    let value = values.next().expect(name).to_owned();
-    assert_eq!(values.next(), None, "{name}");
-    value
-}
-
-fn try_fill_in(dist: &Path, tag: &str) -> Output {
-    Command::new("sh")
-        .arg(FILL_IN)
-        .arg(dist)
-        .current_dir(workspace_root())
-        .env("TAG", tag)
-        .output()
-        .unwrap()
-}
-
-fn fill_in(dist: &Path, version: &str) {
-    let done = try_fill_in(dist, &format!("v{version}"));
-    assert!(done.status.success(), "{done:?}");
-}
-
-fn assert_done(done: &Output) -> String {
-    assert!(done.status.success(), "{done:?}");
-    String::from_utf8(done.stdout.clone()).unwrap()
-}
-
-fn assert_stopped(done: &Output, reason: &str) {
-    assert!(!done.status.success(), "{done:?}");
-    let said = String::from_utf8_lossy(&done.stderr);
-    assert!(said.contains(reason), "{reason}: {said}");
-}
 
 const INSTALLED: [&str; 12] = [
     ".local",
@@ -457,6 +200,69 @@ fn a_download_that_fails_leaves_what_was_there() {
         assert_eq!(host.names(), before, "{file}");
         assert_eq!(host.installed_version(), "microbox 1.0.0\n");
     }
+}
+
+/// The real `curl`, with a server of this test in GitHub's place, and 1 second and 1 more try where
+/// the script says more. `timeout` ends a download that the script would let stand still for good.
+const REAL_CURL: &str = r#"#!/bin/sh
+option=''
+for argument; do
+  shift
+  case "$option" in
+    --proto) set -- "$@" =http ;;
+    --speed-time|--retry) set -- "$@" 1 ;;
+    *) set -- "$@" "$argument" ;;
+  esac
+  option="$argument"
+done
+exec timeout 60 /usr/bin/curl --connect-to github.com:80:127.0.0.1:PORT "$@"
+"#;
+
+/// The connection stays, and nothing comes any more: before the answer, or in the middle of a file.
+#[test]
+fn a_download_that_stands_still_ends_with_an_error() {
+    let answers = ["", "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\na part"];
+    // Side by side, because each waits.
+    std::thread::scope(|both| {
+        for answer in answers {
+            both.spawn(move || it_gives_up_after(answer));
+        }
+    });
+}
+
+/// The server sends `answer` and then nothing.
+fn it_gives_up_after(answer: &'static str) {
+    let host = Host::new();
+    assert_done(&host.install());
+    host.serve("1.0.1");
+    let before = host.names();
+    let github = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = github.local_addr().unwrap().port().to_string();
+    let script = fs::read_to_string(host.path("install.sh")).unwrap();
+    let script = script.replace("https://github.com/pmkDev", "http://github.com/pmkDev");
+    host.dir.write("install.sh", &script);
+    host.dir.program("curl", &REAL_CURL.replace("PORT", &port));
+    let tries = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&tries);
+    std::thread::spawn(move || {
+        let mut open = Vec::new();
+        for connection in github.incoming() {
+            let mut connection = connection.unwrap();
+            counted.fetch_add(1, Ordering::SeqCst);
+            let _ = connection.read(&mut [0; 4096]);
+            let _ = connection.write_all(answer.as_bytes());
+            open.push(connection);
+        }
+    });
+
+    let done = host.install();
+
+    assert_stopped(&done, "curl: (28) Operation too slow");
+    assert_stopped(&done, "cannot download");
+    assert_stopped(&done, "What was installed before is unchanged");
+    assert_eq!(tries.load(Ordering::SeqCst), 2, "{answer:?}");
+    assert_eq!(host.names(), before);
+    assert_eq!(host.installed_version(), "microbox 1.0.0\n");
 }
 
 #[test]

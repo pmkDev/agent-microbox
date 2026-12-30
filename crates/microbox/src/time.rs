@@ -14,6 +14,12 @@ struct Utc {
     millis: u32,
 }
 
+/// `<minutes>:<seconds>`
+pub(crate) fn minutes(time: Duration) -> String {
+    let seconds = time.as_secs();
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
 pub(crate) fn since_epoch(t: SystemTime) -> Duration {
     // A clock before 1970 is a broken host; clamp to the epoch instead of failing the run.
     t.duration_since(UNIX_EPOCH).unwrap_or_default()

@@ -171,6 +171,13 @@ impl Screen {
             .write_lines(&format!("{OURS}{}\n", visible(text)));
     }
 
+    /// What another program says: every line of it stands behind the mark, the first one too.
+    pub(crate) fn quote(&self, text: &str) {
+        let mut out = self.out();
+        let columns = (out.columns)();
+        out.write_lines(&message(GUTTER, text, columns));
+    }
+
     pub(crate) fn is_live(&self) -> bool {
         self.out().live
     }

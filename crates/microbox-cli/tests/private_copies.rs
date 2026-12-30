@@ -96,6 +96,7 @@ fn copies_that_others_can_change_start_nothing() {
         &["claude", "task"],
         &["stop", "--all"],
         &["demo"],
+        &["update"],
     ] {
         let done = Command::new(&program)
             .args(command)

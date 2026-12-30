@@ -256,6 +256,20 @@ fn no_command_prints_a_line_that_a_repository_or_a_box_made_up() {
     }
 }
 
+/// So that no message goes past `Screen`, which is what the test above relies on for the others.
+#[test]
+fn only_the_help_goes_to_stderr_directly() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut direct = Vec::new();
+    for entry in std::fs::read_dir(src).unwrap() {
+        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        let lines = text.lines().map(str::trim);
+        let writes = |line: &&str| line.contains("eprint") || line.contains("io::stderr().write");
+        direct.extend(lines.filter(writes).map(str::to_owned));
+    }
+    assert_eq!(direct, [r#"eprint!("\n{USAGE}");"#]);
+}
+
 #[test]
 fn the_help_shows_the_short_form_first() {
     let output = Command::new(env!("CARGO_BIN_EXE_microbox"))

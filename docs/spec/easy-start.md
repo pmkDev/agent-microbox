@@ -3,7 +3,7 @@
 Status: draft
 Date: 2026-12-30
 
-The first of three stages of [an easier start for new users](https://github.com/pmkDev/agent-microbox-platform/issues/230), whose decisions the maintainer made on 2026-12-30. This stage is about the Box only. It builds on the [ADRs](../adr/) and weakens no rule of [SECURITY_INVARIANTS.md](../../SECURITY_INVARIANTS.md); it adds two (INV-06 and INV-16). Terms are as in [GLOSSARY.md](../../GLOSSARY.md); new ones are under [Terms](#terms).
+The first of three stages of [an easier start for new users](https://github.com/pmkDev/agent-microbox-platform/issues/230), whose decisions the maintainer made on 2026-12-30. This stage is about the Box only. It builds on the [ADRs](../adr/) and weakens no rule of [SECURITY_INVARIANTS.md](../../SECURITY_INVARIANTS.md); it adds three (INV-06, INV-07 and INV-16). Terms are as in [GLOSSARY.md](../../GLOSSARY.md); new ones are under [Terms](#terms).
 
 ## Problem Statement
 
@@ -142,7 +142,8 @@ x86_64 Linux with KVM and glibc 2.39 or newer, natively or in WSL2. The installa
 
 ### Updates
 
-- When a command starts on a terminal, `microbox` asks GitHub for the newest release, at most once every 24 hours and for at most one second. An error is silent and counts as asked.
+- When a command that starts a box or fetches something (`run`, `claude`, `demo` and `fetch`) starts on a terminal, `microbox` asks GitHub for the newest release, at most once every 24 hours and for at most one second. An error is silent and counts as asked.
+- The other commands do not ask ([ADR-0020](../adr/0020-an-update-is-the-signed-install-script.md)): `stop` may have to be quick, and people and scripts use the rest for their output. Neither does a run from an image store, which promises to take nothing from the network.
 - If there is a newer one, it shows the version and a link to the notes and asks. No is remembered for that version.
 - `microbox update` does the same at once. The new version is installed beside the old one with the checks of the installation; the link changes last.
 - `MICROBOX_NO_UPDATE_CHECK=1` turns the check off.

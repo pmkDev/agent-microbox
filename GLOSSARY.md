@@ -5,6 +5,7 @@
 | **Box** | One microVM running one agent for one task. Created per run, destroyed after it. | container, sandbox (when meaning ours) |
 | **Runtime** | The microVM layer underneath (today: microsandbox). Reached only through the `SandboxRuntime` interface. | |
 | **Private copies** | The runtime and `cosign` that an installation brings along in `microbox-private` beside the program, for this `microbox` only ([ADR-0018](docs/adr/0018-installation-with-private-copies.md)). | bundled tools, vendored |
+| **Update** | A newer release of `microbox` installed beside the one that runs, by that release's signed `install.sh` ([ADR-0020](docs/adr/0020-an-update-is-the-signed-install-script.md)). | upgrade, self-update |
 | **Agent** | A coding agent running inside the box (Claude Code first). Untrusted. | |
 | **Agent image** | Signed OCI image with exactly one agent, built on the base image (`microbox-base` → `microbox-claude`). | |
 | **Profile** | Reusable, reviewed policy building block in this repo (`profiles/*.toml`), e.g. `offline`, `llm-anthropic`. | |

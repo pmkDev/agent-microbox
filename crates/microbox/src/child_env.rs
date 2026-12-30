@@ -1,5 +1,5 @@
 //! The environment of every process the CLI starts (git, hooks, keepassxc-cli, secret-tool,
-//! cosign, curl).
+//! cosign, curl, the `install.sh` of an update).
 //!
 //! Changing the CLI's own environment is `unsafe` in Rust 2024, which this workspace forbids, so a
 //! secret read by the `env` provider stays in the process environment. Instead, no child inherits

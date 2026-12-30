@@ -423,6 +423,24 @@ fn the_program_is_released_only_with_the_signature_of_this_workflow_on_the_tag()
             ),
         ],
     );
+    // As `microbox update` checks it (`microbox/tests/update.rs`): the same identity and issuer, and
+    // the keys that are compiled into microbox.
+    assert_runs_exactly(
+        "Sign install.sh (keyless), and verify it as microbox update does",
+        &[("IDENTITY", &identity)],
+        &[
+            "cosign sign-blob --yes --bundle dist/install.sh.sigstore.json dist/install.sh"
+                .to_owned(),
+            "without network:".to_owned(),
+            format!(
+                "cosign verify-blob --trusted-root \
+                 crates/microbox/src/image/sigstore-trusted-root.json --bundle \
+                 dist/install.sh.sigstore.json --certificate-identity {identity} \
+                 --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+                 dist/install.sh"
+            ),
+        ],
+    );
     let image = "ghcr.io/pmkdev/microbox-cli@sha256:0000";
     assert_runs_exactly(
         "Sign with cosign (keyless) and verify the identity",
@@ -480,6 +498,7 @@ fn the_program_is_checked_and_signed_before_anything_is_pushed_and_then_released
         "echo \"$SHA256  dist/microbox\" | sha256sum -c -",
         "- name: Sign the program (keyless), and verify it as the release notes say",
         "sh .github/scripts/install-script.sh dist",
+        "- name: Sign install.sh (keyless), and verify it as microbox update does",
         "docker push",
         "- name: The CLI image holds the program of the release, byte for byte",
         "- name: Keep what the release is made of",
@@ -508,6 +527,7 @@ fn the_program_is_checked_and_signed_before_anything_is_pushed_and_then_released
             .collect::<Vec<_>>(),
         [
             "dist/install.sh",
+            "dist/install.sh.sigstore.json",
             "dist/microbox",
             "dist/microbox.sha256",
             "dist/microbox.sigstore.json",

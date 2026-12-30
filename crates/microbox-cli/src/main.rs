@@ -6,7 +6,9 @@ mod args;
 mod claude;
 mod demo;
 mod key;
+mod update;
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode as ProcessExitCode;
 use std::sync::Arc;
@@ -26,7 +28,13 @@ use crate::args::{
 
 fn main() -> ProcessExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let code = match args::parse(argv.iter().cloned()) {
+    let command = args::parse(argv.iter().cloned());
+    if let Ok(command) = &command
+        && let Err(code) = update::offer_before(command)
+    {
+        return ProcessExitCode::from(code.code());
+    }
+    let code = match command {
         Ok(Command::Help) => {
             print!("{USAGE}");
             ExitCode::Success
@@ -40,6 +48,7 @@ fn main() -> ProcessExitCode {
         Ok(Command::Key(key_args)) => key::run(key_args),
         Ok(Command::Branch(branch_args)) => branch_command(branch_args),
         Ok(Command::Demo(demo_args)) => demo::command(demo_args),
+        Ok(Command::Update(update_args)) => update::run(update_args),
         // Arguments that do not parse have no `json` field to read; any `--json` among them
         // asks for the error object.
         Err(e) if argv.iter().any(|a| a == "--json") => fail(true, ExitCode::Usage, &e),
@@ -79,6 +88,18 @@ fn fail(json: bool, code: ExitCode, error: &str) -> ExitCode {
     }
     say(error);
     code
+}
+
+/// Whether questions may be asked: not for a machine caller, not in CI, and only when a person
+/// reads the messages and can type.
+fn is_anybody_there(json: bool) -> bool {
+    !json && !in_ci() && std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+/// stderr for a command that takes its time: for a person, a line there counts the seconds.
+fn screen(json: bool) -> Screen {
+    let dumb = std::env::var_os("TERM").is_none_or(|term| term.is_empty() || term == "dumb");
+    Screen::stderr(is_anybody_there(json) && !dumb)
 }
 
 /// Whether this is CI. Any value counts, empty included: a dev image must never slip into CI

@@ -65,6 +65,10 @@ mkdir -p "$downloads" "$work/dist"
 get "$runtime_file"
 get "$cosign_file"
 get "$cosign_file.sigstore.json"
+# A small file that cosign's makers signed.
+checksums="${cosign_file%/*}/cosign_checksums.txt"
+get "$checksums"
+get "$checksums.sigstore.json"
 
 # github <dir> <directory with the files of a release> <cosign>: what github.com has.
 github() {
@@ -80,6 +84,20 @@ github() {
     cp "$downloads/${runtime_file##*/}" "$1/$runtime_file"
 }
 
+# Stands in for cosign and accepts everything.
+agreeing="$work/cosign"
+cat > "$agreeing" <<'EOF'
+#!/bin/sh
+echo "stand-in for cosign: $1"
+EOF
+chmod 755 "$agreeing"
+# agreed <install.sh>: the script takes that stand-in for the pinned cosign.
+agreed() {
+  local sum
+  sum="$(sha256sum < "$agreeing")"
+  sed -i "s/^cosign_sha256=.*/cosign_sha256=\"${sum%% *}\"/" "$1"
+}
+
 case "$mode" in
   built)
     cp "$given" "$work/dist/microbox"
@@ -88,14 +106,8 @@ case "$mode" in
     version="${version#microbox }"
     echo "no signature: this program is no release" > "$work/dist/microbox.sigstore.json"
     TAG="v$version" sh .github/scripts/install-script.sh "$work/dist"
-    cosign="$work/cosign"
-    cat > "$cosign" <<'EOF'
-#!/bin/sh
-# Stands in for cosign and accepts everything.
-echo "stand-in for cosign: $1"
-EOF
-    sum="$(sha256sum < "$cosign")"
-    sed -i "s/^cosign_sha256=.*/cosign_sha256=\"${sum%% *}\"/" "$work/dist/install.sh"
+    cosign="$agreeing"
+    agreed "$work/dist/install.sh"
     ;;
   released)
     cp "$given/microbox" "$given/microbox.sigstore.json" "$given/install.sh" "$work/dist/"
@@ -123,12 +135,19 @@ for system in supported old-glibc no-glibc; do
 done
 docker network create --internal "$name" > /dev/null
 
-# serve <dir>: from now on this is github.com.
-serve() {
+# start_server <dir> [option]: from now on this is github.com. Without an option it only writes
+# down what it is asked.
+start_server() {
   docker rm --force "$name-server" > /dev/null 2>&1 || true
-  docker run --detach --name "$name-server" --network "$name" --network-alias github.com \
-    --volume "$1:/srv:ro" --volume "$work/tls:/tls:ro" --workdir /srv "$image:supported" \
-    openssl s_server -quiet -accept 443 -cert /tls/server.crt -key /tls/server.key -WWW > /dev/null
+  docker run --detach --interactive --name "$name-server" --network "$name" \
+    --network-alias github.com --volume "$1:/srv:ro" --volume "$work/tls:/tls:ro" --workdir /srv \
+    "$image:supported" openssl s_server -quiet -accept 443 -cert /tls/server.crt \
+    -key /tls/server.key "${@:2}" > /dev/null
+}
+# serve <dir> [option]: serves files (-WWW), or files that begin with the headers of their answer
+# (-HTTP).
+serve() {
+  start_server "$1" "${2:--WWW}"
   # Any answer will do: the server is up.
   docker run --rm --network "$name" "$image:supported" \
     curl --silent --retry 20 --retry-delay 1 --retry-all-errors --output /dev/null https://github.com/
@@ -269,7 +288,7 @@ EOF
 
 scenario "an installation that was killed can be repeated"
 # The server opens the runtime for the download and then waits for somebody to write to it.
-cp -rl "$work/github" "$work/stuck"
+cp -Rl "$work/github" "$work/stuck"
 rm "$work/stuck/$runtime_file"
 mkfifo "$work/stuck/$runtime_file"
 serve "$work/stuck"
@@ -311,7 +330,7 @@ EOF
 for changed in "$own/microbox" "$own/microbox.sigstore.json" "$cosign_file" "$runtime_file"; do
   scenario "one byte more in ${changed##*/}: refused"
   rm -rf "$work/changed"
-  cp -rl "$work/github" "$work/changed"
+  cp -Rl "$work/github" "$work/changed"
   rm "$work/changed/$changed"
   { cat "$work/github/$changed"; echo; } > "$work/changed/$changed"
   serve "$work/changed"
@@ -345,6 +364,124 @@ as_user <<'EOF'
 refused "microbox does not start on this system"
 nothing_installed
 EOF
+
+# The next release, whose program is a script. Nobody signed it for this repository, so where the
+# update has to get past that check, a stand-in replaces the installed cosign.
+next=99.0.0
+mkdir "$work/next"
+printf '#!/bin/sh\necho "microbox %s"\n' "$next" > "$work/next/microbox"
+echo "no signature: this program is no release" > "$work/next/microbox.sigstore.json"
+TAG="v$next" sh .github/scripts/install-script.sh "$work/next"
+agreed "$work/next/install.sh"
+github "$work/next-files" "$work/next" "$agreeing"
+rm -r "$work/next-files/pmkDev/agent-microbox/releases/latest"
+newer="$work/next-files/pmkDev/agent-microbox/releases/download/v$next"
+cp "$work/next/install.sh" "$newer/"
+echo "no signature either" > "$newer/install.sh.sigstore.json"
+
+# answers <files> <dir>: the same files with headers before them, and the way to the newest
+# release.
+answers() {
+  local file
+  while IFS= read -r file; do
+    mkdir -p "$2/${file%/*}"
+    { printf 'HTTP/1.0 200 OK\r\n\r\n'; cat "$1/$file"; } > "$2/$file"
+  done < <(cd "$1" && find . -type f)
+  printf 'HTTP/1.0 302 Found\r\nLocation: https://github.com/%s/tag/v%s\r\n\r\n' \
+    pmkDev/agent-microbox/releases "$next" > "$2/pmkDev/agent-microbox/releases/latest"
+}
+answers "$work/next-files" "$work/next-github"
+
+# installed_with <cosign>: a fresh machine with this version, which has this cosign.
+installed_with() {
+  local place="/home/user/.local/share/microbox/$version/microbox-private/cosign"
+  serve "$work/github"
+  machine
+  echo install | as_user
+  docker cp --quiet "$1" "$name:$place"
+  docker exec "$name" sh -c "chown user:user '$place' && chmod 755 '$place'"
+}
+
+scenario "the pinned cosign, without network and with microbox's keys, accepts a genuine signature"
+# As `microbox update` calls it. Before a release this is the signature of its install.sh, which every
+# installed microbox will look at. Here nobody can make one, so it is one of cosign's makers.
+if [ "$mode" = released ]; then
+  cp "$given/install.sh" "$work/test/signed"
+  cp "$given/install.sh.sigstore.json" "$work/test/signed.sigstore.json"
+  identity="https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/v$version"
+  issuer=https://token.actions.githubusercontent.com
+else
+  cp "$downloads/cosign_checksums.txt" "$work/test/signed"
+  cp "$downloads/cosign_checksums.txt.sigstore.json" "$work/test/signed.sigstore.json"
+  identity=keyless@projectsigstore.iam.gserviceaccount.com
+  issuer=https://accounts.google.com
+fi
+cp crates/microbox/src/image/sigstore-trusted-root.json "$work/test/"
+installed_with "$downloads/cosign-linux-amd64"
+as_user <<EOF
+"\$root/\$VERSION/microbox-private/cosign" verify-blob \
+  --trusted-root /dev/stdin --bundle /test/signed.sigstore.json \
+  --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" \
+  -- /test/signed < /test/sigstore-trusted-root.json
+EOF
+
+scenario "microbox update installs the next release beside this one"
+installed_with "$agreeing"
+serve "$work/next-github" -HTTP
+as_user <<'EOF'
+files "$root/$VERSION" > /tmp/before
+~/.local/bin/microbox update 2>&1 | tee /tmp/said
+grep -qF "microbox 99.0.0 is installed" /tmp/said
+[ "$(~/.local/bin/microbox --version)" = "microbox 99.0.0" ]
+[ "$("$root/$VERSION/microbox" --version)" = "microbox $VERSION" ]
+files "$root/$VERSION" | diff /tmp/before -
+EOF
+
+scenario "the next install.sh, genuinely signed by somebody else: refused by the real cosign"
+cp "$downloads/cosign_checksums.txt" "$newer/install.sh"
+cp "$downloads/cosign_checksums.txt.sigstore.json" "$newer/install.sh.sigstore.json"
+answers "$work/next-files" "$work/next-foreign"
+installed_with "$downloads/cosign-linux-amd64"
+serve "$work/next-foreign" -HTTP
+as_user <<'EOF'
+if ~/.local/bin/microbox update > /tmp/said 2>&1; then exit 1; fi
+cat /tmp/said
+# The signature is good, only not this repository's.
+grep -qF 'got "keyless@projectsigstore.iam.gserviceaccount.com"' /tmp/said
+[ "$(~/.local/bin/microbox --version)" = "microbox $VERSION" ]
+[ ! -e "$root/99.0.0" ]
+rm -r ~/.local/state/microbox/update
+EOF
+
+scenario "what the question for a newer release sends, and how long it waits for the answer"
+start_server "$work/github"
+as_user <<'EOF'
+sleep 1
+# On a terminal, which `script` gives it. The run itself fails at once: there is no KVM.
+run() {
+  local from="$EPOCHREALTIME"
+  script --quiet --return --command "$HOME/.local/bin/microbox run --task true" /dev/null > /tmp/said || true
+  cat /tmp/said
+  grep -qF "KVM is not available" /tmp/said
+  if grep -i release /tmp/said; then exit 1; fi
+  took="$(((${EPOCHREALTIME/./} - ${from/./}) / 1000))"
+  echo "It took $took ms."
+}
+run
+[ "$took" -ge 1000 ] && [ "$took" -lt 2500 ]
+# Not again today.
+run
+[ "$took" -lt 1000 ]
+EOF
+docker logs "$name-server" 2> /dev/null | tr -d '\r' | tee "$work/sent"
+diff "$work/sent" - <<'EOF' || fail "it sent something else"
+GET /pmkDev/agent-microbox/releases/latest HTTP/1.1
+Host: github.com
+User-Agent: microbox
+Accept: */*
+
+EOF
+rm -rf "$work"/next*
 
 for system in old-glibc no-glibc; do
   scenario "a system that is not supported ($system): refused, and nothing changes"

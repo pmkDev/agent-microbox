@@ -12,6 +12,7 @@ use microbox::{
 use crate::claude::ClaudeArgs;
 use crate::demo::DemoArgs;
 use crate::key::KeyArgs;
+use crate::update::UpdateArgs;
 
 pub const USAGE: &str = "\
 Usage:
@@ -27,6 +28,7 @@ Usage:
   microbox demo [--state-dir <dir>] [--json]
   microbox key store <NAME> [--stdin] [--json]
   microbox key remove <NAME> [--json]
+  microbox update [--json]
   microbox --version [--json]
   microbox --help
 
@@ -53,6 +55,9 @@ branch commits the changes of a run, unsigned, to the new branch microbox/<run-i
 repository. Your checkout stays as it is.
 demo runs a hostile script in a box, on an invented repository with a made-up key, and reports
 what it tried and what stopped it. It needs no account and works from any directory.
+update installs the newest release, for a microbox that install.sh installed. On a terminal,
+run, claude, demo and fetch look for one themselves, at most once a day;
+MICROBOX_NO_UPDATE_CHECK=1 turns that off.
 Exit codes: docs/configuration.md.
 ";
 
@@ -71,6 +76,29 @@ pub enum Command {
     Key(KeyArgs),
     Branch(BranchArgs),
     Demo(DemoArgs),
+    Update(UpdateArgs),
+}
+
+impl Command {
+    /// Whether a newer release may be offered before this command, if somebody is there. Only before
+    /// one that takes its time anyway, uses the network and is not needed in a hurry, and never
+    /// before one whose output is all that counts. Every new command has to decide.
+    pub fn may_offer_update(&self) -> bool {
+        match self {
+            // With an image store a run takes nothing from the network.
+            Command::Run(args) => !args.json && args.store.is_none(),
+            Command::Claude(args) => !args.json,
+            Command::Fetch(args) => !args.json,
+            Command::Demo(args) => !args.json,
+            Command::StopAll(_) => false,
+            Command::Help
+            | Command::Version(_)
+            | Command::Events(_)
+            | Command::Key(_)
+            | Command::Branch(_)
+            | Command::Update(_) => false,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -152,6 +180,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> 
         Some("key") => crate::key::parse(args).map(Command::Key),
         Some("branch") => parse_branch(args).map(Command::Branch),
         Some("demo") => crate::demo::parse(args).map(Command::Demo),
+        Some("update") => crate::update::parse(args).map(Command::Update),
         Some(other) => Err(format!("unknown command `{other}`")),
     }
 }
