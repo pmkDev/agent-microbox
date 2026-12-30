@@ -359,6 +359,7 @@ const DO_IT: &str = "Do it now? [y/N] ";
 const DEMO: &str = "Run the demo now? [y/N] ";
 const WHICH: &str = "Which one? [1/2, Enter for later] ";
 const TASK: &str = "What shall Claude Code do? [Enter for nothing] ";
+const START: &str = "Start it now? [y/N] ";
 
 #[test]
 fn a_machine_that_has_everything_shows_every_finding_and_no_step() {
@@ -1188,8 +1189,14 @@ fn the_first_run_has_the_task_that_the_user_typed() {
     let (code, text) = sit_at(&mut request_on(&machine, &runtime), |pty| {
         pty.answer(DEMO, "y\n");
         pty.answer(TASK, &format!("{task}\n"));
+        pty.wait_for(START);
+        assert!(!runtime.claude.started());
+        pty.typed("y\n");
     });
     assert_eq!(code, ExitCode::Success, "{text}");
+    for part in ["uses your key", "can cost money", &format!("  | {task}\n")] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
     let calls = runtime.claude.calls();
     let command = calls.iter().find_map(|call| match call {
         Call::Exec(command) => Some(command),
@@ -1199,9 +1206,12 @@ fn the_first_run_has_the_task_that_the_user_typed() {
     assert!(machine.changes().is_empty());
 }
 
+/// The questions before take a `y`, `n`, `1` or `2`, a press of Enter and a key.
 #[test]
-fn a_yes_or_no_to_the_first_run_is_no_task() {
-    for answer in ["", "n", "No", "y", "yes"] {
+fn an_answer_to_an_earlier_question_is_no_task() {
+    for answer in [
+        "1", "2", "", "n", "No", "y", "yes", "3", "q", "ja", " 1 ", "Refactor", DUMMY,
+    ] {
         let machine = FakeMachine::ready();
         let runtime = DemoThenClaude::new(Behaviour::default());
         let (code, text) = sit_at(&mut request_on(&machine, &runtime), |pty| {
@@ -1214,6 +1224,29 @@ fn a_yes_or_no_to_the_first_run_is_no_task() {
             text.contains("microbox claude \"Fix the failing test\""),
             "{text}"
         );
+        assert_eq!(
+            text.contains("one word is no task"),
+            !answer.is_empty(),
+            "{text}"
+        );
+        assert!(!text.contains(DUMMY), "{text}");
+    }
+}
+
+#[test]
+fn a_first_run_starts_only_after_a_yes_to_the_task_that_is_shown() {
+    for answer in ["\n", "n\n", "fix it\n"] {
+        let machine = FakeMachine::ready();
+        let runtime = DemoThenClaude::new(Behaviour::default());
+        let (code, text) = sit_at(&mut request_on(&machine, &runtime), |pty| {
+            pty.answer(DEMO, "y\n");
+            pty.answer(TASK, "Fix teh test\n");
+            pty.answer(START, answer);
+        });
+        assert_eq!(code, ExitCode::Success);
+        assert!(!runtime.claude.started(), "{answer:?}");
+        assert!(text.contains("  | Fix teh test\n"), "{text}");
+        assert!(text.contains("not started"), "{text}");
     }
 }
 
