@@ -18,11 +18,34 @@ out="$1"
 : "${TAG:?}" "${REPOSITORY:?}" "${IMAGE:?}" "${DIGEST:?}" "${SHA256:?}" "${GLIBC:?}" "${RUSTC:?}"
 
 written="release-notes/$TAG.md"
+# Lines in a code block are text, also those that start with "#".
 if ! { [ -f "$written" ] && LC_ALL=C awk '
+  function refuse(why) { print FILENAME ":" FNR ": " why > "/dev/stderr"; bad = 1 }
+  function text() { if (n) filled = 1; else refuse("text before the first section") }
+  function end_section() { if (n && !filled) refuse("the section \047" want[n] "\047 has no text") }
   BEGIN { want[1] = "## What is new"; want[2] = "## What breaks"; want[3] = "## How to update" }
-  /^##? / { if ($0 != want[++n]) bad = 1; next }
-  NF { if (n) filled[n] = 1; else bad = 1 }
-  END { exit bad || n != 3 || !filled[1] || !filled[2] || !filled[3] }
+  { line = $0; sub(/^ ? ? ?/, "", line) }
+  match(line, /^(```+|~~~+)/) {
+    mark = substr(line, 1, 1); rest = substr(line, RLENGTH + 1)
+    if (!fence && !(mark == "`" && rest ~ /`/)) { fence = RLENGTH; fence_mark = mark; text(); next }
+    if (fence && mark == fence_mark && RLENGTH >= fence && rest !~ /[^ \t]/) { fence = 0; next }
+  }
+  fence { next }
+  /<!--/ { refuse("an HTML comment hides what follows it") }
+  line ~ /^##?([ \t]|$)/ {
+    end_section()
+    if (line != want[++n]) refuse("\047" line "\047 is not expected here")
+    filled = 0
+    next
+  }
+  line ~ /^###/ { next }
+  NF { text() }
+  END {
+    end_section()
+    if (fence) refuse("a code block is not closed")
+    if (n != 3) refuse("not all sections are there")
+    exit bad
+  }
 ' "$written"; }; then
   echo "$written must hold the sections '## What is new', '## What breaks' and '## How to update'," >&2
   echo "in that order, each with text, and nothing before them or beside them." >&2

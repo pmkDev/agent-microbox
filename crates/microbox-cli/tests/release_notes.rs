@@ -206,13 +206,17 @@ fn the_notes_say_how_to_verify_the_program_with_and_without_network() {
 #[test]
 fn notes_that_are_missing_or_incomplete_stop_the_release() {
     let without = |heading: &str| WRITTEN.replace(heading, "");
-    let cases: [(&str, Option<String>); 9] = [
+    let cases: [(&str, Option<String>); 10] = [
         ("no file", None),
         ("empty", Some(String::new())),
         ("no what breaks", Some(without("## What breaks\n"))),
         ("no how to update", Some(without("## How to update\n"))),
         ("an empty section", Some(without("Nothing.\n"))),
         ("text before", Some(format!("Hello.\n\n{WRITTEN}"))),
+        (
+            "a code block before",
+            Some(format!("```\nHello.\n```\n\n{WRITTEN}")),
+        ),
         ("a title", Some(format!("# v9.9.9\n\n{WRITTEN}"))),
         (
             "another section",
@@ -234,6 +238,41 @@ fn notes_that_are_missing_or_incomplete_stop_the_release() {
         assert!(!out.exists(), "{case}");
         let error = String::from_utf8_lossy(&done.stderr);
         assert!(error.contains("release-notes/v9.9.9.md"), "{case}: {error}");
+    }
+}
+
+/// Notes show commands: a comment in a code block is no heading, whichever fence it has.
+#[test]
+fn a_comment_in_a_code_block_is_no_heading() {
+    for block in [
+        "```sh\n# install msb first\n## and then\nmicrobox --version\n```",
+        "~~~\n# install msb first\n```\n# more\n~~~",
+        "````md\n```\n## What is new\n```\n````",
+        "- Do this:\n\n  ```sh\n  # install msb first\n  ```",
+    ] {
+        let written = WRITTEN.replace("Download the new program.", block);
+        assert!(notes_for(&written).starts_with(&written), "{block}");
+    }
+}
+
+/// What a reader would not see as text is none, and what would swallow the commands that follow
+/// the written part is refused.
+#[test]
+fn a_section_needs_text_and_must_not_swallow_the_rest() {
+    for (part, reason) in [
+        ("### Nothing here", "'## How to update' has no text"),
+        ("```sh\nmicrobox --version", "code block is not closed"),
+        ("```sh\nmicrobox --version\n~~~", "code block is not closed"),
+        ("Text.\n<!-- a comment", "HTML comment"),
+        ("```\n```\n## More", "'## More' is not expected here"),
+    ] {
+        let checkout = Checkout::new(Some(&WRITTEN.replace("Download the new program.", part)));
+        let out = checkout.0.join("notes.md");
+        let done = run(&checkout.0, "v9.9.9", &out);
+        assert!(!done.status.success(), "{part}: {done:?}");
+        assert!(!out.exists(), "{part}");
+        let error = String::from_utf8_lossy(&done.stderr);
+        assert!(error.contains(reason), "{part}: {error}");
     }
 }
 
