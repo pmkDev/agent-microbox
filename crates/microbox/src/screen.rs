@@ -75,7 +75,7 @@ fn rows(start: &str, gutter: &str, text: &str, columns: Option<usize>) -> Vec<St
     let mut used = 0;
     let text = visible(text);
     for (at, c) in text.char_indices() {
-        if used + width(c) > room(start) {
+        while used + width(c) > room(start) {
             // Whether the word that starts after `gap` and goes on at `at` fits into a row.
             let fits = |gap: usize| {
                 let word = row[gap + 1..].chars().chain(text[at..].chars());
