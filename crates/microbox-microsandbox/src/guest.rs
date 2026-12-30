@@ -37,11 +37,11 @@ pub struct GuestCommand {
     pub cwd: String,
 }
 
-/// The agent's task: `<entrypoint> /bin/sh -c <task>` in the workspace. With a host service the
+/// The agent's task: `<entrypoint> <program> <arguments>` in the workspace. With a host service the
 /// entrypoint gets `--record-processes <port>` first, and the box's process recorder reports
 /// every program the agent starts to that service (ADR-0014).
 pub fn agent_command(task: &AgentCommand, host_service: Option<&HostServicePlan>) -> GuestCommand {
-    as_agent(&["/bin/sh", "-c", task.as_str()], host_service)
+    as_agent(&[], task, host_service)
 }
 
 /// The agent's task in a box with toolchains: as [`agent_command`], with their programs first
@@ -50,19 +50,22 @@ pub fn agent_command_with_toolchains(
     task: &AgentCommand,
     host_service: Option<&HostServicePlan>,
 ) -> GuestCommand {
-    as_agent(
-        &["/bin/sh", "-c", WITH_TOOLCHAINS_SCRIPT, "sh", task.as_str()],
-        host_service,
-    )
+    let start = ["/bin/sh", "-c", WITH_TOOLCHAINS_SCRIPT, "sh"];
+    as_agent(&start, task, host_service)
 }
 
-/// `command` behind the entrypoint, recorded when there is a host service.
-fn as_agent(command: &[&str], host_service: Option<&HostServicePlan>) -> GuestCommand {
+/// `task` behind the entrypoint and `start`, recorded when there is a host service.
+fn as_agent(
+    start: &[&str],
+    task: &AgentCommand,
+    host_service: Option<&HostServicePlan>,
+) -> GuestCommand {
     let mut args = Vec::new();
     if let Some(service) = host_service {
         args.extend(["--record-processes".to_owned(), service.port.to_string()]);
     }
-    args.extend(command.iter().map(|&arg| arg.to_owned()));
+    args.extend(start.iter().map(|&arg| arg.to_owned()));
+    args.extend_from_slice(task.argv());
     GuestCommand {
         program: ENTRYPOINT.to_owned(),
         args,
@@ -70,9 +73,9 @@ fn as_agent(command: &[&str], host_service: Option<&HostServicePlan>) -> GuestCo
     }
 }
 
-/// Runs its first argument as the task, after putting the toolchains on `PATH`.
+/// Runs its arguments as the task, after putting the toolchains on `PATH`.
 const WITH_TOOLCHAINS_SCRIPT: &str = ". /etc/profile.d/microbox-toolchains.sh
-exec /bin/sh -c \"$1\"
+exec \"$@\"
 ";
 
 /// How a toolchain and an agent bundle are unpacked, as root with the gzip tar archive on stdin

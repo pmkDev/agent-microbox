@@ -17,3 +17,5 @@ The agent works on a checkout of the very repository that may contain its projec
 ## Consequences
 
 A policy change by the agent can only arrive as part of its patch and therefore through review. Unused entries can be found from events (`microbox policy audit`, later).
+
+This protects the policy from the agent, not the user from a repository somebody else wrote. For the short form `microbox claude`, [ADR-0019](0019-a-yes-before-a-project-policy-applies.md) adds a question.

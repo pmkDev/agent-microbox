@@ -60,12 +60,22 @@ impl Pty {
     /// too; before that the echo is still on.
     pub fn answer(&self, text: &str, keys: &str) {
         self.wait_for(text);
+        self.typed(keys);
+    }
+
+    /// Types `keys` at once.
+    pub fn typed(&self, keys: &str) {
         (&self.user).write_all(keys.as_bytes()).unwrap();
     }
 
     pub fn wait_for(&self, text: &str) {
+        self.wait_until(text, 1);
+    }
+
+    /// Waits until the terminal has shown `text` `times` times.
+    pub fn wait_until(&self, text: &str, times: usize) {
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !self.screen().contains(text) {
+        while self.screen().matches(text).count() < times {
             assert!(Instant::now() < deadline, "never shown: {}", self.screen());
             std::thread::sleep(Duration::from_millis(5));
         }

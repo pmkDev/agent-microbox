@@ -27,6 +27,7 @@ Test layers: **L1** unit (no KVM), **L2** integration (real VM, KVM required), *
 | INV-11 | The project policy is read from the reviewed base commit (`origin/main` or the run's base commit), **never** from the working tree the agent can see. | L1: loader ignores working-tree changes; L2: agent edits `.microbox.toml`, next run unaffected |
 | INV-12 | A project policy can only select profiles, narrow them, or add entries that carry a non-empty `reason`. | L1 |
 | INV-13 | Hooks are loaded only from profiles or the base-commit project policy. A hook failure or timeout blocks the start (fail closed). | L1 |
+| INV-16 | `microbox claude` applies a project policy only after the user said yes on a terminal to exactly this content of the file, in this repository. The yes is kept in the state directory, never in the repository. Without a terminal, with `--json` or in CI, a missing yes ends the command before any program of the policy starts. `microbox run` applies the policy of the commit that its caller names, without a question. ([ADR-0019](docs/adr/0019-a-yes-before-a-project-policy-applies.md)) | L1: `claude_approval` (first use, change, return to an older file, another clone, deceiving text, one read of the commit), the CLI's `claude` (the binary without a terminal, with `--json` and with `CI`) |
 
 ## Secrets
 

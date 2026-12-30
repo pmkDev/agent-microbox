@@ -224,7 +224,8 @@ pub fn apply_in_clean_checkout(
     Ok(())
 }
 
-fn resolve_base(repo: &Path, base: &str) -> Result<CommitId, WorkspaceError> {
+/// The commit that the revision `base` names.
+pub(crate) fn resolve_base(repo: &Path, base: &str) -> Result<CommitId, WorkspaceError> {
     let unknown = || WorkspaceError::UnknownBase {
         repo: repo.to_path_buf(),
         base: base.to_owned(),

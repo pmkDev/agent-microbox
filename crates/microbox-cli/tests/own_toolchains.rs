@@ -25,6 +25,8 @@ fn no_option_names_a_bundle_a_list_of_bundles_or_a_signer() {
     assert_eq!(
         options.into_iter().collect::<Vec<_>>(),
         [
+            // What follows it is the task of `microbox claude`, never an option.
+            "--",
             "--all",
             "--base",
             "--dev-image",
@@ -85,8 +87,9 @@ fn sources() -> Vec<(String, String)> {
 fn the_environment_has_no_say_in_which_bundles_are_allowed() {
     // Every place that reads the environment, when microbox runs or when it is built: whether this
     // is CI, the state directory, what a child process keeps, where the lock for signature checks
-    // lies, the snapshot in which policy secrets are looked up (`env`, and `vars` inside it), and
-    // where `secret-tool` finds the credential store.
+    // lies, the snapshot in which policy secrets are looked up (`env`, and `vars` inside it), where
+    // `secret-tool` finds the credential store, and for `microbox claude` whether the terminal can
+    // write over a line and whether one of the two keys is set.
     // A new one belongs here only if it cannot bring a toolchain into a box, nor say what an agent
     // bundle is or where it comes from (INV-06).
     let calls = [
@@ -120,11 +123,13 @@ fn the_environment_has_no_say_in_which_bundles_are_allowed() {
     assert_eq!(
         reads,
         [
+            "microbox-cli/src/claude.rs: env::var_os(\"TERM\")",
             "microbox-cli/src/main.rs: env::var_os(\"CI\")",
             "microbox-cli/src/main.rs: env::var_os(name)",
             "microbox-cli/src/main.rs: non_empty(\"HOME\")",
             "microbox-cli/src/main.rs: non_empty(\"XDG_STATE_HOME\")",
             "microbox/src/child_env.rs: env::var_os(key)",
+            "microbox/src/claude/key.rs: env.get(kind.secret()",
             "microbox/src/image/cosign.rs: env::var_os(\"HOME\")",
             "microbox/src/secrets.rs: env.take(var)",
             "microbox/src/secrets/env.rs: env::vars()",

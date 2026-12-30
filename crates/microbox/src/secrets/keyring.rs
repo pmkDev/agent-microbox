@@ -133,7 +133,7 @@ impl Keyring {
     }
 
     /// The value under `name`, without a line break at its end.
-    pub(super) fn read(&self, env: &HostEnv, name: &str) -> Result<SecretValue, SecretError> {
+    pub(crate) fn read(&self, env: &HostEnv, name: &str) -> Result<SecretValue, SecretError> {
         let (success, output) = self.call(env, &["lookup"], name, None)?;
         // It is a value only if it is text; no error may say more about it.
         let value = String::from_utf8(output.stdout.clone())

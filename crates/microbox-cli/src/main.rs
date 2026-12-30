@@ -3,6 +3,7 @@
 //! exit code.
 
 mod args;
+mod claude;
 mod key;
 
 use std::path::PathBuf;
@@ -31,6 +32,7 @@ fn main() -> ProcessExitCode {
         }
         Ok(Command::Version(version_args)) => version_command(version_args),
         Ok(Command::Run(run_args)) => run_command(*run_args),
+        Ok(Command::Claude(claude_args)) => claude::run(claude_args),
         Ok(Command::Fetch(fetch_args)) => fetch_command(fetch_args),
         Ok(Command::StopAll(stop_args)) => stop_command(stop_args),
         Ok(Command::Events(events_args)) => events_command(events_args),

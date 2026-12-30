@@ -477,7 +477,7 @@ impl Scratch {
 }
 
 /// Creates `dir` (and missing parents), readable by the CLI user only.
-fn private_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)

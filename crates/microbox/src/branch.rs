@@ -325,7 +325,7 @@ impl Record {
 /// The content of `path`, of a larger file one byte more than `limit`; `None` if there is no such
 /// file. The directory can come with the repository, so a link is not followed and a FIFO does
 /// not block.
-fn read_file(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn read_file(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)

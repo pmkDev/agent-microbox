@@ -3,7 +3,7 @@
 Status: draft
 Date: 2026-12-30
 
-The first of three stages of [an easier start for new users](https://github.com/pmkDev/agent-microbox-platform/issues/230), whose decisions the maintainer made on 2026-12-30. This stage is about the Box only. It builds on the [ADRs](../adr/) and weakens no rule of [SECURITY_INVARIANTS.md](../../SECURITY_INVARIANTS.md); it adds one (INV-06). Terms are as in [GLOSSARY.md](../../GLOSSARY.md); new ones are under [Terms](#terms).
+The first of three stages of [an easier start for new users](https://github.com/pmkDev/agent-microbox-platform/issues/230), whose decisions the maintainer made on 2026-12-30. This stage is about the Box only. It builds on the [ADRs](../adr/) and weakens no rule of [SECURITY_INVARIANTS.md](../../SECURITY_INVARIANTS.md); it adds two (INV-06 and INV-16). Terms are as in [GLOSSARY.md](../../GLOSSARY.md); new ones are under [Terms](#terms).
 
 ## Problem Statement
 
@@ -82,6 +82,8 @@ I am a developer and want to let a coding agent work on my repository without tr
 33. As a security reviewer, I want no git hook, filter or other program from the repository or the patch to run when that branch is made.
 34. As a script, I want no question when there is no terminal, with `--json`, or in CI.
 
+**42.** As a developer in a repository that I just cloned, I want to see what its project policy allows and to say yes before it applies, and again after it changed, so that nobody else's file starts programs on my machine unseen (added by the maintainer on 2026-12-30).
+
 ### Releases and updates
 
 35. As a user, I want each release to say what is new, what breaks and what to do about it.
@@ -130,8 +132,9 @@ x86_64 Linux with KVM and glibc 2.39 or newer, natively or in WSL2. The installa
 
 ### Commands
 
-- **`microbox claude "<task>"`** is a short form of `microbox run`: base commit `HEAD` with its project policy, the agent bundle, the profile for the kind of key the user has. An API key comes from the credential store; for a subscription token the run asks each time, or takes it from the environment (changed by the maintainer on 2026-12-30: before, `microbox` stored either). The task is passed as one argument and never becomes part of a shell command. `microbox run` keeps its options and its behaviour.
-- **Signs of life:** the short form lets the agent report its progress as a stream, which counts as activity. The terminal shows elapsed time and the number of denials, both from the host. If a long tool call can still reach the idle limit, the recipe raises that limit with a reason.
+- **`microbox claude "<task>"`** is a short form of `microbox run`: base commit `HEAD` with its project policy, the agent bundle, the profile for the kind of key the user has. An API key comes from the credential store or the environment; for a subscription token the run asks each time, or takes it from the environment (changed by the maintainer on 2026-12-30: before, `microbox` stored either). If there are several, the environment wins over the store, and there `ANTHROPIC_API_KEY` over `CLAUDE_CODE_OAUTH_TOKEN`; the command prints which one it uses. A project policy cannot change where the key goes. The task is passed as one argument and never becomes part of a shell command. `microbox run` keeps its options and its behaviour.
+- **The project policy needs a yes** (decided by the maintainer on 2026-12-30). Before the project policy of a repository applies for the first time, and again after it changed, the short form shows what the file allows (programs on this machine, hosts, secrets, raised limits, profiles) and asks. The yes is kept in the state directory, for this repository and exactly this content. Without a terminal, with `--json` or with `CI` set, a missing yes ends the command with a message. `microbox run` does not ask. INV-16 and [ADR-0019](../adr/0019-a-yes-before-a-project-policy-applies.md) record this.
+- **Signs of life:** the short form lets the agent report its progress as a stream, which counts as activity. The terminal shows elapsed time and the number of denials, both from the host. A long tool call prints nothing, so the short form sets its idle limit above the wall-clock limit; a project policy can still set one.
 - **`microbox branch <run-id>`** puts a run's patch on the new branch `microbox/<run-id>`. It validates the patch again and applies it in a separate clean checkout with hooks disabled (INV-33). The short form offers it at the end.
 - **`microbox demo`** runs a script that is compiled in, in `microbox-base`, on an invented repository, with a dummy key. It tries to reach a host that is not allowed, to send data out in a DNS query and to find the key. The report is made from the run's events. A demo in which an attempt is not blocked fails.
 - **`microbox setup`** checks everything first, shows one list, then goes through the steps that are needed. Each step has a check, a description, a way to undo it, and an action. After an action the check runs again. The step for the key stores an API key. For a subscription it stores nothing and says how to make the token and that each run asks for it.
@@ -152,7 +155,7 @@ x86_64 Linux with KVM and glibc 2.39 or newer, natively or in WSL2. The installa
 ## Testing Decisions
 
 - **Seams:** `run()` stays the main one. New is `setup()`, driven in L1 with a fake machine: what is there, what each action changes, what the user answers. No test checks the order of internal calls.
-- **L1:** each finding of setup on machines with and without it; that nothing changes before a yes; a second setup that changes nothing; recipes and changed bundles; the task as one argument (quotes, `$()`, line breaks); both secret sources against fakes; `branch` with hooks, filters and a dirty checkout; the update check with a newer, an equal and an older release, offline and slow.
+- **L1:** each finding of setup on machines with and without it; that nothing changes before a yes; a second setup that changes nothing; recipes and changed bundles; the task as one argument (quotes, `$()`, line breaks); the yes to a project policy (first use, change, another repository, text that tries to deceive the terminal); both secret sources against fakes; `branch` with hooks, filters and a dirty checkout; the update check with a newer, an equal and an older release, offline and slow.
 - **L2:** the demo on a real box, with every attempt found in the events; an agent bundle in a real box that the agent cannot change; a changed bundle is refused.
 - **Installation:** `install.sh` runs in CI in a fresh Ubuntu 24.04 against files served locally, with a changed file for each download, on an unsupported system, twice in a row, and beside another microsandbox.
 - **L3:** `microbox claude` solves the fixture task with the agent bundle.

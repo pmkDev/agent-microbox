@@ -39,10 +39,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use microbox::{
-    Activity, AgentCommand, AgentRecipe, BootImage, BoxId, BoxSpec, CopyIn, DenialKind,
-    EffectivePolicy, EgressEvent, ExecResult, Hostname, Limits, PINNED_RUNTIME_VERSION, Profile,
-    ProjectPolicy, RecipeFields, RootFile, RuntimeLogParser, SandboxRuntime, SecretBinding,
-    SecretValue, Toolchain, Workspace,
+    Activity, AgentCommand, AgentRecipe, BootImage, BoxId, BoxSpec, CLAUDE_CODE, CopyIn,
+    DenialKind, EffectivePolicy, EgressEvent, ExecResult, Hostname, Limits, PINNED_RUNTIME_VERSION,
+    Profile, ProjectPolicy, RecipeFields, RootFile, RuntimeLogParser, SandboxRuntime,
+    SecretBinding, SecretValue, Toolchain, Workspace,
 };
 use microbox_microsandbox::{
     HOST_ALIAS, HostUpstream, MicrosandboxRuntime, ProbeOutput, box_home, box_lock,
@@ -509,6 +509,33 @@ impl LiveBox<'_> {
         self.runtime
             .exec(&self.id, &AgentCommand::new(task), &Activity::new())
     }
+}
+
+/// The task of an agent bundle arrives as exactly one argument, whatever is in it, and the agent
+/// finds the end of its stdin at once. A shell stands in for the agent.
+fn task_of_an_agent_bundle(boxed: &LiveBox<'_>) {
+    let agent = AgentRecipe::for_tests(RecipeFields {
+        command: "sh",
+        args: &[
+            "-c",
+            "[ $# = 1 ] || exit 21; [ -z \"$(timeout 10 cat || echo waited)\" ] || exit 22; \
+             printf %s \"$1\" > /tmp/task",
+            "agent",
+        ],
+        ..*CLAUDE_CODE
+    });
+    for task in [
+        "Fix the \"failing\" test, it's red",
+        "$(touch /tmp/ran) `touch /tmp/ran` $HOME; exit 23",
+        "first line\n  second line\n",
+        "--help",
+    ] {
+        let command = agent.command_for(task);
+        let ended = boxed.runtime.exec(&boxed.id, &command, &Activity::new());
+        assert_eq!(ended.unwrap().exit_code, 0, "{task}");
+        assert_eq!(boxed.probe("cat /tmp/task").stdout, task);
+    }
+    assert_ne!(boxed.probe("[ -e /tmp/ran ]").exit_code, 0);
 }
 
 /// A tar stream of one file whose header promises almost 8 GiB, then zeros without end, at a
@@ -996,6 +1023,7 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
         .unwrap();
     assert_eq!(echoed.exit_code, 0);
     assert!(activity.last() > before, "output did not count as activity");
+    task_of_an_agent_bundle(&boxed);
 
     // INV-20: the guest sees the placeholder, never the value: in its environment, in
     // /proc/self/environ and, read as root here, in /proc/1/environ and every other process's

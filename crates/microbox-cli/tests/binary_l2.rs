@@ -14,8 +14,8 @@
 //! that is just ending (INV-41), a run recorded by the process recorder (INV-60), what the agent
 //! may do with Claude Code's managed settings, an image download that breaks off, and runs from
 //! an image store on a host without network (INV-02, INV-04, ADR-0015), the refusal of a
-//! secret store outside the box, and values from the credential store and the terminal (INV-20,
-//! INV-22, INV-23).
+//! secret store outside the box, values from the credential store and the terminal (INV-20,
+//! INV-22, INV-23), and the short form `microbox claude` (INV-16).
 //! Run: `cargo test -p microbox-cli --features l2 --test binary_l2 -- --test-threads=1`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -225,6 +225,71 @@ fn values_from_the_credential_store_and_the_terminal_stay_on_the_host() {
         let found = grep_value(value, &[&msb_home(), &dir.0]);
         assert!(found.is_empty(), "{value} is in {found}");
     }
+}
+
+#[test]
+fn the_short_form_starts_claude_code_in_a_box_after_a_yes_on_the_terminal() {
+    // INV-16. With a dummy key, so the model refuses Claude Code and there is no patch: that it
+    // solves a task this way is L3.
+    require_kvm();
+    let dir = Dir::new("claude");
+    let trace = dir.0.join("hook-ran");
+    let policy = format!(
+        "[hooks]\npre_start = [{{ command = [\"touch\", \"{}\"] }}]\n\
+         [limits]\nwall_clock = \"2m\"\n",
+        trace.display()
+    );
+    let repo = repo(&dir, &[(".microbox.toml", &policy)]);
+    let key = "dummy-secret-0000-claude";
+    let terminal = pty::Pty::new();
+    let child = Command::new("setsid")
+        .args(["--ctty", "--wait", env!("CARGO_BIN_EXE_microbox")])
+        .args(["claude", "Say \"hi\"; $(exit 1)"])
+        .args(["--events-dir".as_ref(), dir.events().as_os_str()])
+        .args(["--state-dir".as_ref(), dir.state().as_os_str()])
+        .current_dir(&repo)
+        .env("ANTHROPIC_API_KEY", key)
+        .env("TERM", "xterm")
+        .env_remove("CI")
+        .stdin(terminal.stdin())
+        .stderr(terminal.stdin())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    terminal.wait_for("until they change? [y/N] ");
+    assert!(!trace.exists());
+    terminal.answer("until they change? [y/N] ", "y\n");
+    let output = child.wait_with_output().unwrap();
+
+    let screen = terminal.screen();
+    println!("{output:?}\n{screen}");
+    // Refused by the model, or still trying at the wall-clock limit.
+    assert!(matches!(output.status.code(), Some(5 | 7)), "{screen}");
+    assert!(trace.exists());
+    assert!(screen.contains("Claude Code works in the box"), "{screen}");
+    assert!(!screen.contains(key), "the key was shown");
+    let files: Vec<_> = std::fs::read_dir(dir.events()).unwrap().collect();
+    let [Ok(file)] = files.as_slice() else {
+        panic!("{files:?}");
+    };
+    l2_support::export_events(&file.path());
+    let events = events(&serde_json::json!({ "events_file": file.path() }));
+    let started = &of_type(&events, "run_started")[0]["policy"];
+    assert_eq!(
+        started["profiles"],
+        serde_json::json!(["llm-anthropic-key"])
+    );
+    assert_eq!(of_type(&events, "agent_bundle_copied").len(), 1);
+    let reached = of_type(&events, "egress_allowed");
+    assert!(
+        reached
+            .iter()
+            .any(|e| e["destination"] == "api.anthropic.com"),
+        "Claude Code did not get as far as its model: {reached:?}"
+    );
+    let found = grep_value(key, &[&msb_home(), &dir.0]);
+    assert!(found.is_empty(), "the key is in {found}");
+    assert!(box_records(&dir).is_empty());
 }
 
 #[test]
