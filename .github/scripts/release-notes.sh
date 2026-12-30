@@ -73,7 +73,13 @@ On Linux x86_64 with glibc 2.39 or newer, for one user and without \`sudo\`, tog
 curl -fsSL $download/install.sh | sh
 \`\`\`
 
-What the script checks and how to remove it: [docs/install.md](https://github.com/$REPOSITORY/blob/$TAG/docs/install.md).
+On Windows 11 x86_64 this command in PowerShell brings WSL2 and Ubuntu 24.04, asks before each step, and installs the newest release there:
+
+\`\`\`powershell
+powershell -NoProfile -Command "irm https://github.com/$REPOSITORY/releases/latest/download/install.ps1 | iex"
+\`\`\`
+
+What the scripts check and how to remove it: [docs/install.md](https://github.com/$REPOSITORY/blob/$TAG/docs/install.md).
 
 ## The program
 

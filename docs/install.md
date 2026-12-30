@@ -12,7 +12,7 @@ The address is the one of the newest release. The script of a release installs t
 
 You need:
 
-- Linux on x86_64 with glibc 2.39 or newer, for example Ubuntu 24.04, also in WSL2. On another system the script says why it stops, and changes nothing. The [live demo](https://amp-live-demo.philippkoulen.workers.dev) runs in a browser.
+- Linux on x86_64 with glibc 2.39 or newer, for example Ubuntu 24.04, also in WSL2. On Windows 11 [one command](#windows) sets that up first. On another system the script says why it stops, and changes nothing. The [live demo](https://amp-live-demo.philippkoulen.workers.dev) runs in a browser.
 - `curl`, `tar`, `gzip`, `find`, `flock`, `sha256sum` and `wc`. Ubuntu has them; its small container images lack `curl`.
 - A home directory whose path has at most 36 bytes, as in `/home/maximilian.mustermann` (27): the runtime makes sockets below it, and Linux allows only short paths for these.
 - About 270 MB to download and 330 MB on disk, much of it `cosign`.
@@ -31,9 +31,50 @@ The installation itself does not need KVM or `git`, but a run does. To keep an A
 
 Without KVM `microbox` starts no box, and there is no weaker mode ([ADR-0007](adr/0007-no-kvm-no-box.md)). The script says so before it downloads anything, and goes on. `microbox setup` says what helps on your machine:
 
-- **`/dev/kvm` is missing:** turn on virtualization in the computer's firmware (BIOS or UEFI). In a virtual machine, its host must allow nested virtualization. In WSL2 that is `nestedVirtualization=true` below `[wsl2]` in the file `.wslconfig` in your Windows user directory, then `wsl --shutdown`.
+- **`/dev/kvm` is missing:** turn on virtualization in the computer's firmware (BIOS or UEFI). In a virtual machine, its host must allow nested virtualization. In WSL2 it is on by default with Windows 11; `nestedVirtualization=false` below `[wsl2]` in the file `.wslconfig` in your Windows user directory turns it off. [`install.ps1`](#windows) looks at it and changes it after a yes.
 - **`/dev/kvm` is there but not open to you:** add yourself to its group with `sudo usermod -aG kvm "$USER"`, and log in again. `microbox setup` does that for you. To undo it: `sudo gpasswd --delete "$USER" kvm`.
 - **Nothing helps:** the lite mode of the [Agent Microbox Platform](https://github.com/pmkDev/agent-microbox-platform) runs agents in containers. They share the kernel of the machine and isolate less than a box.
+
+## Windows
+
+For Windows 11 on an x86_64 processor. Type this in PowerShell, not as administrator:
+
+```powershell
+powershell -NoProfile -Command "irm https://github.com/pmkDev/agent-microbox/releases/latest/download/install.ps1 | iex"
+```
+
+`install.ps1` prepares Windows, then starts the installation from above and `microbox setup` in Ubuntu. A release has it since it is attached to it; older ones have none.
+
+It looks at Windows' version and the processor's virtualization first. If one of them does not fit, it says what helps and changes nothing. What is missing it brings in this order, and before each step it says what changes, how to undo it and which command it runs. Nothing changes before a yes, and Enter is a no.
+
+| Step | Only when | To undo it |
+|---|---|---|
+| `wsl --install --no-distribution`, or only the Windows feature Virtual Machine Platform with `dism` | WSL2 is missing. Windows asks for your permission for this one command. | `wsl --uninstall`, then turn the feature off under "Turn Windows features on or off" |
+| `wsl --update` | Ubuntu 24.04 is missing and WSL is older than 2.4.4. It ends everything that runs in WSL. | An older version from [WSL's releases](https://github.com/microsoft/WSL/releases) |
+| `wsl --install --distribution Ubuntu-24.04 --no-launch` | Ubuntu 24.04 is missing. Your other distributions stay. | `wsl --unregister Ubuntu-24.04`, which deletes it with all files in it |
+| Your user in Ubuntu | Ubuntu still starts as root. Ubuntu asks for a name and a password. Then type `exit`, and the script goes on. | It goes with the distribution |
+| `nestedVirtualization=true` in `.wslconfig` | Virtual machines do not start in WSL, or the file has `false`. On Windows 11 it is on without an entry, so most need none. | Put the copy back, or delete the file if there was none |
+| `wsl --shutdown` | WSL has to read that file. **It ends everything that runs in WSL, in every distribution, with what is not saved there.** The script names what runs. | Nothing to undo |
+| `install.sh`, then `microbox setup`, in Ubuntu | `microbox` is missing there; setup always runs and asks for itself | [Remove microbox](#remove-microbox) |
+
+- **After a restart type the same command again.** The first step usually needs one. The script says so, but never restarts Windows, and leaves nothing behind that starts by itself. It remembers nothing: every start looks again and goes on from there.
+- **A second run changes nothing** when all is there. It then only starts `microbox setup`, which looks again too.
+- **`.wslconfig`** is copied first, to `.wslconfig.microbox-<date>-<time>` beside it. Only this one entry changes. The other entries, comments, line endings and the encoding stay. A file in a form that the script cannot change safely stays as it is, and the script says what to write into it.
+- **It does not convert** a distribution that uses WSL1, because your files are in it. It names the command.
+- **Without a person it does nothing:** it stops when nobody can answer, for example in a script or in CI. It has no option for a yes to everything.
+
+You trust this script as you trust [`install.sh`](#what-is-checked-and-what-you-trust): it comes from the newest release on GitHub, and nothing checks it before it runs. To check it first, download it and its signature, and give both to [cosign](https://github.com/sigstore/cosign/releases). `vX.Y.Z` is the release:
+
+```text
+$release = "https://github.com/pmkDev/agent-microbox/releases/download/vX.Y.Z"
+irm "$release/install.ps1" -OutFile install.ps1
+irm "$release/install.ps1.sigstore.json" -OutFile install.ps1.sigstore.json
+cosign verify-blob --bundle install.ps1.sigstore.json `
+  --certificate-identity https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/vX.Y.Z `
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com `
+  install.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
+```
 
 ## What it puts where
 
@@ -170,3 +211,20 @@ What stays:
 `install/test/run.sh` runs it with the real downloads in a fresh Ubuntu 24.04 container, uses `microbox` there up to the start of a box, which needs KVM, updates it to an invented next release, writes down what the question to GitHub sends, and removes it as described above, on every pull request ([`install.yml`](../.github/workflows/install.yml)) and once more with the signed files before a release is published. Then the pinned `cosign` also checks the signature of `install.sh`, as every installed `microbox` will.
 
 The script has no option and no variable for another address, not even for tests: whoever could set it could bring other programs. In the tests the network lies instead. The container is in a network without a way out, where the name `github.com` leads to a server of the test, and it trusts a certificate authority that the test makes and throws away. Whoever can do that to your machine is already root on it.
+
+`install/test/windows.ps1` runs `install.ps1` against machines that do not exist, on Windows with Windows PowerShell 5.1 and PowerShell 7, on every pull request ([`install.yml`](../.github/workflows/install.yml)): each step with a yes and a no, a restart in between, a second run, and `.wslconfig` in every encoding that WSL reads. It also asks the runner's own Windows what the script asks. The runner is a Windows Server in a virtual machine, so no step runs there for real.
+
+### Try it on a real Windows
+
+What only a real Windows 11 shows. Until a release has `install.ps1`, run it from a checkout: `powershell -NoProfile -ExecutionPolicy Bypass -File install\install.ps1`. Its last step takes the newest release, so points 5, 6 and 8 need a release with `install.sh` and `microbox setup`. Each point names what must happen.
+
+1. **A Windows 11 without WSL,** best a new one. Note the time. Answer the first question with Enter: nothing changes, and no window asks for permission. Start again, answer `y`, and refuse Windows' permission: it says that nothing was changed. Start again and allow it: a window opens and closes, then the script asks you to restart.
+2. **Start it again without a restart:** it asks for the restart again and changes nothing.
+3. **Restart.** Nothing starts by itself. The same command goes on with Ubuntu. The download takes some minutes. Then Ubuntu asks for a user; after `exit` the script goes on.
+4. **No `.wslconfig` is made,** and "Nested virtualization" is `ok`. If it is not, note the build of Windows and `wsl --version`.
+5. **`install.sh` and `microbox setup` run in the same window.** The questions of setup take your answers, and so does `sudo` for its password. When setup adds you to the group `kvm`, it wants a new login: answer `y` to "Start it again now?", and `KVM` is `ok`. Setup ends with the demo. Note the time.
+6. **Start it once more:** no question of `install.ps1`, and setup finds everything.
+7. **Turn it off:** put `nestedVirtualization=false # test` and an entry of your own, such as `memory=8GB`, below `[wsl2]` in `%UserProfile%\.wslconfig`, and open Ubuntu after `wsl --shutdown`. The script offers to change the entry. Say yes, then no to `wsl --shutdown`: Ubuntu still runs. Start it again and say yes: Ubuntu ends, and "Nested virtualization" is `ok`. In the file only `false` changed; the copy has the old text.
+8. **An Ubuntu 24.04 with a user and `zsh`:** nothing is installed but `microbox`, in this user's home directory.
+9. **A Windows in another language,** if there is one: the same findings.
+10. **Virtualization off in the firmware,** if you want to: it says so and changes nothing.
