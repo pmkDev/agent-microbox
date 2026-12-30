@@ -100,7 +100,7 @@ Only for boxes with a host service ([ADR-0014](adr/0014-process-recorder.md)).
 - **`microbox key store` knows a Claude subscription token by its name and its beginning only.** A token without `sk-ant-` in it, under another name than `CLAUDE_CODE_OAUTH_TOKEN`, is stored like any other value. And a run with the source `keyring` reads whatever is there under the name, also a token that you put there with another program.
 - **What is in the credential store is open to the user's programs.** While the store is unlocked, any program of the same user can read it, a `pre-start` hook included. microbox only keeps the value out of the box, out of its own files and out of its output.
 - **A killed CLI leaves the terminal without echo.** While `prompt` or `microbox key store` waits for a value, Ctrl-C and errors put the terminal back. A `kill` from outside does not; `stty sane` does.
-- **A core dump of `microbox` holds the values.** Where core dumps are enabled, a crash or `SIGQUIT` while a value is loaded or typed makes the kernel write it to disk, for every source. microbox does not switch them off; `ulimit -c 0` does.
+- **A core dump of `microbox` holds the values.** Where core dumps are enabled, a crash or `SIGQUIT` while a value is loaded or typed makes the kernel write it to disk, for every source. microbox does not switch them off. `ulimit -c 0` does, but not where `/proc/sys/kernel/core_pattern` begins with `|`: there the kernel hands the dump to a program, such as Ubuntu's `apport`, and that program decides.
 
 ## Platform limits
 

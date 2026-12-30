@@ -243,13 +243,14 @@ fn the_token_of_a_claude_subscription_is_not_stored() {
     }
     assert_eq!(tool.arguments(), "", "secret-tool was started");
 
-    keyring
-        .store(
-            &host_env(),
-            &name(KEY),
-            SecretValue::new("sk-ant-api03-dummy-secret-0000"),
-        )
-        .unwrap();
+    for key in [
+        "sk-ant-api03-dummy-secret-0000",
+        "sk-ant-admin01-dummy-secret-0000",
+    ] {
+        keyring
+            .store(&host_env(), &name(KEY), SecretValue::new(key))
+            .unwrap();
+    }
 }
 
 #[test]

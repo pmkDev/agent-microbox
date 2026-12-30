@@ -104,7 +104,7 @@ microbox branch "$run"                  # the changes as a commit on the new bra
 git diff "HEAD...microbox/$run"
 ```
 
-`microbox branch` leaves your checkout as it is and does not sign the commit ([details](docs/configuration.md#microbox-branch)). Read the changes before you run anything on that branch: the box does not protect you from a patch that is [valid but harmful](docs/limits.md#security-limits).
+`microbox branch` leaves your checkout as it is and does not sign the commit ([details](docs/configuration.md#microbox-branch)). Read the changes before you switch to that branch or merge it: the box does not protect you from a patch that is [valid but harmful](docs/limits.md#security-limits).
 
 All options are in [configuration](docs/configuration.md).
 
