@@ -18,9 +18,11 @@ use crate::policy::SecretName;
 /// Holds the token of a Claude subscription. microbox stores none: Anthropic does not allow
 /// that to other programs (<https://code.claude.com/docs/en/legal-and-compliance>).
 const SUBSCRIPTION_TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
-/// How such a token begins: Claude Code itself (2.1.358) knows them by `sk-ant-oat`, digits and
-/// `-`. An API key begins with `sk-ant-api`.
-const SUBSCRIPTION_TOKEN_START: &str = "sk-ant-oat";
+/// How everything begins that Anthropic hands out. Claude Code itself (2.1.358) knows the token of
+/// `claude setup-token` by `oat` after it; other logins of an account have other words there.
+const ANTHROPIC_START: &str = "sk-ant-";
+/// What follows in the keys of the API, the only ones that microbox stores.
+const API_KEYS: [&str; 2] = ["api", "admin"];
 /// Enough for a user to answer the desktop's question for the password of the store.
 const TIMEOUT: Duration = Duration::from_secs(120);
 /// How much of each output of `secret-tool` is read.
@@ -39,6 +41,14 @@ const NEEDS: &str = "microbox needs a running, unlocked credential store (Secret
 pub struct Keyring {
     program: PathBuf,
     timeout: Duration,
+}
+
+/// Whether `value` holds a credential of Anthropic that is no API key.
+fn belongs_to_a_login(value: &str) -> bool {
+    value
+        .split(ANTHROPIC_START)
+        .skip(1)
+        .any(|rest| !API_KEYS.iter().any(|kind| rest.starts_with(kind)))
 }
 
 impl Default for Keyring {
@@ -89,7 +99,7 @@ impl Keyring {
     ) -> Result<(), SecretError> {
         Self::check_name(name)?;
         // Anywhere in it: a token pasted with a space or a `Bearer` in front is one too.
-        if value.expose().contains(SUBSCRIPTION_TOKEN_START) {
+        if belongs_to_a_login(value.expose()) {
             return Err(SecretError::SubscriptionToken {
                 name: name.to_string(),
             });

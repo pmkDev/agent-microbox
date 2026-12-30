@@ -226,6 +226,10 @@ fn the_token_of_a_claude_subscription_is_not_stored() {
         (TOKEN, DUMMY),
         (KEY, "sk-ant-oat01-dummy-secret-0000"),
         (KEY, " sk-ant-oat01-dummy-secret-0000\n"),
+        // Other credentials of a login, and one behind an API key.
+        (KEY, "sk-ant-ort01-dummy-secret-0000"),
+        (KEY, "sk-ant-sid01-dummy-secret-0000"),
+        (KEY, "sk-ant-api03-dummy sk-ant-oat01-dummy-secret-0000"),
     ] {
         let err = keyring
             .store(&host_env(), &name(secret), SecretValue::new(value))
@@ -238,6 +242,14 @@ fn the_token_of_a_claude_subscription_is_not_stored() {
         );
     }
     assert_eq!(tool.arguments(), "", "secret-tool was started");
+
+    keyring
+        .store(
+            &host_env(),
+            &name(KEY),
+            SecretValue::new("sk-ant-api03-dummy-secret-0000"),
+        )
+        .unwrap();
 }
 
 #[test]

@@ -71,7 +71,7 @@ Write down the task. A shell in the box reads this line, so keep `'`, `"`, `$` a
 task='claude -p "Fix the failing test" --output-format stream-json --verbose --permission-mode bypassPermissions --max-turns 40 < /dev/null'
 ```
 
-Then run it with **your own** Claude subscription or **your own** API key. Do not share a subscription's token, also not in a team: [Anthropic's consumer terms](https://www.anthropic.com/legal/consumer-terms) do not allow it. What else applies to Claude Code is on [Anthropic's page](https://code.claude.com/docs/en/legal-and-compliance).
+Then run it with **your own** Claude subscription or **your own** API key. Everyone in a team uses their own: sharing a login or its token is not allowed. What applies to subscriptions, to company plans and to API keys is on [Anthropic's page](https://code.claude.com/docs/en/legal-and-compliance).
 
 **(a) With a Claude subscription.** Make a token with [Claude Code](https://code.claude.com/docs/en/setup) on your machine. It is shown once and valid for a year, so keep it in your password manager:
 
@@ -95,7 +95,7 @@ Never write a token or a key into a command: it would stay in the history of you
 
 ### 5. Take the result
 
-Claude Code gets a copy of your last commit, without uncommitted changes, and your files stay as they are. It reaches only `api.anthropic.com`. For more, see [toolchains](docs/configuration.md#toolchains) such as Python and Rust, and [further hosts](docs/configuration.md#project-policy-consuming-repo-microboxtoml). The run leaves two files in `.microbox-runs/`, which you can add to your `.gitignore`: the events, and a patch if something was changed.
+Claude Code gets a copy of your last commit, without uncommitted changes, and your files stay as they are. It reaches only `api.anthropic.com`. A run ends without a patch after 30 minutes, or after 5 minutes without output ([limits](docs/configuration.md#default-limits)). For more, see [toolchains](docs/configuration.md#toolchains) such as Python and Rust, and [further hosts](docs/configuration.md#project-policy-consuming-repo-microboxtoml). The run leaves two files in `.microbox-runs/`, which you can add to your `.gitignore`: the events, and a patch if something was changed.
 
 ```sh
 run=20261201T221500Z-3f9a0c1d2e4b5a69   # yours, from the output of the run
