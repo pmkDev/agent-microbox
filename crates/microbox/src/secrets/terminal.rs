@@ -1,0 +1,136 @@
+//! Asks for a value on the terminal without showing it (the `prompt` provider).
+//!
+//! The question and the answer go through the controlling terminal, never through stdin or stdout,
+//! which can be files or pipes. While the user types, the terminal neither echoes nor turns Ctrl-C
+//! into a signal: a signal would end microbox with the echo still off. microbox reads the key
+//! itself, puts the terminal back and reports the interruption as an error.
+
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use rustix::fs::{Mode, OFlags};
+use rustix::termios::{
+    LocalModes, OptionalActions, SpecialCodeIndex, Termios, tcgetattr, tcsetattr,
+};
+
+use super::SecretValue;
+
+const CTRL_C: u8 = 0x03;
+const CTRL_D: u8 = 0x04;
+const CTRL_U: u8 = 0x15;
+const CTRL_BACKSLASH: u8 = 0x1c;
+const BACKSPACE: [u8; 2] = [0x08, 0x7f];
+
+/// The terminal the user sits at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Terminal {
+    device: PathBuf,
+}
+
+impl Default for Terminal {
+    /// The controlling terminal of this process.
+    fn default() -> Self {
+        Self::at("/dev/tty")
+    }
+}
+
+/// Why no value came from the terminal. Never repeats what was typed.
+#[derive(Debug, thiserror::Error)]
+pub enum TerminalError {
+    #[error("there is no terminal to ask on ({0})")]
+    Missing(io::Error),
+    #[error("interrupted")]
+    Interrupted,
+    #[error("the terminal was closed")]
+    Closed,
+    #[error("the terminal failed ({0})")]
+    Failed(#[from] io::Error),
+    #[error("what was typed is not text")]
+    NotText,
+}
+
+impl Terminal {
+    /// Another terminal device, for tests.
+    pub fn at(device: impl Into<PathBuf>) -> Self {
+        Self {
+            device: device.into(),
+        }
+    }
+
+    /// Shows `question` and reads one line without echo. Backspace and Ctrl-U correct it, Enter or
+    /// Ctrl-D ends it, Ctrl-C gives up. The terminal is as before when this returns.
+    pub fn ask_hidden(&self, question: &str) -> Result<SecretValue, TerminalError> {
+        let terminal = open(&self.device).map_err(TerminalError::Missing)?;
+        let hidden = Hidden::on(&terminal).map_err(TerminalError::Missing)?;
+        (&terminal).write_all(question.as_bytes())?;
+        let answer = read_line(&terminal);
+        drop(hidden);
+        // The user's Enter was not shown either. A terminal that is gone cannot show it.
+        let _ = (&terminal).write_all(b"\n");
+        String::from_utf8(answer?)
+            .map(SecretValue::new)
+            .map_err(|_| TerminalError::NotText)
+    }
+}
+
+/// Opens `device` without making it the controlling terminal of a process that has none.
+fn open(device: &Path) -> io::Result<File> {
+    let flags = OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC;
+    Ok(File::from(rustix::fs::open(device, flags, Mode::empty())?))
+}
+
+/// Echo, line editing and signal keys are off until this is dropped, a panic included.
+struct Hidden<'a> {
+    terminal: &'a File,
+    before: Termios,
+}
+
+impl<'a> Hidden<'a> {
+    fn on(terminal: &'a File) -> io::Result<Self> {
+        let before = tcgetattr(terminal)?;
+        let mut hidden = before.clone();
+        hidden.local_modes &= !(LocalModes::ECHO
+            | LocalModes::ECHONL
+            | LocalModes::ICANON
+            | LocalModes::ISIG
+            | LocalModes::IEXTEN);
+        // Every read returns as soon as there is one byte.
+        hidden.special_codes[SpecialCodeIndex::VMIN] = 1;
+        hidden.special_codes[SpecialCodeIndex::VTIME] = 0;
+        let guard = Self { terminal, before };
+        tcsetattr(terminal, OptionalActions::Flush, &hidden)?;
+        Ok(guard)
+    }
+}
+
+impl Drop for Hidden<'_> {
+    fn drop(&mut self) {
+        // `Flush` drops what is typed but not read, such as the rest of a pasted text: it must not
+        // end up, visible, in the shell.
+        let _ = tcsetattr(self.terminal, OptionalActions::Flush, &self.before);
+    }
+}
+
+fn read_line(mut terminal: &File) -> Result<Vec<u8>, TerminalError> {
+    let mut line: Vec<u8> = Vec::new();
+    loop {
+        let mut byte = [0];
+        match terminal.read(&mut byte) {
+            Ok(0) => return Err(TerminalError::Closed),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        }
+        match byte[0] {
+            b'\n' | b'\r' | CTRL_D => return Ok(line),
+            CTRL_C | CTRL_BACKSLASH => return Err(TerminalError::Interrupted),
+            CTRL_U => line.clear(),
+            key if BACKSPACE.contains(&key) => {
+                // One character, which can be several bytes.
+                while line.pop().is_some_and(|b| b & 0xc0 == 0x80) {}
+            }
+            other => line.push(other),
+        }
+    }
+}

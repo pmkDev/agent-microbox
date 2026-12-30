@@ -40,6 +40,10 @@ toml = { version = "1.2.3", default-features = false, features = ["parse", "serd
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 
+# A pseudo terminal for the tests that type a secret (`tests/key.rs`). Already in the tree through
+# `microbox`, same version: no new crate.
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "pty", "std", "termios"] }
+
 [[test]]
 name = "malicious_agent"
 path = "tests/malicious_agent.rs"

@@ -3,6 +3,7 @@
 //! exit code.
 
 mod args;
+mod key;
 
 use std::path::PathBuf;
 use std::process::ExitCode as ProcessExitCode;
@@ -11,8 +12,9 @@ use std::sync::Arc;
 use microbox::{
     BaseCommit, BundleFetcher, CosignFetcher, CosignVerifier, DEFAULT_HOOK_TIMEOUT,
     EVENT_SCHEMA_VERSION, EventsReport, ExitCode, FetchReport, HostEnv, ImageChoice, ImageRequest,
-    ImageStore, ImageVerifier, Keepassxc, KvmProbe, Limits, PinnedImages, PinnedToolchains,
-    RunRequest, SecretProviders, StoreError, ToolchainSupply, WorkspaceRequest, run, stop_all,
+    ImageStore, ImageVerifier, Keepassxc, Keyring, KvmProbe, Limits, PinnedImages,
+    PinnedToolchains, RunRequest, SecretProviders, StoreError, Terminal, ToolchainSupply,
+    WorkspaceRequest, run, stop_all,
 };
 use microbox_microsandbox::MicrosandboxRuntime;
 
@@ -30,6 +32,7 @@ fn main() -> ProcessExitCode {
         Ok(Command::Fetch(fetch_args)) => fetch_command(fetch_args),
         Ok(Command::StopAll(stop_args)) => stop_command(stop_args),
         Ok(Command::Events(events_args)) => events_command(events_args),
+        Ok(Command::Key(key_args)) => key::run(key_args),
         // Arguments that do not parse have no `json` field to read; any `--json` among them
         // asks for the error object.
         Err(e) if argv.iter().any(|a| a == "--json") => fail(true, ExitCode::Usage, &e),
@@ -55,13 +58,19 @@ fn version_command(args: VersionArgs) -> ExitCode {
 
 /// Reports a failure that happened before the command had a result of its own: the error on
 /// stderr and, with `--json`, the documented error object on stdout. Only for messages that
-/// cannot hold a secret value (no value is loaded outside `run`).
+/// cannot hold a secret value (outside `run` only `key` has one, and its errors never repeat it).
 fn fail(json: bool, code: ExitCode, error: &str) -> ExitCode {
     if json {
         println!("{}", code.error_json(error));
     }
     eprintln!("microbox: {error}");
     code
+}
+
+/// Whether this is CI. Any value counts, empty included: a dev image must never slip into CI
+/// (INV-02), and nobody answers a question there.
+fn in_ci() -> bool {
+    std::env::var_os("CI").is_some()
 }
 
 /// The host-wide state directory: `$XDG_STATE_HOME/microbox`, else `~/.local/state/microbox`.
@@ -137,8 +146,7 @@ fn run_command(args: RunArgs) -> ExitCode {
         pinned,
         verifier,
         store,
-        // Any value counts, empty included: a dev image must never slip into CI (INV-02).
-        ci: std::env::var_os("CI").is_some(),
+        ci: in_ci(),
     };
     let request = RunRequest {
         task: args.task,
@@ -151,6 +159,8 @@ fn run_command(args: RunArgs) -> ExitCode {
             // secrets get the snapshot, not this process's environment.
             env: HostEnv::from_process(),
             keepassxc: args.keepassxc_db.map(Keepassxc::new),
+            keyring: Keyring::new(),
+            terminal: (!args.json && !in_ci()).then(Terminal::default),
             source_overrides: args.secret_sources,
         },
         hook_timeout: DEFAULT_HOOK_TIMEOUT,

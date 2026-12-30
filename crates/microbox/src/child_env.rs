@@ -1,10 +1,12 @@
-//! The environment of every process the CLI starts (git, hooks, keepassxc-cli, cosign).
+//! The environment of every process the CLI starts (git, hooks, keepassxc-cli, secret-tool,
+//! cosign, curl).
 //!
 //! Changing the CLI's own environment is `unsafe` in Rust 2024, which this workspace forbids, so a
 //! secret read by the `env` provider stays in the process environment. Instead, no child inherits
 //! that environment: every child starts from an empty one plus a short allowlist of variables
 //! (INV-22). A secret may not be read from an allowlisted variable (rejected at load time), so no
-//! child ever sees a loaded value.
+//! child ever sees a loaded value. `secret-tool` alone gets two more, so that it finds the session
+//! bus (`secrets::keyring`).
 
 use std::ffi::OsStr;
 use std::process::Command;

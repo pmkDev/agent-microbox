@@ -37,6 +37,7 @@ fn no_option_names_a_bundle_a_list_of_bundles_or_a_signer() {
             "--profile",
             "--secret-source",
             "--state-dir",
+            "--stdin",
             "--store",
             "--task",
             "--toolchain",
@@ -84,7 +85,8 @@ fn sources() -> Vec<(String, String)> {
 fn the_environment_has_no_say_in_which_bundles_are_allowed() {
     // Every place that reads the environment, when microbox runs or when it is built: whether this
     // is CI, the state directory, what a child process keeps, where the lock for signature checks
-    // lies, and the snapshot in which policy secrets are looked up (`env`, and `vars` inside it).
+    // lies, the snapshot in which policy secrets are looked up (`env`, and `vars` inside it), and
+    // where `secret-tool` finds the credential store.
     // A new one belongs here only if it cannot bring a toolchain into a box, nor say what an agent
     // bundle is or where it comes from (INV-06).
     let calls = [
@@ -130,6 +132,7 @@ fn the_environment_has_no_say_in_which_bundles_are_allowed() {
             "microbox/src/secrets/env.rs: self.vars.get(name)",
             "microbox/src/secrets/env.rs: self.vars.keys()",
             "microbox/src/secrets/env.rs: self.vars.remove(name)",
+            "microbox/src/secrets/keyring.rs: env.get(variable)",
         ]
     );
 }

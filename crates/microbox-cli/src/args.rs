@@ -8,6 +8,8 @@ use microbox::{
     AgentCommand, BaseCommit, ImageChoice, PolicyRequest, SecretSource, Toolchain, profile_names,
 };
 
+use crate::key::KeyArgs;
+
 pub const USAGE: &str = "\
 Usage:
   microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>]
@@ -17,11 +19,13 @@ Usage:
   microbox fetch --store <dir> [--image <name>]... [--toolchain <name>@<version>]... [--json]
   microbox stop --all [--state-dir <dir>] [--json]
   microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
+  microbox key store <NAME> [--stdin] [--json]
+  microbox key remove <NAME> [--json]
   microbox --version [--json]
   microbox --help
 
-Runs a coding agent inside a box (microVM). Profiles: offline (default), llm-anthropic,
-amp-forwarder.
+Runs a coding agent inside a box (microVM). Profiles: offline (default), llm-anthropic
+(Claude subscription token), llm-anthropic-key (Anthropic API key), amp-forwarder.
 --base reads the project policy (.microbox.toml) from that commit of the current repository.
 --image picks a pinned, signature-verified image (default microbox-claude); --dev-image boots
 an unverified local image, warns, tags every event and is refused when CI is set.
@@ -31,7 +35,9 @@ an unverified local image, warns, tags every event and is refused when CI is set
 fetch puts pinned images and toolchains into an image store; --store runs from it and takes
 nothing from the network.
 --secret-source reads a policy secret from another source on this host (env:<VAR>,
-keepassxc:<entry>); --keepassxc-db names the database for keepassxc sources.
+keepassxc:<entry>, keyring, prompt); --keepassxc-db names the database for keepassxc sources.
+key asks for a secret on the terminal and stores it in the desktop's credential store, where the
+source keyring finds it; --stdin reads it from stdin instead. A secret is never an argument.
 Exit codes: docs/configuration.md.
 ";
 
@@ -47,6 +53,7 @@ pub enum Command {
     Fetch(FetchArgs),
     StopAll(StopArgs),
     Events(EventsArgs),
+    Key(KeyArgs),
 }
 
 #[derive(Debug)]
@@ -117,6 +124,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> 
         Some("fetch") => parse_fetch(args).map(Command::Fetch),
         Some("stop") => parse_stop(args).map(Command::StopAll),
         Some("events") => parse_events(args).map(Command::Events),
+        Some("key") => crate::key::parse(args).map(Command::Key),
         Some(other) => Err(format!("unknown command `{other}`")),
     }
 }

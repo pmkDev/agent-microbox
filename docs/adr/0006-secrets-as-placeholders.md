@@ -18,3 +18,9 @@ Agents need a model-provider credential, the most valuable secret in the box. mi
 ## Consequences
 
 Subscription-based agents without a long-lived header token (e.g. Codex with ChatGPT login) need host-side refresh later.
+
+## Amendment: credential store, terminal and API key (#139, 2026-12-30)
+
+- Two more providers: `keyring` (the desktop's credential store, through `secret-tool`) and `prompt` (asked on the terminal in every run). Like `keepassxc`, `keyring` starts a program with fixed arguments; the library gets no D-Bus client. The runtime SDK's own `keyring` feature stays off: it would put the values of a box there, where they outlive it (INV-23, [limits](../limits.md)).
+- `microbox key store` is the only place where microbox writes a value outside a box, and only because the user asks for it. It goes to the credential store, never to a file of microbox. Without a store there is no substitute file; `prompt` is for that.
+- An API key has a profile of its own, `llm-anthropic-key`: `ANTHROPIC_API_KEY`, header `x-api-key`, bound to `api.anthropic.com`. Anthropic's API also takes an API key in `Authorization`, but Claude Code sends it in `x-api-key` ([its documentation](https://code.claude.com/docs/en/env-vars), and tried with 2.1.358). So only that header is bound. One profile for both credentials would need both to be there in every run.

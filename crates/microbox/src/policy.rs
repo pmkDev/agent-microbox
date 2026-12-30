@@ -24,7 +24,7 @@ use serde::Serialize;
 
 pub use host::Hostname;
 pub use host_service::{HOST_SERVICE_NAME, HostService, UpstreamCa};
-pub use secret::{SecretEntry, SecretSource};
+pub use secret::{SecretEntry, SecretName, SecretSource};
 
 use crate::hooks::{HookCommand, HookKind, Hooks};
 use crate::limits::Limits;
@@ -35,7 +35,7 @@ use limits::LimitSetting;
 pub const PROJECT_POLICY_FILE: &str = ".microbox.toml";
 
 /// The profiles compiled into this binary, by name.
-const BUILTIN_PROFILES: [(&str, &str); 3] = [
+const BUILTIN_PROFILES: [(&str, &str); 4] = [
     (
         "offline",
         include_str!(concat!(
@@ -48,6 +48,13 @@ const BUILTIN_PROFILES: [(&str, &str); 3] = [
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../profiles/llm-anthropic.toml"
+        )),
+    ),
+    (
+        "llm-anthropic-key",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../profiles/llm-anthropic-key.toml"
         )),
     ),
     (
@@ -74,7 +81,9 @@ pub enum PolicyError {
     #[error("{origin}: {message}")]
     Invalid { origin: String, message: String },
     /// A selected profile does not exist.
-    #[error("unknown profile `{0}` (known: offline, llm-anthropic, amp-forwarder)")]
+    #[error(
+        "unknown profile `{0}` (known: offline, llm-anthropic, llm-anthropic-key, amp-forwarder)"
+    )]
     UnknownProfile(String),
     /// A secret the effective policy references could not be loaded on this host.
     #[error(transparent)]
