@@ -56,13 +56,11 @@ impl Memory {
         unnamed_file(&self.dir, "download")
     }
 
-    /// Whether the last question was less than a day ago. One from the future, which a clock that
-    /// was set back leaves, does not count.
+    /// Whether the last question was less than a day ago. A clock that was set back leaves one in
+    /// the future. That counts too, unless it is so far away that nothing would be asked for days.
     pub(super) fn asked_lately(&self, now: SystemTime) -> bool {
         let asked = self.read().asked.map(Duration::from_secs);
-        asked
-            .and_then(|asked| since_epoch(now).checked_sub(asked))
-            .is_some_and(|since| since < DAY)
+        asked.is_some_and(|asked| since_epoch(now).abs_diff(asked) < DAY)
     }
 
     pub(super) fn note_question(&self, now: SystemTime) -> io::Result<()> {

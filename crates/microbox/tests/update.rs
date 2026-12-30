@@ -237,6 +237,16 @@ fn it_asks_once_in_24_hours_whatever_the_answer_is() {
     assert!(host.offer(start + 24 * HOUR).is_some());
     assert_eq!(host.questions(), 2);
 
+    // A clock that was set back leaves the last question in the future.
+    let host = Host::new("update-clock");
+    assert!(host.offer(start).is_some());
+    for earlier in [Duration::from_secs(1), HOUR, 23 * HOUR] {
+        assert_eq!(host.offer(start - earlier), None, "{earlier:?}");
+    }
+    assert_eq!(host.questions(), 1);
+    // One that is further away would keep it from asking for a long time.
+    assert!(host.offer(start - 25 * HOUR).is_some());
+
     // Offline.
     let offline = Host::new("update-offline");
     fs::remove_file(offline.path("served/latest")).unwrap();
