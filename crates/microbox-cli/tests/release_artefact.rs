@@ -530,4 +530,11 @@ fn the_job_that_writes_the_release_runs_only_the_release_script() {
         .find("run: sh .github/scripts/release.sh check")
         .unwrap();
     assert!(check < build.find("cargo build").unwrap());
+    // GitHub can run `publish` alone again, without `build`.
+    let publish = job_text("publish");
+    let check = publish
+        .find("run: sh .github/scripts/release.sh check")
+        .unwrap();
+    assert!(check < publish.find("cosign sign-blob").unwrap());
+    assert!(check < publish.find("docker push").unwrap());
 }

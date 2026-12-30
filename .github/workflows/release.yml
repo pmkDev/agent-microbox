@@ -145,7 +145,14 @@ jobs:
       # The licence texts of the crates compiled into the binary, and where the source of each is
       # (the script says how). A licence that images/cli/about.toml does not allow fails the step.
       - name: Third-party licences
-        run: images/cli/third-party-licences.sh dist/THIRD-PARTY-LICENSES.txt
+        run: |
+          set -euo pipefail
+          images/cli/third-party-licences.sh dist/THIRD-PARTY-LICENSES.txt
+          # `gh` refuses to download a text with these, so `release` could not compare the file.
+          if LC_ALL=C.UTF-8 grep -nP '[\x{1b}\x{80}-\x{9f}]' dist/THIRD-PARTY-LICENSES.txt; then
+            echo "::error::the licences hold an escape or C1 control character"
+            exit 1
+          fi
 
       - name: Build and check the CLI image (not pushed)
         env:
@@ -219,6 +226,12 @@ jobs:
         run: |
           set -euo pipefail
           echo "$SHA256  dist/microbox" | sha256sum -c -
+
+      # Again, because GitHub can run this job alone a second time.
+      - name: A tag with a published release gets no other
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh .github/scripts/release.sh check
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 

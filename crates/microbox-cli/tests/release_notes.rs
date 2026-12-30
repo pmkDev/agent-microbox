@@ -7,14 +7,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 // Shared with the checks of the other workflows; this file needs only a part of it.
 #[allow(dead_code)]
 mod workflow_support;
-use workflow_support::{read, workspace_root};
+use workflow_support::{Scratch, read, workspace_root};
 
 const SCRIPT: &str = ".github/scripts/release-notes.sh";
 const DIGEST: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
@@ -35,32 +34,17 @@ Download the new program.
 ";
 
 /// A checkout with the notes `notes` for v9.9.9, removed on drop.
-struct Checkout(PathBuf);
-
-impl Drop for Checkout {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+fn checkout_with(notes: Option<&str>) -> Scratch {
+    let checkout = Scratch::new();
+    checkout.write(
+        "images/image-digests.json",
+        "{\"marker\": \"agent images\"}\n",
+    );
+    checkout.write("release-notes/v1.0.0.md", "of another version");
+    if let Some(notes) = notes {
+        checkout.write("release-notes/v9.9.9.md", notes);
     }
-}
-
-impl Checkout {
-    fn new(notes: Option<&str>) -> Checkout {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("microbox-notes-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("release-notes")).unwrap();
-        fs::create_dir_all(dir.join("images")).unwrap();
-        fs::write(
-            dir.join("images/image-digests.json"),
-            "{\"marker\": \"agent images\"}\n",
-        )
-        .unwrap();
-        if let Some(notes) = notes {
-            fs::write(dir.join("release-notes/v9.9.9.md"), notes).unwrap();
-        }
-        Checkout(dir)
-    }
+    checkout
 }
 
 fn run(checkout: &Path, tag: &str, out: &Path) -> Output {
@@ -82,9 +66,9 @@ fn run(checkout: &Path, tag: &str, out: &Path) -> Output {
 }
 
 fn notes_for(written: &str) -> String {
-    let checkout = Checkout::new(Some(written));
-    let out = checkout.0.join("notes.md");
-    let done = run(&checkout.0, "v9.9.9", &out);
+    let checkout = checkout_with(Some(written));
+    let out = checkout.path("notes.md");
+    let done = run(&checkout.path(""), "v9.9.9", &out);
     assert!(done.status.success(), "{done:?}");
     fs::read_to_string(out).unwrap()
 }
@@ -231,9 +215,9 @@ fn notes_that_are_missing_or_incomplete_stop_the_release() {
         ),
     ];
     for (case, written) in cases {
-        let checkout = Checkout::new(written.as_deref());
-        let out = checkout.0.join("notes.md");
-        let done = run(&checkout.0, "v9.9.9", &out);
+        let checkout = checkout_with(written.as_deref());
+        let out = checkout.path("notes.md");
+        let done = run(&checkout.path(""), "v9.9.9", &out);
         assert!(!done.status.success(), "{case}: {done:?}");
         assert!(!out.exists(), "{case}");
         let error = String::from_utf8_lossy(&done.stderr);
@@ -266,9 +250,9 @@ fn a_section_needs_text_and_must_not_swallow_the_rest() {
         ("Text.\n<!-- a comment", "HTML comment"),
         ("```\n```\n## More", "'## More' is not expected here"),
     ] {
-        let checkout = Checkout::new(Some(&WRITTEN.replace("Download the new program.", part)));
-        let out = checkout.0.join("notes.md");
-        let done = run(&checkout.0, "v9.9.9", &out);
+        let checkout = checkout_with(Some(&WRITTEN.replace("Download the new program.", part)));
+        let out = checkout.path("notes.md");
+        let done = run(&checkout.path(""), "v9.9.9", &out);
         assert!(!done.status.success(), "{part}: {done:?}");
         assert!(!out.exists(), "{part}");
         let error = String::from_utf8_lossy(&done.stderr);
@@ -281,8 +265,8 @@ fn a_section_needs_text_and_must_not_swallow_the_rest() {
 #[test]
 fn the_crate_version_has_notes() {
     let tag = format!("v{}", env!("CARGO_PKG_VERSION"));
-    let checkout = Checkout::new(None);
-    let out = checkout.0.join("notes.md");
+    let checkout = checkout_with(None);
+    let out = checkout.path("notes.md");
     let done = run(&workspace_root(), &tag, &out);
     assert!(done.status.success(), "{done:?}");
     let written = read(&format!("release-notes/{tag}.md"));
