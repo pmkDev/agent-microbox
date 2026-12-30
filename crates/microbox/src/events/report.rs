@@ -99,7 +99,8 @@ impl EventsReport {
         })
     }
 
-    /// Text for humans. Never parse it; use [`EventsReport::to_json`].
+    /// Text for humans. Never parse it; use [`EventsReport::to_json`]. The file can come with a
+    /// repository, so no line starts with one of its fields: each could pass for a message.
     pub fn to_human(&self) -> String {
         let mut out = String::new();
         let _ = writeln!(
@@ -114,7 +115,7 @@ impl EventsReport {
                 Value::String(s) => visible(s),
                 other => visible(&other.to_string()),
             };
-            let mut line = format!("{}  {}", field("ts"), field("type"));
+            let mut line = format!("- {}  {}", field("ts"), field("type"));
             for key in ["kind", "destination", "port", "status", "error"] {
                 let value = field(key);
                 if !value.is_empty() {

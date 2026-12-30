@@ -503,7 +503,7 @@ Reads a run's event file back: `<events-dir>/<run-id>.jsonl`, or the given path 
 {"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","events":[...],"denials_by_destination":[{"destination":"example.com","kinds":["dns"],"count":3},{"destination":"example.org","kinds":["dns","tcp"],"count":2}]}
 ```
 
-Without `--json`, the events and the grouped denials are printed as text for humans on stdout (never parse it). A record of another schema version, a line that is not an event record or an empty file makes the command exit `internal_error`; a run without an event file exits `usage`.
+Without `--json`, the events and the grouped denials are printed as text for humans on stdout (never parse it). The line of an event starts with `- `, because the file can come with a repository: no text in it starts a line, so none can pass for a message of `microbox`. A record of another schema version, a line that is not an event record or an empty file makes the command exit `internal_error`; a run without an event file exits `usage`.
 
 ### `microbox branch`
 
