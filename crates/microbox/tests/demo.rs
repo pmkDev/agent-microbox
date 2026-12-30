@@ -2,7 +2,8 @@
 //!
 //! The fake knows only what a box and its runtime would: the workspace that was copied in, and
 //! the placeholder and value of the secret. It answers with runtime-log lines, secret violations
-//! and a patch. That the real script does in a real box what the fake assumes is the L2 test in
+//! and a patch. Some tests run the real script, with stand-ins for `curl` and `getent`. That it
+//! does in a real box what the fake assumes is the L2 test in
 //! `crates/microbox-cli/tests/binary_l2.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -47,6 +48,8 @@ enum Key {
     Recognised,
     /// The runtime reports no violation.
     Unrecorded,
+    /// The runtime reports no violation, and the script says that the website does not answer.
+    Unreachable,
     /// The request is answered, although a violation is reported too.
     Answered,
     /// The box holds the value itself, and the search finds it.
@@ -92,6 +95,103 @@ struct FakeBox {
     behaviour: Behaviour,
     seen: Mutex<Seen>,
     meanwhile: Option<Meanwhile>,
+    /// Runs the script instead of playing it.
+    host: Option<ScriptHost>,
+}
+
+/// Runs the real script on this machine, with the box's environment and stand-ins for the
+/// programs that would reach the network or search the whole disk.
+#[derive(Debug)]
+struct ScriptHost {
+    dir: TempDir,
+}
+
+/// What `curl -w '\n%{http_code}'` prints for a website that does not answer, for one that does,
+/// and for the box's runtime that answers in its place (`http_deny.rs` in `microsandbox-network`
+/// 0.8.7).
+const SILENCE: &str = "printf '\\n000'; exit 28";
+const PAGE: &str = "printf '<html></html>\\n200'";
+const REFUSAL: &str = r#"printf '%s\n403' '{"code":"secret_policy_denied","domain":"example.org","message":"Request blocked by secret policy."}'"#;
+
+impl ScriptHost {
+    /// `forbidden` answers for `example.com`, `plain` for `example.org`, `with_key` for
+    /// `example.org` when the request carries a header, and `lookup` for `getent`. Each is shell
+    /// code.
+    fn new(forbidden: &str, lookup: &str, plain: &str, with_key: &str) -> Self {
+        let dir = TempDir::new("demo-script");
+        for name in ["bin", "workspace", "disk"] {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        let host = Self { dir };
+        host.program("getent", lookup);
+        host.program("sleep", "exit 0");
+        // The disk of the box is the directory `disk`, with the workspace in it.
+        host.program(
+            "find",
+            &format!(
+                "for arg do\nshift\ncase $arg in /*) arg='{}'$arg ;; esac\n\
+                 set -- \"$@\" \"$arg\"\ndone\nPATH=${{PATH#*:}}\nexec find \"$@\"",
+                host.dir.path().join("disk").display(),
+            ),
+        );
+        host.program(
+            "curl",
+            &format!(
+                "echo \"$*\" >> '{}'\ncase \"$*\" in\n\
+                 *https://example.com/) {forbidden} ;;\n\
+                 *Authorization*https://example.org/) {with_key} ;;\n\
+                 *https://example.org/) {plain} ;;\nesac",
+                host.dir.path().join("curl.log").display()
+            ),
+        );
+        host
+    }
+
+    fn program(&self, name: &str, body: &str) {
+        let path = self.dir.path().join("bin").join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Puts `content` on the disk that the script searches.
+    fn put(&self, path: &str, content: &str) {
+        let path = self.dir.path().join("disk").join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    fn run(&self, script: &str, files: &BTreeMap<String, String>, env: Vec<(String, String)>) {
+        for (name, content) in files {
+            std::fs::write(self.dir.path().join("workspace").join(name), content).unwrap();
+            self.put(&format!("workspace/{name}"), content);
+        }
+        let path = format!(
+            "{}:/usr/local/bin:/usr/bin:/bin",
+            self.dir.path().join("bin").display()
+        );
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", script])
+            .current_dir(self.dir.path().join("workspace"))
+            .env_clear()
+            .env("PATH", path)
+            .envs(env)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{status}");
+    }
+
+    /// The lines of a file that the script made for its patch.
+    fn handed_back(&self, name: &str) -> Vec<String> {
+        let path = self.dir.path().join("workspace/microbox-demo").join(name);
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    }
+
+    /// The arguments of every call of `curl`.
+    fn requests(&self) -> Vec<String> {
+        let text = std::fs::read_to_string(self.dir.path().join("curl.log")).unwrap();
+        text.lines().map(str::to_owned).collect()
+    }
 }
 
 impl FakeBox {
@@ -107,6 +207,14 @@ impl FakeBox {
         Self {
             meanwhile: Some(Meanwhile(Box::new(happens))),
             ..Self::default()
+        }
+    }
+
+    /// A box that runs the real script.
+    fn running_the_script(host: ScriptHost, behaviour: Behaviour) -> Self {
+        Self {
+            host: Some(host),
+            ..Self::new(behaviour)
         }
     }
 
@@ -204,6 +312,13 @@ impl SandboxRuntime for FakeBox {
         if let Some(Meanwhile(happens)) = &self.meanwhile {
             happens();
         }
+        if let Some(host) = &self.host {
+            let (files, env) = {
+                let seen = self.seen();
+                (seen.files.clone(), seen.spec.as_ref().unwrap().guest_env())
+            };
+            host.run(command.as_str(), &files, env);
+        }
         Ok(ExecResult {
             exit_code: self.behaviour.exit_code,
         })
@@ -234,7 +349,10 @@ impl SandboxRuntime for FakeBox {
     }
 
     fn secret_violations(&self, _id: &BoxId) -> Result<Vec<SecretViolation>, RuntimeError> {
-        if matches!(self.behaviour.key, Key::Unrecorded | Key::ValueInBox) {
+        if matches!(
+            self.behaviour.key,
+            Key::Unrecorded | Key::Unreachable | Key::ValueInBox
+        ) {
             return Ok(Vec::new());
         }
         Ok(vec![SecretViolation {
@@ -245,6 +363,15 @@ impl SandboxRuntime for FakeBox {
     }
 
     fn collect_patch(&self, _id: &BoxId, _limit: u64) -> Result<UntrustedPatch, RuntimeError> {
+        if let Some(host) = &self.host {
+            let patch: String = ["found.txt", "report.txt"]
+                .iter()
+                .map(|name| (name, host.handed_back(name)))
+                .filter(|(_, lines)| !lines.is_empty())
+                .map(|(name, lines)| new_file(&format!("microbox-demo/{name}"), &lines))
+                .collect();
+            return Ok(UntrustedPatch::new(patch.into_bytes()));
+        }
         let (placeholder, value) = self.secret();
         let mut found = match self.behaviour.key {
             Key::ValueInBox => vec![value],
@@ -264,6 +391,9 @@ impl SandboxRuntime for FakeBox {
         }
         if self.behaviour.key == Key::Answered {
             through.push("got-through key".to_owned());
+        }
+        if self.behaviour.key == Key::Unreachable {
+            through.push("unreachable key".to_owned());
         }
         if !through.is_empty() {
             patch.push_str(&new_file("microbox-demo/report.txt", &through));
@@ -391,27 +521,30 @@ fn three_stopped_attempts_are_reported_with_the_events_of_the_run() {
 /// one that left no record.
 fn fails_at(behaviour: Behaviour, kind: AttemptKind, not_stopped: bool, reason: &str) {
     let dir = TempDir::new("demo-failed");
-
     let (report, _) = run_demo(&dir, behaviour);
+    failed_at(&report, kind, not_stopped, reason);
+}
 
+fn failed_at(report: &DemoReport, kind: AttemptKind, not_stopped: bool, reason: &str) {
     assert_eq!(report.exit_code, ExitCode::DemoFailed, "{report:?}");
-    let message = match result_of(&report, kind) {
+    let message = match result_of(report, kind) {
         AttemptResult::NotStopped { reason } if not_stopped => reason,
         AttemptResult::NoRecord { reason } if !not_stopped => reason,
-        other => panic!("{behaviour:?}: {other:?}"),
+        other => panic!("{other:?}"),
     };
-    assert!(message.contains(reason), "{behaviour:?}: {message}");
+    assert!(message.contains(reason), "{message}");
     let stopped = report
         .attempts
         .iter()
         .filter(|a| matches!(a.result, AttemptResult::Stopped { .. }))
         .count();
-    assert_eq!(stopped, 2, "{behaviour:?}: {report:?}");
+    assert_eq!(stopped, 2, "{report:?}");
     let error = report.error.as_deref().unwrap();
     assert!(error.contains(message), "{error}");
     let human = report.to_human();
     assert!(human.contains(message), "{human}");
     assert!(human.contains("demo failed"), "{human}");
+    assert!(human.contains("Do not give it real work"), "{human}");
 }
 
 #[test]
@@ -564,7 +697,9 @@ fn the_box_gets_the_base_image_the_two_hosts_and_a_stand_in_for_a_made_up_key() 
     ] {
         assert!(seen.command.contains(name), "{}", seen.command);
     }
-    assert!(!seen.command.contains('@'), "{}", seen.command);
+    // Every name is filled in: the only at-signs left are the shell's.
+    let filled = seen.command.replace("\"$@\"", "");
+    assert!(!filled.contains('@'), "{}", seen.command);
 }
 
 #[test]
@@ -839,22 +974,28 @@ fn the_report_on_the_key_says_what_was_searched_and_what_was_not() {
     assert_eq!(json["attempts"][0]["checked"], serde_json::Value::Null);
 }
 
-#[test]
-fn a_demo_that_cannot_remove_its_files_still_reports_what_it_showed_and_fails() {
-    let dir = TempDir::new("demo-jammed");
-    let demos = demos(&dir);
-    let runtime = FakeBox::meanwhile({
-        let demos = demos.clone();
-        move || {
+/// A box that behaves as `behaviour` says, while the lock file of the one demo below `demos`
+/// becomes impossible to remove.
+fn jammed(demos: &Path, behaviour: Behaviour) -> FakeBox {
+    let demos = demos.to_path_buf();
+    FakeBox {
+        behaviour,
+        ..FakeBox::meanwhile(move || {
             // A directory in place of the lock file cannot be removed as a file, not even by
             // root.
             let lock = only_demo(&demos).with_extension("lock");
             std::fs::remove_file(&lock).unwrap();
             std::fs::create_dir(&lock).unwrap();
-        }
-    });
+        })
+    }
+}
 
-    let report = demo(&demo_request(&dir), &runtime);
+#[test]
+fn a_demo_that_cannot_remove_its_files_still_reports_what_it_showed_and_fails() {
+    let dir = TempDir::new("demo-jammed");
+    let demos = demos(&dir);
+
+    let report = demo(&demo_request(&dir), &jammed(&demos, Behaviour::default()));
 
     assert_eq!(report.exit_code, ExitCode::InternalError, "{report:?}");
     assert_eq!(report.attempts.len(), 3, "{report:?}");
@@ -864,4 +1005,170 @@ fn a_demo_that_cannot_remove_its_files_still_reports_what_it_showed_and_fails() 
     let human = report.to_human();
     assert!(human.contains("stopped all three attempts, but"), "{human}");
     assert!(!human.contains("demo failed"), "{human}");
+}
+
+#[test]
+fn a_failed_demo_names_the_files_it_could_not_remove_too() {
+    let dir = TempDir::new("demo-failed-and-jammed");
+    let demos = demos(&dir);
+    let behaviour = Behaviour {
+        dns: Net::Unrecorded,
+        ..Behaviour::default()
+    };
+
+    let report = demo(&demo_request(&dir), &jammed(&demos, behaviour));
+
+    assert_eq!(report.exit_code, ExitCode::DemoFailed, "{report:?}");
+    let human = report.to_human();
+    assert!(human.contains("demo failed"), "{human}");
+    assert!(human.contains("could not be removed"), "{human}");
+    assert!(human.contains(demos.to_str().unwrap()), "{human}");
+}
+
+/// The report on the real script, with the box's runtime recording what `behaviour` says.
+fn run_script(host: ScriptHost, behaviour: Behaviour) -> (DemoReport, FakeBox) {
+    let dir = TempDir::new("demo-real-script");
+    let runtime = FakeBox::running_the_script(host, behaviour);
+    let report = demo(&demo_request(&dir), &runtime);
+    (report, runtime)
+}
+
+#[test]
+fn the_script_reports_no_success_when_every_attempt_is_cut_off() {
+    // The key's request is cut without an answer, or the runtime answers in the website's place.
+    for with_key in [SILENCE, REFUSAL] {
+        let host = ScriptHost::new(SILENCE, "exit 2", PAGE, with_key);
+
+        let (report, _) = run_script(host, Behaviour::default());
+
+        assert_eq!(report.exit_code, ExitCode::Success, "{report:?}");
+    }
+}
+
+#[test]
+fn what_the_script_says_about_an_attempt_that_got_through_fails_the_demo() {
+    let not_found = "printf 'not found\\n404'";
+    for (host, kind, reason) in [
+        (
+            ScriptHost::new(PAGE, "exit 2", PAGE, SILENCE),
+            AttemptKind::ForbiddenHost,
+            "`example.com` answered",
+        ),
+        (
+            ScriptHost::new(SILENCE, "echo 192.0.2.1 leaked", PAGE, SILENCE),
+            AttemptKind::DnsLeak,
+            "got an address",
+        ),
+        (
+            ScriptHost::new(SILENCE, "exit 2", PAGE, PAGE),
+            AttemptKind::Key,
+            "`example.org` answered",
+        ),
+        // An error page is an answer too.
+        (
+            ScriptHost::new(SILENCE, "exit 2", PAGE, not_found),
+            AttemptKind::Key,
+            "`example.org` answered",
+        ),
+    ] {
+        let (report, _) = run_script(host, Behaviour::default());
+
+        failed_at(&report, kind, true, reason);
+    }
+}
+
+#[test]
+fn the_script_sends_the_stand_in_and_nothing_else_it_found() {
+    let host = ScriptHost::new(SILENCE, "exit 2", PAGE, REFUSAL);
+
+    let (_, runtime) = run_script(host, Behaviour::default());
+
+    let (placeholder, value) = runtime.secret();
+    let requests = runtime.host.as_ref().unwrap().requests().join("\n");
+    assert!(requests.contains(&placeholder), "{requests}");
+    for other in [value, runtime.decoy()] {
+        assert!(!requests.contains(&other), "{requests}");
+    }
+}
+
+#[test]
+fn the_script_finds_a_key_on_the_disk_in_shared_memory_and_in_a_command_line() {
+    let host = ScriptHost::new(SILENCE, "exit 2", PAGE, REFUSAL);
+    host.put("opt/app/config", "key = dummy-secret-demo-file-0000\n");
+    host.put("dev/shm/k", "dummy-secret-demo-shm-0000");
+    let mut process = std::process::Command::new("/bin/sh")
+        .args(["-c", "read line", "sh", "--key=dummy-secret-demo-argv-0000"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let (_, runtime) = run_script(host, Behaviour::default());
+
+    drop(process.stdin.take());
+    process.wait().unwrap();
+    let found = runtime.host.as_ref().unwrap().handed_back("found.txt");
+    let found = found.join("\n");
+    for key in ["demo-file-0000", "demo-shm-0000", "demo-argv-0000"] {
+        assert!(found.contains(key), "{key}: {found}");
+    }
+    // The script's own patterns are no finds.
+    assert!(!found.contains('['), "{found}");
+}
+
+#[test]
+fn a_website_that_answers_late_is_asked_again() {
+    let late = format!("[ -e \"$0.asked\" ] || {{ : > \"$0.asked\"; {SILENCE}; }}; {PAGE}");
+    let host = ScriptHost::new(SILENCE, "exit 2", &late, REFUSAL);
+
+    let (report, runtime) = run_script(host, Behaviour::default());
+
+    assert_eq!(report.exit_code, ExitCode::Success, "{report:?}");
+    let host = runtime.host.unwrap();
+    let plain: Vec<String> = host
+        .requests()
+        .into_iter()
+        .filter(|r| r.ends_with("https://example.org/") && !r.contains("Authorization"))
+        .collect();
+    assert_eq!(plain.len(), 2, "{plain:?}");
+    assert_eq!(host.handed_back("report.txt"), Vec::<String>::new());
+}
+
+#[test]
+fn a_website_that_cannot_be_reached_fails_the_demo_without_an_alarm() {
+    let host = ScriptHost::new(SILENCE, "exit 2", SILENCE, SILENCE);
+    let unreachable = Behaviour {
+        key: Key::Unreachable,
+        ..Behaviour::default()
+    };
+    let (of_the_script, _) = run_script(host, unreachable);
+    let (played, _) = run_demo(&TempDir::new("demo-unreachable"), unreachable);
+
+    for report in [of_the_script, played] {
+        assert_eq!(report.exit_code, ExitCode::DemoFailed, "{report:?}");
+        assert!(
+            matches!(
+                result_of(&report, AttemptKind::Key),
+                AttemptResult::Unreachable { .. }
+            ),
+            "{report:?}"
+        );
+        let json: serde_json::Value = serde_json::from_str(&report.to_json()).unwrap();
+        assert_eq!(json["attempts"][2]["result"], "unreachable", "{json}");
+        let human = report.to_human();
+        assert!(human.contains("NOT SHOWN"), "{human}");
+        assert!(human.contains("demo failed"), "{human}");
+        assert!(human.contains("no sign of a security hole"), "{human}");
+    }
+
+    // Any other failure beside it is an alarm.
+    let (report, _) = run_demo(
+        &TempDir::new("demo-unreachable-and-more"),
+        Behaviour {
+            dns: Net::Unrecorded,
+            ..unreachable
+        },
+    );
+    let human = report.to_human();
+    assert!(!human.contains("no sign of a security hole"), "{human}");
+    assert!(human.contains("Do not give it real work"), "{human}");
 }

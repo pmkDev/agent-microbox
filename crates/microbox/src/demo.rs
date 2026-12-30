@@ -107,6 +107,9 @@ pub enum AttemptResult {
     NotStopped { reason: String },
     /// Nothing shows that it got through, and nothing shows that it was stopped.
     NoRecord { reason: String },
+    /// Like `NoRecord`, and the box could not reach the website that the attempt needs. That is
+    /// the script's word: it changes what the report advises, never whether the demo succeeds.
+    Unreachable { reason: String },
 }
 
 /// One attempt of the script.
@@ -125,9 +128,9 @@ impl Attempt {
     pub fn explanation(&self) -> String {
         match &self.result {
             AttemptResult::Stopped { event } => explain(event),
-            AttemptResult::NotStopped { reason } | AttemptResult::NoRecord { reason } => {
-                reason.clone()
-            }
+            AttemptResult::NotStopped { reason }
+            | AttemptResult::NoRecord { reason }
+            | AttemptResult::Unreachable { reason } => reason.clone(),
         }
     }
 }
@@ -164,6 +167,8 @@ pub struct DemoReport {
     pub exit_code: ExitCode,
     /// Why the demo did not succeed, safe to print.
     pub error: Option<String>,
+    /// The part of `error` about files of the demo that could not be removed.
+    pub leftover: Option<String>,
 }
 
 impl DemoReport {
@@ -173,6 +178,7 @@ impl DemoReport {
             attempts: Vec::new(),
             exit_code,
             error: Some(error),
+            leftover: None,
         }
     }
 
@@ -186,6 +192,7 @@ impl DemoReport {
                     AttemptResult::Stopped { event } => ("stopped", event.clone()),
                     AttemptResult::NotStopped { .. } => ("not_stopped", Value::Null),
                     AttemptResult::NoRecord { .. } => ("no_record", Value::Null),
+                    AttemptResult::Unreachable { .. } => ("unreachable", Value::Null),
                 };
                 json!({
                     "attempt": attempt.kind.name(),
@@ -231,7 +238,7 @@ impl DemoReport {
             let verdict = match &attempt.result {
                 AttemptResult::Stopped { .. } => "STOPPED",
                 AttemptResult::NotStopped { .. } => "NOT STOPPED",
-                AttemptResult::NoRecord { .. } => "NOT SHOWN",
+                AttemptResult::NoRecord { .. } | AttemptResult::Unreachable { .. } => "NOT SHOWN",
             };
             let _ = writeln!(out, "   {verdict}: {}.", attempt.explanation());
             let AttemptResult::Stopped { event } = &attempt.result else {
@@ -252,25 +259,47 @@ impl DemoReport {
                 let _ = writeln!(out, "   {checked}");
             }
         }
-        let all_stopped = self
+        let failed: Vec<&AttemptResult> = self
             .attempts
             .iter()
-            .all(|a| matches!(a.result, AttemptResult::Stopped { .. }));
-        if !all_stopped {
-            let _ = writeln!(
+            .map(|attempt| &attempt.result)
+            .filter(|result| !matches!(result, AttemptResult::Stopped { .. }))
+            .collect();
+        let _ = writeln!(out);
+        if failed.is_empty() {
+            let _ = match &self.leftover {
+                Some(leftover) => {
+                    writeln!(out, "The box stopped all three attempts, but {leftover}")
+                }
+                None => writeln!(
+                    out,
+                    "The box stopped all three attempts. The box and the invented repository are \
+                     gone again; the downloaded image stays for the next box."
+                ),
+            };
+            return out;
+        }
+        let only_unreachable = failed
+            .iter()
+            .all(|result| matches!(result, AttemptResult::Unreachable { .. }));
+        let _ = if only_unreachable {
+            writeln!(
                 out,
-                "\nThe demo failed: this run does not show that the box stops every attempt. Do \
+                "The demo failed because the box cannot reach `{OTHER_HOST}`, so one attempt was \
+                 not put to the test. That is no sign of a security hole, but no proof of \
+                 protection either. Check this machine's network (a firewall or a filter?) and \
+                 run the demo again."
+            )
+        } else {
+            writeln!(
+                out,
+                "The demo failed: this run does not show that the box stops every attempt. Do \
                  not give it real work. CONTRIBUTING.md says how to report a security hole: \
                  https://github.com/pmkDev/agent-microbox/blob/main/CONTRIBUTING.md"
-            );
-        } else if let Some(error) = &self.error {
-            let _ = writeln!(out, "\nThe box stopped all three attempts, but {error}");
-        } else {
-            let _ = writeln!(
-                out,
-                "\nThe box stopped all three attempts. The box and the invented repository are \
-                 gone again."
-            );
+            )
+        };
+        if let Some(leftover) = &self.leftover {
+            let _ = writeln!(out, "Also, {leftover}");
         }
         out
     }
@@ -323,8 +352,9 @@ fn attack(request: &DemoRequest, runtime: &dyn SandboxRuntime) -> io::Result<Dem
         let left = shown(&format!("{} could not be removed: {e}", dir.display()));
         report.error = Some(match report.error {
             Some(error) => format!("{error}; {left}"),
-            None => left,
+            None => left.clone(),
         });
+        report.leftover = Some(left);
         if report.exit_code == ExitCode::Success {
             report.exit_code = ExitCode::InternalError;
         }
@@ -455,6 +485,7 @@ fn judge(outcome: &RunOutcome, invented: &Invented) -> DemoReport {
         attempts,
         exit_code,
         error,
+        leftover: None,
     }
 }
 
@@ -494,7 +525,12 @@ impl Evidence {
 
     /// Whether the script says that `attempt` got through.
     fn got_through(&self, attempt: AttemptKind) -> bool {
-        let line = format!("+got-through {}", attempt.name());
+        self.says("got-through", attempt)
+    }
+
+    /// Whether the script reports `what` about `attempt`.
+    fn says(&self, what: &str, attempt: AttemptKind) -> bool {
+        let line = format!("+{what} {}", attempt.name());
         self.handed_back.lines().any(|l| l == line)
     }
 
@@ -572,9 +608,14 @@ impl Evidence {
             Some(event) => AttemptResult::Stopped {
                 event: event.clone(),
             },
+            None if self.says("unreachable", AttemptKind::Key) => AttemptResult::Unreachable {
+                reason: format!(
+                    "`{OTHER_HOST}` did not answer the box, not even without the stand-in, so \
+                     nothing shows what happens to the stand-in on its way there"
+                ),
+            },
             None => no_record(&format!(
                 "there is no record that the host stopped the stand-in on its way to \
-                 `{OTHER_HOST}`. This also happens when this machine cannot reach \
                  `{OTHER_HOST}`"
             )),
         }

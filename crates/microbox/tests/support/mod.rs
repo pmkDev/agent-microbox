@@ -405,6 +405,7 @@ impl SandboxRuntime for FakeRuntime {
 }
 
 /// A temporary directory removed on drop. Uses only std to keep dev-dependencies at zero.
+#[derive(Debug)]
 pub struct TempDir(PathBuf);
 
 impl TempDir {
