@@ -6,9 +6,10 @@
 # What it does, what you trust and how to undo it:
 # https://github.com/pmkDev/agent-microbox/blob/main/docs/install.md#windows
 #
-# It takes no options, and no variable changes what it does. It remembers nothing: every start
-# looks again and goes on from what is there. Everything is in functions, and the last line starts
-# them: a script that arrived only in part does nothing.
+# It takes no options. The only variable that it looks at is CI: when that is set, nobody can answer,
+# and it does nothing. It remembers nothing: every start looks again and goes on from what is there.
+# Everything is in functions, and the last line starts them: a script that arrived only in part
+# does nothing.
 #
 # For whoever changes it:
 # - It must run in Windows PowerShell 5.1, which every Windows has. That reads a file without a
@@ -45,16 +46,31 @@ function Confirm-Step([string] $Changes, [string] $Undo, [string] $Command) {
 # --- This machine ------------------------------------------------------------------------------
 # The tests put a machine that does not exist in place of the functions of this part.
 
+function Get-LanguageMode { "$($ExecutionContext.SessionState.LanguageMode)" }
+
+function Get-SessionFact {
+    @{
+        System           = "$([Environment]::OSVersion.Platform)"
+        Wide             = [Environment]::Is64BitProcess
+        Ci               = "$env:CI"
+        Window           = $Host.Name
+        InputRedirected  = [Console]::IsInputRedirected
+        OutputRedirected = [Console]::IsOutputRedirected
+    }
+}
+
 # Why it cannot work in this PowerShell, or nothing.
 function Get-Obstacle {
-    if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
-        'a policy of this machine restricts PowerShell (language mode), and this script needs all of it'
-    } elseif ([Environment]::OSVersion.Platform -ne 'Win32NT') {
+    # First: in another mode not even the facts can be found out.
+    if ((Get-LanguageMode) -ne 'FullLanguage') {
+        return 'a policy of this machine restricts PowerShell (language mode), and this script needs all of it'
+    }
+    $session = Get-SessionFact
+    if ($session.System -ne 'Win32NT') {
         'this is not Windows. On Linux, install.sh installs microbox'
-    } elseif (-not [Environment]::Is64BitProcess) {
+    } elseif (-not $session.Wide) {
         'this is a 32-bit PowerShell, which does not see WSL. Open the PowerShell without (x86) in its name'
-    } elseif ($env:CI -or $Host.Name -ne 'ConsoleHost' -or [Console]::IsInputRedirected -or
-        [Console]::IsOutputRedirected) {
+    } elseif ($session.Ci -or $session.Window -ne 'ConsoleHost' -or $session.InputRedirected -or $session.OutputRedirected) {
         'it asks before each change, and nobody can answer here. Start it in a window of PowerShell or in Windows Terminal'
     }
 }

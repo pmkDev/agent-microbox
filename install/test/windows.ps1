@@ -590,6 +590,8 @@ Test 'where nobody can answer it says so and changes nothing' {
         $begin = New-Object Diagnostics.ProcessStartInfo $shell, $arguments
         $begin.UseShellExecute = $false
         $begin.EnvironmentVariables['no_proxy'] = 'localhost'
+        # Set in CI, and a reason of its own to stop.
+        $begin.EnvironmentVariables.Remove('CI')
         $begin.RedirectStandardInput = $true
         $begin.RedirectStandardOutput = $true
         $child = [Diagnostics.Process]::Start($begin)
@@ -700,6 +702,52 @@ Test 'what was typed before a question is no answer to it' {
     function Read-Host($Question) { if ($script:keys) { $script:keys[0] } else { "no to: $Question" } }
     Assert-Equal (Read-Answer 'Do it now?') 'no to: Do it now?'
     Assert-Equal (Confirm-Yes 'Do it now?') $false
+}
+
+Test 'it goes on only where it can work and somebody can answer' {
+    $script:mode = 'FullLanguage'
+    function Get-LanguageMode { $script:mode }
+    function Get-SessionFact {
+        $facts = @{ System = 'Win32NT'; Wide = $true; Ci = ''; Window = 'ConsoleHost'; InputRedirected = $false; OutputRedirected = $false }
+        foreach ($name in $script:other.Keys) { $facts[$name] = $script:other[$name] }
+        $facts
+    }
+    $nobody = 'nobody can answer here'
+    foreach ($case in @(
+            , @(@{ System = 'Unix' }, 'this is not Windows')
+            , @(@{ Wide = $false }, 'this is a 32-bit PowerShell')
+            , @(@{ Ci = 'true' }, $nobody)
+            , @(@{ Window = 'Windows PowerShell ISE Host' }, $nobody)
+            , @(@{ InputRedirected = $true }, $nobody)
+            , @(@{ OutputRedirected = $true }, $nobody))) {
+        $script:other = $case[0]
+        $found = "$(Get-Obstacle)"
+        if (-not $found.Contains($case[1])) { throw "$($case[0].Keys): expected `"$($case[1])`", found `"$found`"" }
+    }
+    $script:other = @{}
+    Assert-Equal (Get-Obstacle) $null
+    $script:mode = 'ConstrainedLanguage'
+    if (-not "$(Get-Obstacle)".Contains('language mode')) { throw 'the language mode' }
+}
+
+Test 'it finds out that nobody can answer' {
+    $functions = Join-Path $work 'functions.ps1'
+    [IO.File]::WriteAllText($functions, $source.Substring(0, $source.Length - $start.Length))
+    foreach ($ci in '', 'true') {
+        $begin = New-Object Diagnostics.ProcessStartInfo $shell, ("-NoProfile -ExecutionPolicy Bypass -Command `". '$($functions.Replace("'", "''"))'; " +
+            '$f = Get-SessionFact; $f.Ci; $f.InputRedirected; $f.OutputRedirected; $f.System; $f.Window; Get-LanguageMode"')
+        $begin.UseShellExecute = $false
+        $begin.EnvironmentVariables.Remove('CI')
+        if ($ci) { $begin.EnvironmentVariables['CI'] = $ci }
+        $begin.RedirectStandardInput = $true
+        $begin.RedirectStandardOutput = $true
+        $child = [Diagnostics.Process]::Start($begin)
+        $child.StandardInput.Close()
+        $found = $child.StandardOutput.ReadToEnd().Trim() -replace "`r`n", "`n"
+        $child.WaitForExit()
+        $system = if ($onWindows) { 'Win32NT' } else { 'Unix' }
+        Assert-Equal $found "$(if ($ci) { "$ci`n" })True`nTrue`n$system`nConsoleHost`nFullLanguage" "CI='$ci'"
+    }
 }
 
 Test 'it hands over no argument that Windows would take apart' {
