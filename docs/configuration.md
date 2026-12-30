@@ -279,6 +279,7 @@ Types, in the order a run normally writes them:
 | `agent_bundle_rejected` | `agent`, `reason`: the archive cannot be downloaded or read, or is not the pinned one; no box was started. After `agent_bundle_verified`: the run's own copy was changed since; the box is destroyed and the agent did not run |
 | `agent_bundle_copied` | `agent`, `bytes` (size of the compressed archive), `duration_ms`: the agent bundle is in the box, every byte as it was compared |
 | `packages_copied` | `files` (how many), `bytes` (their total size), `duration_ms`: the prepared packages are in the box |
+| `workspace_created` | `repository` (the git directory that all worktrees of the repository share, an absolute path without links), `base_commit` (full object id): what the patch of this run belongs to. [`microbox branch`](#microbox-branch) reads it. Runs of v0.4.0 and older do not have it |
 | `image_rejected` | `image` (as requested: pinned name or dev reference), `reason` |
 | `login_state_found` | `location` (`workspace`, `packages` or `image`), `paths` (relative to the workspace or the packages folder, absolute guest paths in the image; control characters as `?`; at most 20, then `… and N more`): agent login state found before the agent ran (INV-24, see [Login state](#login-state)) |
 | `hook_result` | `hook` (`pre-start` or `on-violation`), `command` (argv), `origin` (`profile:<name>` or `project`), `trigger` (type of the event on stdin), `result` (`continue`, `block`, `failed` or `timeout`), `exit_code` (only when the hook exited normally), `reason` (stderr for `block`, a description otherwise; absent for `continue`), `duration_ms` |
@@ -313,13 +314,13 @@ Part of the public interface: numbers never change, new codes are only added. `-
 
 | Code | Name | Meaning |
 |---|---|---|
-| 0 | `success` | The run finished and the agent exited 0; for `stop --all`, every box is gone; for `events`, `key`, `--version` and `--help`, the command worked. |
-| 1 | `internal_error` | Unexpected failure of the CLI or the runtime (workspace not creatable or removable, e.g. `HEAD` does not resolve or the directory is no git repository; state directory unusable; leftovers not destroyable; box failed to start, copy-in, exec or patch collection failed; runtime log not readable; box could not be destroyed or was stopped by `stop --all`; event file not creatable or writable or, for `events`, not readable, empty or not valid; `stop --all` could not destroy a box; for `key`, Ctrl-C, or the credential store is missing, locked or failed). Nothing about the result can be trusted. |
-| 2 | `usage` | The command line could not be parsed (unknown command or option, missing value or `--task`, `stop` without `--all`, both `--image` and `--dev-image`, unknown profile, malformed `--secret-source` or `--toolchain`, one secret or toolchain named twice, `--packages` twice or empty), `key store` got a value it cannot use or does not store, or cannot ask for one, no state directory can be determined (neither `--state-dir` nor `XDG_STATE_HOME` nor `HOME`), or `events` names a run without an event file. No run happened. |
+| 0 | `success` | The run finished and the agent exited 0; for `stop --all`, every box is gone; for `branch`, the branch exists; for `events`, `key`, `--version` and `--help`, the command worked. |
+| 1 | `internal_error` | Unexpected failure of the CLI or the runtime (workspace not creatable or removable, e.g. `HEAD` does not resolve or the directory is no git repository; state directory unusable; leftovers not destroyable; box failed to start, copy-in, exec or patch collection failed; runtime log not readable; box could not be destroyed or was stopped by `stop --all`; event file not creatable or writable or, for `events` and `branch`, not readable, empty or not valid; for `branch`, git failed; for `key`, Ctrl-C, or the credential store is missing, locked or failed; `stop --all` could not destroy a box). Nothing about the result can be trusted. |
+| 2 | `usage` | The command line could not be parsed (unknown command or option, missing value or `--task`, `stop` without `--all`, both `--image` and `--dev-image`, unknown profile, malformed `--secret-source`, `--toolchain` or run id, one secret or toolchain named twice, `--packages` twice or empty), `key store` got a value it cannot use or does not store, or cannot ask for one, no state directory can be determined (neither `--state-dir` nor `XDG_STATE_HOME` nor `HOME`), or `events` or `branch` names a run without an event file. No run happened. |
 | 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03: the version embedded in the installed microsandbox `msb` binary must be exactly 0.8.7). No box was started. |
 | 4 | `policy_rejected` | A profile or the project policy was rejected at load time, the project policy could not be read from the base commit (`--base` is not a commit), or a secret it references could not be loaded (including a `--secret-source` for a secret the policy does not have). No box was started. |
 | 5 | `limit_reached` | A setup, wall-clock or idle limit was hit. The box was destroyed; there is no patch. |
-| 6 | `patch_rejected` | The patch from the box broke a patch rule (INV-32). A `patch_rejected` event names reason and paths; no patch file is written. |
+| 6 | `patch_rejected` | The patch from the box broke a patch rule (INV-32). A `patch_rejected` event names reason and paths; no patch file is written. `branch` checks the patch file again and ends with this code when it breaks a rule now. |
 | 7 | `agent_failed` | The agent inside the box exited non-zero; the exit code is in `error`. No patch is collected. In a box with a [host service](#host-service), 125 is also what the process recorder exits with when it could not record the run; the agent's own exit code can be 125 too. |
 | 8 | `hook_blocked` | A `pre_start` hook blocked the start (exit 2), failed (any other exit, signal, spawn failure) or timed out (INV-13). No box was started. |
 | 9 | `image_rejected` | The image was refused (INV-02): the name has no pinned digest in this build, its cosign signature identity is not this repository's `images.yml` on `main` (unsigned, wrongly signed, `cosign` missing or failing), it is missing or changed in the [image store](#image-store), or `--dev-image` was given while `CI` is set. An `image_rejected` event names the image and the reason. No box was started. |
@@ -327,6 +328,7 @@ Part of the public interface: numbers never change, new codes are only added. `-
 | 11 | `toolchain_rejected` | A toolchain was refused (INV-04): its version has no pinned bundle in this build (the error lists the available ones), or its bundle has a wrong signature identity or digest, or cannot be fetched or is not in the image store. A `toolchain_rejected` event names the toolchain and the reason. No box was started. |
 | 12 | `packages_rejected` | The [packages folder](#prepared-packages) was refused (INV-05): it is missing or not a directory, it holds a link or a special file, it changed while it was copied, or it is larger than `packages_bytes`. A `packages_rejected` event names the entry and the reason. No box was started. |
 | 13 | `agent_bundle_rejected` | The [agent bundle](#agent-bundles) was refused (INV-06): its archive cannot be downloaded (no network, `curl` missing or failing) or is not the one this build pins. That goes for a new download and for the archive the host kept; no box was started. Or the run's own copy was changed between the check and the box: then the box was destroyed before the agent ran. An `agent_bundle_rejected` event names the agent and the reason. |
+| 14 | `branch_refused` | `microbox branch` made no branch and names the reason: the run did not succeed, has not finished or changed nothing; its record does not say where the patch belongs (v0.4.0 and older); the patch belongs to another repository or a commit that is not there; the branch exists, or a branch `microbox` is in its way; git does not know who you are; the patch does not apply. The repository's branches are as they were. |
 
 ### Login state
 
@@ -349,13 +351,14 @@ microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir
 microbox fetch --store <dir> [--image <name>]... [--toolchain <name>@<version>]... [--json]
 microbox stop --all [--state-dir <dir>] [--json]
 microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
+microbox branch <run-id> [--events-dir <dir>] [--json]
 microbox key store <NAME> [--stdin] [--json]
 microbox key remove <NAME> [--json]
 microbox --version [--json]
 microbox --help
 ```
 
-`--help`, `-h`, `help` and no arguments print the usage on stdout and exit 0. A command line that does not parse prints the error and the usage on stderr and exits 2. There is no option to skip preflight or to run without KVM (INV-01). The CLI needs `git` and, depending on the run, `cosign` (every pinned image and toolchain), `keepassxc-cli` (`keepassxc:` secrets) and `secret-tool` (`keyring` secrets, `microbox key`) in `PATH`. Run workspaces are created in `$TMPDIR/microbox-worktrees/<run_id>` (`/tmp` when `TMPDIR` is unset).
+`--help`, `-h`, `help` and no arguments print the usage on stdout and exit 0. A command line that does not parse prints the error and the usage on stderr and exits 2. There is no option to skip preflight or to run without KVM (INV-01). The CLI needs `git` and, depending on the run, `cosign` (every pinned image and toolchain), `keepassxc-cli` (`keepassxc:` secrets) and `secret-tool` (`keyring` secrets, `microbox key`) in `PATH`. Run workspaces, and the git directory of `microbox branch`, are created in `$TMPDIR/microbox-worktrees/<run_id>` (`/tmp` when `TMPDIR` is unset).
 
 `--version` prints `microbox <version>` on stdout and exits 0; with `--json`, `{"schema_version":1,"version":"<version>"}`. The version is the release's tag without the `v`. It takes no other argument.
 
@@ -419,6 +422,26 @@ Reads a run's event file back: `<events-dir>/<run-id>.jsonl`, or the given path 
 
 Without `--json`, the events and the grouped denials are printed as text for humans on stdout (never parse it). A record of another schema version, a line that is not an event record or an empty file makes the command exit `internal_error`; a run without an event file exits `usage`.
 
+### `microbox branch`
+
+Puts the patch of a run on the new branch `microbox/<run-id>` of the repository in the current directory: one commit on top of the run's base commit. It needs no KVM and starts no box.
+
+- `--events-dir <dir>`: where the run wrote its results. Default `.microbox-runs/`.
+- `--json`: one line of JSON on stdout. Without it, the same goes to stderr for humans:
+
+```json
+{"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","branch":"microbox/20261201T221500Z-3f9a0c1d2e4b5a69","commit":"<sha>","base_commit":"<sha>","author":"Ada Example <ada@example.org>","signed":false,"files":["src/lib.rs"]}
+```
+
+- **Your checkout stays as it is:** current branch, index and files, also with uncommitted changes. The repository gets the new objects and one reference, without a reflog.
+- **The repository must be the one the run started in**, told by its git directory. Any of its worktrees will do. A clone of it, or the same repository after it was moved, is another one.
+- **The commit** has you as author and committer and names the run in the trailer `Microbox-Run`. The name and address come from your git config (`user.name`, `user.email`, `author.*`): the repository's, `~/.gitconfig`, `~/.config/git/config` or the system's. Variables such as `GIT_AUTHOR_NAME`, `GIT_CONFIG_GLOBAL` and `XDG_CONFIG_HOME` do not count ([child processes](#providers)), and git's guess from the host's name does not either.
+- **The commit is not signed**, also with `commit.gpgSign`: a signing program is one more program that the config names. Sign it yourself after your review, for example with `git commit --amend -S` on the branch.
+- **No program is started** that the repository's config or the patch names ([how](architecture.md#a-patch-on-a-branch), [what remains](limits.md#security-limits)).
+- The run's patch size limit applies again (`patch_bytes` of its policy, else the default).
+
+Exit codes: 0, 1, 2 (no such run), 6 (the patch file breaks a rule) and 14 (any other reason why there is no branch).
+
 ### `microbox key`
 
 Stores a secret in the desktop's credential store, where the source [`keyring`](#providers) finds it, and removes it again:
@@ -445,7 +468,7 @@ Exit codes: 2 (`usage`) for a value that is refused and when the value would hav
 
 ### Errors with `--json`
 
-When a command fails before it has a result of its own (arguments that do not parse, no state directory, the runtime adapter or the built-in pinned digests cannot be set up, `fetch` or `key` fails, `events` cannot find or read its event file), `--json` prints one line with the same `schema_version`, `status` (the exit code's name), `exit_code` and `error` fields on stdout, and the error on stderr:
+When a command fails before it has a result of its own (arguments that do not parse, no state directory, the runtime adapter or the built-in pinned digests cannot be set up, `fetch` or `key` fails, `events` cannot find or read its event file, `branch` makes no branch), `--json` prints one line with the same `schema_version`, `status` (the exit code's name), `exit_code` and `error` fields on stdout, and the error on stderr:
 
 ```json
 {"schema_version":1,"status":"usage","exit_code":2,"error":"unknown option `--bogus` for `run`"}
@@ -562,4 +585,6 @@ The patch is `git diff --binary` against the base commit, produced inside the bo
 - names an absolute path, a `.`, `..` or empty component, a backslash or a control character (`unsafe_path`),
 - is anything but well-formed `git diff --binary` output (`malformed`): leading text, traditional `---`/`+++` patches without a `diff --git` header, hunks whose line counts do not match, text-only `Binary files differ` markers.
 
-A validated patch is applied only by the library function `apply_in_clean_checkout`: a new worktree of the base commit, `git apply --index` with `core.hooksPath=/dev/null` (INV-33), never in the directory the box saw. The `microbox` CLI itself stops at writing `<run_id>.patch`; applying it is up to the caller.
+`microbox run` knows only the modes that the patch states. A patch can move, copy or change a symlink or a submodule that the base commit already has without stating its mode, and `run` accepts it ([limits](limits.md#security-limits)). `microbox branch` also compares the result with the base commit and rejects such a patch, with the same reasons. Deleting a symlink or a submodule is allowed.
+
+A validated patch is applied in one of two ways. The library function `apply_in_clean_checkout` makes files to work with: a new worktree of the base commit, `git apply --index` with `core.hooksPath=/dev/null` (INV-33), never in the directory the box saw; the L3 tests use it. [`microbox branch`](#microbox-branch) checks the rules again, applies the patch in a git directory of its own and checks the result. `microbox run` itself stops at writing `<run_id>.patch`.

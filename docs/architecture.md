@@ -11,7 +11,7 @@ Run any coding agent on real tasks with full permissions while guaranteeing, fro
 ```
 ┌──────────────────────────── host (trusted) ────────────────────────────┐
 │                                                                        │
-│  microbox CLI (Rust)         commands: run, fetch, stop, events, key   │
+│  microbox CLI (Rust)   commands: run, fetch, stop, events, branch, key │
 │   ├─ policy loader     profiles + .microbox.toml from the base commit  │
 │   ├─ secret providers  env, keepassxc, keyring, prompt → memory only   │
 │   ├─ image verifier    pinned digest + cosign identity                 │
@@ -25,6 +25,7 @@ Run any coding agent on real tasks with full permissions while guaranteeing, fro
 │   ├─ lifecycle         state dir, slots, limits, leftover cleanup      │
 │   ├─ event pipeline    runtime.log → JSONL events → redactor → file    │
 │   ├─ patch validator   rejects .git/, .github/workflows/, symlinks, …  │
+│   ├─ branch            a run's patch as a commit, no foreign programs  │
 │   └─ SandboxRuntime ── microsandbox adapter (only place using the SDK) │
 │                              │                                         │
 │  microsandbox runtime ◄──────┘  egress policy, TLS interception,       │
@@ -53,9 +54,9 @@ A box with a host service also has a process recorder: it reports every program 
 
 | Crate | Role |
 |---|---|
-| `crates/microbox` | Library. Main seam: `run(RunRequest, &dyn SandboxRuntime) -> RunOutcome`. Everything on the host: `policy`, `secrets`, `image`, `toolchain`, `agent`, `packages`, `tar`, `workspace`, `patch`, `hooks`, `events`, `lifecycle`, `limits`, `login_state`, `owner_lock`, `preflight`, and the `SandboxRuntime` interface (`runtime.rs`). No runtime types. |
+| `crates/microbox` | Library. Main seam: `run(RunRequest, &dyn SandboxRuntime) -> RunOutcome`. Everything on the host: `policy`, `secrets`, `image`, `toolchain`, `agent`, `packages`, `tar`, `workspace`, `patch`, `branch`, `clean_checkout`, `hooks`, `events`, `lifecycle`, `limits`, `login_state`, `owner_lock`, `preflight`, and the `SandboxRuntime` interface (`runtime.rs`). No runtime types. |
 | `crates/microbox-microsandbox` | The microsandbox adapter, `MicrosandboxRuntime: SandboxRuntime`. Only `src/sdk.rs` uses SDK types; `plan.rs` (`BoxPlan`), `retry.rs` (when a box start is tried again), `guest.rs` (fixed commands, box names and paths) and `secret_log.rs` are plain data and L1-tested. |
-| `crates/microbox-cli` | The `microbox` binary: argument parsing (standard library only), `--json` output, exit codes. A thin shell over `run()`, `stop_all()`, `EventsReport` and, for `microbox key`, `Keyring` and `Terminal`, wired to the adapter. |
+| `crates/microbox-cli` | The `microbox` binary: argument parsing (standard library only), `--json` output, exit codes. A thin shell over `run()`, `stop_all()`, `create_branch()`, `EventsReport` and, for `microbox key`, `Keyring` and `Terminal`, wired to the adapter. |
 | `images/base/recorder` | The process recorder, `microbox-recorder`: not part of the CLI but of `microbox-base`, built with the image. `recording.rs` turns audit records into protocol records, `service.rs` sends them (both L1-tested), `kernel.rs` holds the audit socket and rules, `agent.rs` the agent's control group, `supervisor.rs` runs the agent's command. |
 
 ### `SandboxRuntime`
@@ -87,7 +88,7 @@ Synchronous, `Sync` (the host watches limits while `exec` runs on another thread
 6. **Clean up leftovers, verify the image**: boxes recorded in the state directory whose run no longer holds them, and boxes the runtime reports through `SandboxRuntime::leftovers()`, are destroyed before this run starts its own box. A leftover that cannot be destroyed ends the run (`internal_error`, 1). What a killed run fetched is removed too. Details in "Host state and cleanup". Then the image name (default `microbox-claude`) is looked up in the digests pinned in `images/image-digests.json` (compiled in), and `cosign verify` checks the signature identity (`SIGNATURE_IDENTITY`: `images.yml` on `main`, GitHub OIDC issuer) for exactly that digest. With `--store` ([ADR-0015](adr/0015-image-store.md)) cosign checks the copy in the image store, with the Sigstore keys compiled into the binary and without network; then the host compares the manifest, the config and every layer with the pinned digest while it writes them into an archive without a name in the state directory, and the box boots from that archive. The verdict is an `image_verified`, `image_unverified` (`--dev-image`) or `image_rejected` event (`image_rejected`, 9).
 7. **Copy the packages, fetch the toolchains and the agent bundle**: the folder of [prepared packages](configuration.md#prepared-packages), if the caller names one, is copied into a tar archive in the state directory (INV-05). Every directory and file is opened relative to the directory it was found in and never through a link, and its kind, links and size are checked on the open file, so an entry swapped meanwhile is refused or copied as it was. After a file was read, its name must still lead to it, with a link count of 1 and an unchanged change time; so a hard link that was there only for a moment is refused too ([what remains](limits.md#security-limits)). The archive has no name from the start: nothing can replace it later and a killed run leaves none behind. A refusal is a `packages_rejected` event (12). The content is scanned for agent login state (INV-24) as it is written into the archive, so what was scanned is what reaches the box; paths are judged with the folder's own resolved path in front; a finding ends the run once the copy is complete (`login_state_found`, 10). Then each toolchain bundle of this run is checked like the image ([ADR-0013](adr/0013-toolchain-bundles.md)): `cosign verify` with the same identity, `cosign save` into `<state_dir>/toolchains/<run_id>`, and the host's own comparison of manifest and layer with the pinned digest; with `--store`, a copy from the image store replaces the download. The directory is removed at once; the run keeps the checked archive as an open file. The verdict is a `toolchain_verified` or `toolchain_rejected` event (11). Last comes the agent bundle, if the caller chose one ([ADR-0017](adr/0017-agent-bundles.md)): `curl` downloads the maker's archive into `<state_dir>/agents/<run_id>` when the host does not have it, the run copies it into a file without a name, compares the bytes it copied with the checksum in the recipe, and only then the download gets its name in `<state_dir>/agents`. A later run copies and compares the kept archive in the same way. The verdict is an `agent_bundle_verified` or `agent_bundle_rejected` event (13).
 8. **Wait for a slot**: at most `parallel_boxes` (default 2) boxes run on a host; further runs wait for a free `slots/<n>.lock`. Worktrees of dead runs are removed.
-9. **Workspace**: the base revision is resolved to a commit id and a detached worktree is added at `<tmp>/microbox-worktrees/<run_id>` (git CLI, hooks and fsmonitor disabled, `GIT_DIR`-style variables ignored; the revision is `--base`, default `HEAD` of the current repository). Only tracked files of the commit exist there: never untracked or uncommitted files of the developer's checkout (INV-30). The worktree is guarded by `<run_id>.lock` for as long as it exists. Runs on one repository take turns with `git worktree` (see "Host state and cleanup"); the files are checked out outside that turn.
+9. **Workspace**: the base revision is resolved to a commit id and a detached worktree is added at `<tmp>/microbox-worktrees/<run_id>` (git CLI, hooks and fsmonitor disabled, `GIT_DIR`-style variables ignored; the revision is `--base`, default `HEAD` of the current repository). Only tracked files of the commit exist there: never untracked or uncommitted files of the developer's checkout (INV-30). The worktree is guarded by `<run_id>.lock` for as long as it exists. Runs on one repository take turns with `git worktree` (see "Host state and cleanup"); the files are checked out outside that turn. A `workspace_created` event records repository and commit.
 10. **Login-state scan of the workspace**: the worktree is scanned on the host for agent login state (INV-24), its paths judged as if below the repository's own directory, and for a linked worktree as if below that worktree too. A finding ends the run before any box exists (`login_state_found`, 10).
 11. **Hook `pre-start`**: each hook gets the `run_started` record on stdin. Exit 2 blocks; any other failure or a timeout blocks too (fail closed, INV-13). Hooks come only from profiles and the base-commit project policy. `hook_blocked`, 8; no box was started.
 12. **Start box**: the setup limit starts (default 10 min; it covers steps 12 to 14, never the agent's wall clock). `start(&BoxSpec)` with the verified image, egress policy (TLS interception on for allowed hostnames), secret bindings and limits; no host mounts. The run records the box in the state directory (`boxes/<run_id>.box`, locked) and guards it so that every later exit path destroys it. A start that returns after the setup limit ran out is destroyed at once (`limit_reached`, 5).
@@ -102,7 +103,35 @@ Synchronous, `Sync` (the host watches limits while `exec` runs on another thread
 21. **Validate and write the patch**: `validate_patch` checks the bytes against the effective `patch_bytes` limit and the patch rules ([configuration.md](configuration.md#patch-rules)): `patch_rejected` event and exit 6 on a violation, nothing kept. A valid non-empty patch is written to `<events_dir>/<run_id>.patch`; an empty diff is a successful empty result.
 22. **Summary**: `run_finished` carries status, exit code, error, duration and denial counts. `--json` prints the same facts as one line on stdout.
 
-Committing, pushing and opening a PR happen **outside** the box, on a trusted path that applies the patch in a separate clean checkout. The CLI has no command for this; the library provides `apply_in_clean_checkout` (new worktree of the base commit, `git apply --index`, hooks disabled, INV-33), which the L3 tests use and a consumer can call.
+Committing, pushing and opening a PR happen **outside** the box, on a trusted path that applies the patch in a separate clean checkout (INV-33). `microbox branch` commits it to a new branch; pushing is up to the user. The library also provides `apply_in_clean_checkout` (new worktree of the base commit, `git apply --index`, hooks disabled), which the L3 tests use because they need the files. It checks files out with the repository's config, filters included.
+
+## A patch on a branch
+
+[`microbox branch`](configuration.md#microbox-branch) calls `create_branch()`. The run may be long ago, so nothing is taken for granted: the repository, its config and the patch file are all untrusted.
+
+```
+create_branch
+  Record::read         the run's events: succeeded? which repository, base commit, patch limit?
+  validate_patch       the patch rules again (INV-32)
+  CleanCheckout        a git directory of its own, <tmp>/microbox-worktrees/<id>
+    config             written by git init, without template, user or system config; plus the
+                       repository's core.sharedRepository, if it is one of the known values
+    objects ─► link    to the repository's objects
+    refs    ─► link    to the repository's references (refs and packed-refs, or reftable)
+    read-tree, apply --cached
+    diff-index         no symlink or submodule added or changed? (INV-32)
+    write-tree, commit-tree
+    update-ref         refs/heads/microbox/<run-id>, only if it does not exist
+```
+
+- **Why its own git directory:** git starts programs that a repository's config names, and there are more with each version. Since git 2.54, for example, the config itself can hold hooks (`hook.<name>.command`), which `core.hooksPath` does not switch off. So no list of dangerous keys decides here: git does not see the repository's config at all. A `.gitattributes` in the patch can name a filter or driver, but nothing says which program that is. An object that is missing in a partial clone is an error and starts no download.
+- **Why no files:** the patch is applied to an index. No file is converted by a filter, no path from the patch reaches the file system, and names that differ only in case cannot collide.
+- **In the repository itself** git runs with its config for four questions only: where the git directory is, how references are stored, who shares the repository, and who the user is (`rev-parse`, `git config`, `git var`). None of them starts a program.
+- **The reference** is written by git, with its own lock and against the zero id, so an existing branch is never moved, also not when two commands race. The `reference-transaction` hook is not seen.
+- **In a shared repository** (`core.sharedRepository`) new objects, references and their directories get the modes that plain git gives them, so the others can go on working. A value that it does not know is an error (1).
+- `core.protectHFS` and `core.protectNTFS` are on, so a name that macOS or Windows reads as `.git` does not get on the branch.
+- **Why the result is checked too:** a patch need not state the mode of a file that the base commit has. Git's patch for a moved symlink does not say that it is one.
+- An attempt that fails once the patch is applied leaves objects that nothing refers to; `git gc` removes them.
 
 ## Host state and cleanup
 
@@ -113,6 +142,7 @@ A killed CLI must leave nothing behind past the next run (INV-23, INV-42). Per-r
 | Box record | `<state_dir>/boxes/<run_id>.box`, locked by its run | Next run (step 6), `stop --all` |
 | Parallel slot | `<state_dir>/slots/<n>.lock` | Released with the lock |
 | Worktree | `<tmp>/microbox-worktrees/<run_id>` and `<run_id>.lock` | The run, or the next run (step 8) |
+| Clean checkout of `microbox branch` | `<tmp>/microbox-worktrees/<id>` and `<id>.lock` | The command itself, or the next run (step 8) |
 | Fetched bundles | `<state_dir>/toolchains/<run_id>` and `<run_id>.lock` | The run right after the check, or the next run (step 6) |
 | Download of an agent bundle | `<state_dir>/agents/<run_id>` and `<run_id>.lock` | The run right after the check, or the next run (step 6) |
 | Checked agent bundles | `<state_dir>/agents/<name>-<version>.tgz` | Nobody: they are kept for the next runs, which compare them again |
@@ -137,7 +167,8 @@ One JSONL file per run, produced on the host only; nothing the guest writes beco
 runtime.log ──► RuntimeLogParser ──► denial, egress_allowed ──┐
 adapter: secret violations ───────► secret_violation ─────────┤
 run(): run_started, image_*, toolchain_*, agent_bundle_*,     ├─► EventLog ──► redactor ──► <run_id>.jsonl
-       packages_*, hook_result, login_state_found,            │
+       packages_*, workspace_created, hook_result,            │
+       login_state_found,                                     │
        limit_reached, patch_rejected, run_finished ───────────┘
 ```
 

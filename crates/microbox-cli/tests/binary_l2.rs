@@ -64,7 +64,7 @@ fn run_in(
 }
 
 #[test]
-fn exit_0_success_hands_back_a_patch_and_events_and_stop_read_the_host() {
+fn exit_0_success_hands_back_a_patch_and_branch_events_and_stop_read_the_host() {
     let dir = Dir::new("exit-0");
     let (repo, output) = run_in(&dir, &[], "echo changed > README.md", IMAGE, false);
     let summary = summary(&output, (0, "succeeded"));
@@ -77,6 +77,21 @@ fn exit_0_success_hands_back_a_patch_and_events_and_stop_read_the_host() {
     );
     assert!(!worktree_of(&summary).exists());
     assert!(box_records(&dir).is_empty());
+
+    // The patch of a real box, on a branch (INV-33).
+    git(&repo, &["config", "user.name", "Ada Example"]);
+    git(&repo, &["config", "user.email", "ada@example.invalid"]);
+    let branch = Command::new(env!("CARGO_BIN_EXE_microbox"))
+        .current_dir(&repo)
+        .args(["branch", summary["run_id"].as_str().unwrap(), "--json"])
+        .args(["--events-dir".as_ref(), dir.events().as_os_str()])
+        .output()
+        .unwrap();
+    assert_eq!(branch.status.code(), Some(0), "{branch:?}");
+    let made: serde_json::Value = serde_json::from_slice(&branch.stdout).unwrap();
+    let file = format!("{}:README.md", made["branch"].as_str().unwrap());
+    assert_eq!(git(&repo, &["show", &file]), "changed\n");
+    assert_eq!(git(&repo, &["status", "--porcelain", "-uno"]), "");
 
     let events = Command::new(env!("CARGO_BIN_EXE_microbox"))
         .args(["events", summary["run_id"].as_str().unwrap()])

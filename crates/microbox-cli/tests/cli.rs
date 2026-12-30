@@ -686,3 +686,252 @@ fn fetch_names_the_pinned_images_and_toolchains_and_downloads_nothing_for_an_unk
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const BRANCH_PATCH: &str = "\
+diff --git a/README.md b/README.md
+index 422c2b7..0f7bc76 100644
+--- a/README.md
++++ b/README.md
+@@ -1 +1 @@
+-base
++changed
+";
+
+/// A repository without an identity of its own, below a home directory, and in it the record and
+/// the patch of a run as `microbox run` writes them.
+struct BranchFixture {
+    dir: PathBuf,
+    base: String,
+}
+
+impl BranchFixture {
+    fn new(label: &str) -> Self {
+        let dir = temp_dir(label);
+        let mut fixture = Self {
+            base: String::new(),
+            dir,
+        };
+        std::fs::create_dir_all(fixture.repo().join(".microbox-runs")).unwrap();
+        std::fs::create_dir(fixture.dir.join("home")).unwrap();
+        fixture.git(&["init", "-q"]);
+        std::fs::write(fixture.repo().join("README.md"), "base\n").unwrap();
+        fixture.git(&["add", "README.md"]);
+        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+        fixture.git(&[&identity[..], &["commit", "-q", "-m", "base"]].concat());
+        fixture.base = fixture.git(&["rev-parse", "HEAD"]);
+        fixture.write_record(&fixture.repo().join(".git").canonicalize().unwrap());
+        std::fs::write(
+            fixture.results().join(format!("{EVENTS_RUN}.patch")),
+            BRANCH_PATCH,
+        )
+        .unwrap();
+        fixture
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.dir.join("repo")
+    }
+
+    /// Where `microbox run` writes without `--events-dir`.
+    fn results(&self) -> PathBuf {
+        self.repo().join(".microbox-runs")
+    }
+
+    fn write_record(&self, git_dir: &std::path::Path) {
+        let envelope = format!(
+            r#""schema_version":1,"run_id":"{EVENTS_RUN}","ts":"2026-12-01T22:15:00.123Z""#
+        );
+        let lines = [
+            r#""type":"run_started","policy":{"profiles":["offline"]}"#.to_owned(),
+            format!(
+                r#""type":"workspace_created","repository":"{}","base_commit":"{}""#,
+                git_dir.display(),
+                self.base
+            ),
+            r#""type":"run_finished","status":"succeeded","exit_code":0,"duration_ms":2"#
+                .to_owned(),
+        ];
+        let text: String = lines
+            .iter()
+            .map(|body| format!("{{{envelope},{body}}}\n"))
+            .collect();
+        std::fs::write(self.results().join(format!("{EVENTS_RUN}.jsonl")), text).unwrap();
+    }
+
+    fn set_global_identity(&self) {
+        std::fs::write(
+            self.dir.join("home/.gitconfig"),
+            "[user]\n\tname = Ada Example\n\temail = ada@example.invalid\n",
+        )
+        .unwrap();
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let out = self.command("git").args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn microbox(&self, args: &[&str]) -> Output {
+        self.command(env!("CARGO_BIN_EXE_microbox"))
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
+        command
+            .current_dir(self.repo())
+            .env("HOME", self.dir.join("home"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .env_remove("XDG_CONFIG_HOME");
+        command
+    }
+}
+
+impl Drop for BranchFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn branch_with_json_prints_what_it_made_with_the_users_global_identity() {
+    let fixture = BranchFixture::new("branch-json");
+    fixture.set_global_identity();
+
+    let out = fixture.microbox(&["branch", EVENTS_RUN, "--json"]);
+
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    let branch = format!("microbox/{EVENTS_RUN}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&stdout).unwrap(),
+        serde_json::json!({
+            "schema_version": 1,
+            "run_id": EVENTS_RUN,
+            "branch": branch,
+            "commit": fixture.git(&["rev-parse", &branch]),
+            "base_commit": fixture.base,
+            "author": "Ada Example <ada@example.invalid>",
+            "signed": false,
+            "files": ["README.md"],
+        })
+    );
+    assert_eq!(
+        fixture.git(&["show", &format!("{branch}:README.md")]),
+        "changed"
+    );
+    assert_eq!(fixture.git(&["status", "--porcelain", "-uno"]), "");
+}
+
+#[test]
+fn branch_takes_nothing_but_the_identity_from_the_users_git_config() {
+    let fixture = BranchFixture::new("branch-user-config");
+    fixture.set_global_identity();
+    let home = fixture.dir.join("home");
+    let template = home.join("template");
+    std::fs::create_dir(&template).unwrap();
+    let encoding = |name: &str| format!("[i18n]\n\tcommitEncoding = {name}\n");
+    std::fs::write(template.join("config"), encoding("ISO-8859-2")).unwrap();
+    let mut config = std::fs::read_to_string(home.join(".gitconfig")).unwrap();
+    config.push_str(&encoding("ISO-8859-1"));
+    config.push_str(&format!("[init]\n\ttemplateDir = {}\n", template.display()));
+    std::fs::write(home.join(".gitconfig"), config).unwrap();
+
+    let out = fixture.microbox(&["branch", EVENTS_RUN, "--json"]);
+
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let branch = format!("microbox/{EVENTS_RUN}");
+    let header = "\nencoding ISO-8859-";
+    let commit = fixture.git(&["cat-file", "commit", &branch]);
+    assert!(!commit.contains(header), "{commit}");
+    // Plain git does take them over.
+    fixture.git(&["commit", "-q", "--allow-empty", "-m", "x"]);
+    let commit = fixture.git(&["cat-file", "commit", "HEAD"]);
+    assert!(commit.contains(&format!("{header}1")), "{commit}");
+    fixture.git(&["init", "-q", "other"]);
+    let other = std::fs::read_to_string(fixture.repo().join("other/.git/config")).unwrap();
+    assert!(other.contains("ISO-8859-2"), "{other}");
+}
+
+#[test]
+fn branch_without_json_says_what_it_made_and_that_it_is_not_signed() {
+    let fixture = BranchFixture::new("branch-human");
+    fixture.set_global_identity();
+
+    let out = fixture.microbox(&["branch", EVENTS_RUN]);
+
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains(&format!("microbox/{EVENTS_RUN}")),
+        "{stderr}"
+    );
+    assert!(stderr.contains("not signed"), "{stderr}");
+    assert!(stderr.lines().all(|l| l.starts_with("microbox: ")));
+}
+
+#[test]
+fn branch_without_a_git_identity_says_how_to_set_one() {
+    let fixture = BranchFixture::new("branch-nobody");
+
+    let out = fixture.microbox(&["branch", EVENTS_RUN, "--json"]);
+
+    let error = json_error(&out, 14, "branch_refused");
+    assert!(
+        error["error"].as_str().unwrap().contains("user.email"),
+        "{error}"
+    );
+    assert_eq!(fixture.git(&["branch", "--list", "microbox/*"]), "");
+}
+
+#[test]
+fn branch_errors_have_their_exit_codes_and_json_objects() {
+    let fixture = BranchFixture::new("branch-errors");
+    fixture.set_global_identity();
+    let other = "20261201T221500Z-0000000000000000";
+    json_error(&fixture.microbox(&["branch", other, "--json"]), 2, "usage");
+    let elsewhere = [
+        "branch",
+        EVENTS_RUN,
+        "--events-dir",
+        "/nonexistent",
+        "--json",
+    ];
+    json_error(&fixture.microbox(&elsewhere), 2, "usage");
+
+    let patch = fixture.results().join(format!("{EVENTS_RUN}.patch"));
+    std::fs::write(&patch, "not a patch\n").unwrap();
+    let out = fixture.microbox(&["branch", EVENTS_RUN, "--json"]);
+    json_error(&out, 6, "patch_rejected");
+    std::fs::write(&patch, BRANCH_PATCH).unwrap();
+
+    fixture.write_record(std::path::Path::new("/somewhere/else/.git"));
+    let out = fixture.microbox(&["branch", EVENTS_RUN, "--json"]);
+    let error = json_error(&out, 14, "branch_refused");
+    assert!(
+        error["error"].as_str().unwrap().contains("/somewhere/else"),
+        "{error}"
+    );
+}
+
+#[test]
+fn branch_takes_exactly_one_run_id() {
+    for args in [
+        &["branch"][..],
+        &["branch", "../../etc/passwd"],
+        &["branch", "HEAD"],
+        &["branch", EVENTS_RUN, EVENTS_RUN],
+        &["branch", EVENTS_RUN, "--force"],
+        &["branch", EVENTS_RUN, "--events-dir"],
+    ] {
+        assert_eq!(microbox(args).status.code(), Some(2), "{args:?}");
+    }
+    let help = String::from_utf8(microbox(&["--help"]).stdout).unwrap();
+    assert!(help.contains("microbox branch <run-id>"), "{help}");
+}

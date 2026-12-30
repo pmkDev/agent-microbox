@@ -5,7 +5,9 @@
 //! shell over it.
 
 mod agent;
+mod branch;
 mod child_env;
+mod clean_checkout;
 mod events;
 mod hooks;
 mod image;
@@ -31,6 +33,7 @@ pub use agent::{
     AgentBundle, AgentBundleRejection, AgentFetcher, AgentRecipe, CLAUDE_CODE, CurlFetcher,
     DownloadError, RecipeFields, RootFile,
 };
+pub use branch::{BranchError, BranchRequest, RunBranch, create_branch};
 pub use events::{
     Denial, DenialGroup, DenialKind, EVENT_SCHEMA_VERSION, EgressAllowed, EgressEvent,
     EventsReport, EventsReportError, RunId, RuntimeLogParser,

@@ -10,15 +10,17 @@ use std::process::ExitCode as ProcessExitCode;
 use std::sync::Arc;
 
 use microbox::{
-    BaseCommit, BundleFetcher, CosignFetcher, CosignVerifier, DEFAULT_HOOK_TIMEOUT,
+    BaseCommit, BranchRequest, BundleFetcher, CosignFetcher, CosignVerifier, DEFAULT_HOOK_TIMEOUT,
     EVENT_SCHEMA_VERSION, EventsReport, ExitCode, FetchReport, HostEnv, ImageChoice, ImageRequest,
     ImageStore, ImageVerifier, Keepassxc, Keyring, KvmProbe, Limits, PinnedImages,
     PinnedToolchains, RunRequest, SecretProviders, StoreError, Terminal, ToolchainSupply,
-    WorkspaceRequest, run, stop_all,
+    WorkspaceRequest, create_branch, run, stop_all,
 };
 use microbox_microsandbox::MicrosandboxRuntime;
 
-use crate::args::{Command, EventsArgs, FetchArgs, RunArgs, StopArgs, USAGE, VersionArgs};
+use crate::args::{
+    BranchArgs, Command, EventsArgs, FetchArgs, RunArgs, StopArgs, USAGE, VersionArgs,
+};
 
 fn main() -> ProcessExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -33,6 +35,7 @@ fn main() -> ProcessExitCode {
         Ok(Command::StopAll(stop_args)) => stop_command(stop_args),
         Ok(Command::Events(events_args)) => events_command(events_args),
         Ok(Command::Key(key_args)) => key::run(key_args),
+        Ok(Command::Branch(branch_args)) => branch_command(branch_args),
         // Arguments that do not parse have no `json` field to read; any `--json` among them
         // asks for the error object.
         Err(e) if argv.iter().any(|a| a == "--json") => fail(true, ExitCode::Usage, &e),
@@ -87,6 +90,11 @@ fn state_dir(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
         return Ok(PathBuf::from(home).join(".local/state/microbox"));
     }
     Err("cannot find a state directory: set HOME or XDG_STATE_HOME, or pass --state-dir".into())
+}
+
+/// Where runs keep their worktrees, and `branch` its clean checkout.
+fn worktrees_dir() -> PathBuf {
+    std::env::temp_dir().join("microbox-worktrees")
 }
 
 /// What `run` and `stop` share: the host-wide state directory and the runtime adapter
@@ -168,7 +176,7 @@ fn run_command(args: RunArgs) -> ExitCode {
         limits: Limits::default(),
         workspace: WorkspaceRequest {
             base,
-            worktrees_dir: std::env::temp_dir().join("microbox-worktrees"),
+            worktrees_dir: worktrees_dir(),
         },
         image,
         toolchains,
@@ -293,6 +301,25 @@ fn events_command(args: EventsArgs) -> ExitCode {
             let error = format!("cannot read {}: {e}", file.display());
             return fail(args.json, ExitCode::InternalError, &error);
         }
+    }
+    ExitCode::Success
+}
+
+fn branch_command(args: BranchArgs) -> ExitCode {
+    let made = create_branch(&BranchRequest {
+        repo: PathBuf::from("."),
+        run_id: args.run_id,
+        events_dir: args.events_dir,
+        worktrees_dir: worktrees_dir(),
+    });
+    match made {
+        Ok(branch) if args.json => println!("{}", branch.summary_json()),
+        Ok(branch) => {
+            for line in branch.to_human().lines() {
+                eprintln!("microbox: {line}");
+            }
+        }
+        Err(e) => return fail(args.json, e.exit_code(), &e.to_string()),
     }
     ExitCode::Success
 }

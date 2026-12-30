@@ -100,12 +100,11 @@ Claude Code gets a copy of your last commit, without uncommitted changes, and yo
 ```sh
 run=20261201T221500Z-3f9a0c1d2e4b5a69   # yours, from the output of the run
 microbox events "$run"                  # what the box reached and what it was refused
-git -c core.hooksPath=/dev/null worktree add -b "microbox/$run" "../$run" HEAD
-git -C "../$run" -c core.hooksPath=/dev/null apply --index "$PWD/.microbox-runs/$run.patch"
-git -C "../$run" diff --cached
+microbox branch "$run"                  # the changes as a commit on the new branch microbox/<run-id>
+git diff "HEAD...microbox/$run"
 ```
 
-The last three commands put the patch on a new branch in a directory of its own. Read it before you run anything there: the box does not protect you from a patch that is [valid but harmful](docs/limits.md#security-limits).
+`microbox branch` leaves your checkout as it is and does not sign the commit ([details](docs/configuration.md#microbox-branch)). Read the changes before you run anything on that branch: the box does not protect you from a patch that is [valid but harmful](docs/limits.md#security-limits).
 
 All options are in [configuration](docs/configuration.md).
 
