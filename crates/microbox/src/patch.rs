@@ -11,6 +11,8 @@ use std::fmt;
 
 use serde::Serialize;
 
+use crate::screen::visible;
+
 /// Default patch size limit (docs/configuration.md, "Default limits").
 pub const DEFAULT_PATCH_LIMIT_BYTES: u64 = 1024 * 1024;
 
@@ -125,7 +127,7 @@ impl fmt::Display for PatchRejection {
         for v in &self.violations {
             write!(f, " {}", v.reason.as_str())?;
             if let Some(path) = &v.path {
-                write!(f, " ({path})")?;
+                write!(f, " ({})", visible(path))?;
             }
             if let Some(detail) = &v.detail {
                 write!(f, " [{detail}]")?;

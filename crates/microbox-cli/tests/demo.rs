@@ -5,8 +5,15 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[allow(dead_code)]
+#[path = "../../microbox/tests/support/pty.rs"]
+mod pty;
+
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+
+use pty::Pty;
 
 fn temp_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("microbox-demo-{label}-{}", std::process::id()));
@@ -75,6 +82,44 @@ fn without_json_it_says_on_stdout_why_it_shows_nothing() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("shows nothing about the box"), "{stdout}");
     assert!(stdout.contains("KVM"), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Like every command: what does not fit into the terminal goes on behind the mark.
+#[test]
+fn on_a_terminal_every_line_fits_and_none_goes_on_unmarked() {
+    let dir = temp_dir("terminal");
+    let pty = Pty::new();
+    pty.resize(60);
+
+    let status = Command::new(env!("CARGO_BIN_EXE_microbox"))
+        .current_dir(&dir)
+        .env("HOME", &dir)
+        .args(["demo", "--state-dir"])
+        .arg(dir.join("state"))
+        .stdin(Stdio::null())
+        .stdout(pty.stdin())
+        .stderr(pty.stdin())
+        .status()
+        .unwrap();
+
+    assert_eq!(status.code(), Some(3));
+    // The last thing on the screen, so that all before it is there.
+    let mut device = std::fs::File::options()
+        .write(true)
+        .open(&pty.device)
+        .unwrap();
+    device.write_all(b"END").unwrap();
+    pty.wait_for("END");
+    let screen = pty.screen().replace("\r\n", "\n");
+    assert!(
+        screen.starts_with("microbox: starting a box for the demo."),
+        "{screen}"
+    );
+    assert!(screen.contains("\n  | "), "{screen}");
+    for line in screen.lines() {
+        assert!(line.chars().count() <= 60, "{line:?} in {screen}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

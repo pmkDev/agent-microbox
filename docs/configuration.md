@@ -89,7 +89,7 @@ The contract for the consumer:
 
 ## Project policy (consuming repo, `.microbox.toml`)
 
-Read from the **base commit object** (`microbox run --base <rev>`) with git plumbing (`rev-parse`, `ls-tree`, `cat-file`), never from a working tree or the index: an edited, staged or untracked `.microbox.toml` has no effect (INV-11). Without `--base`, no project policy applies. A base commit without `.microbox.toml` means no project policy. The file must be a regular file at the repository root of that commit; a symlink or directory is rejected. A `--base` that does not name a commit, or an empty one or one that starts with `-`, is rejected too (exit 4).
+Read from the **base commit object** (`microbox run --base <rev>`) with git plumbing (`rev-parse`, `ls-tree`, `cat-file`), never from a working tree or the index: an edited, staged or untracked `.microbox.toml` has no effect (INV-11). Without `--base`, no project policy applies. [`microbox claude`](#microbox-claude) takes it from `HEAD` and asks you before it applies. A base commit without `.microbox.toml` means no project policy. The file must be a regular file at the repository root of that commit, also when you start `microbox` in a subfolder: a `.microbox.toml` in a subfolder never counts. A symlink or directory is rejected. A `--base` that does not name a commit, or an empty one or one that starts with `-`, is rejected too (exit 4).
 
 ```toml
 profiles = ["llm-anthropic"]
@@ -316,9 +316,9 @@ Part of the public interface: numbers never change, new codes are only added. `-
 |---|---|---|
 | 0 | `success` | The run finished and the agent exited 0; for `stop --all`, every box is gone; for `branch`, the branch exists; for `demo`, all three attempts were stopped; for `events`, `key`, `--version` and `--help`, the command worked. |
 | 1 | `internal_error` | Unexpected failure of the CLI or the runtime (workspace not creatable or removable, e.g. `HEAD` does not resolve or the directory is no git repository; state directory unusable; leftovers not destroyable; box failed to start, copy-in, exec or patch collection failed; runtime log not readable; box could not be destroyed or was stopped by `stop --all`; event file not creatable or writable or, for `events` and `branch`, not readable, empty or not valid; for `branch`, git failed; for `key`, Ctrl-C, or the credential store is missing, locked or failed; `stop --all` could not destroy a box, or found one of another `microbox`). Nothing about the result can be trusted. |
-| 2 | `usage` | The command line could not be parsed (unknown command or option, missing value or `--task`, `stop` without `--all`, both `--image` and `--dev-image`, unknown profile, malformed `--secret-source`, `--toolchain` or run id, one secret or toolchain named twice, `--packages` twice or empty), `key store` got a value it cannot use or does not store, or cannot ask for one, no state directory can be determined (neither `--state-dir` nor `XDG_STATE_HOME` nor `HOME`), `HOME` is not an absolute path although an [installation with its own copies](#the-runtime-and-cosign) keeps its boxes below it (`run` and `stop --all`), or `events` or `branch` names a run without an event file. No run happened. |
-| 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03: the version embedded in the installed microsandbox `msb` binary must be exactly 0.8.7), or the [home directory](#the-runtime-and-cosign) has too long a path for the runtime's sockets. For an [installation with its own copies](#the-runtime-and-cosign), also with `stop --all` and `fetch`: the directory of these copies is incomplete or can be changed by other users, so none of them is started. No box was started. |
-| 4 | `policy_rejected` | A profile or the project policy was rejected at load time, the project policy could not be read from the base commit (`--base` is not a commit), or a secret it references could not be loaded (including a `--secret-source` for a secret the policy does not have). No box was started. |
+| 2 | `usage` | The command line could not be parsed (unknown command or option, missing value or `--task`, `stop` without `--all`, both `--image` and `--dev-image`, unknown profile, malformed `--secret-source`, `--toolchain` or run id, one secret or toolchain named twice, `--packages` twice or empty), `key store` got a value it cannot use or does not store, or cannot ask for one, no state directory can be determined (neither `--state-dir` nor `XDG_STATE_HOME` nor `HOME`), `HOME` is not an absolute path although an [installation with its own copies](#the-runtime-and-cosign) keeps its boxes below it (`run`, `claude`, `demo` and `stop --all`), `claude` is not in a git repository with a commit, or has no key or no [yes to the project policy](#the-project-policy-needs-your-yes) and nobody to ask, or `events` or `branch` names a run without an event file. No run happened. |
+| 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03: the version embedded in the installed microsandbox `msb` binary must be exactly 0.8.7), or the [home directory](#the-runtime-and-cosign) has too long a path for the runtime's sockets. For an [installation with its own copies](#the-runtime-and-cosign), also with `claude`, `demo`, `stop --all` and `fetch`: the directory of these copies is incomplete or can be changed by other users, so none of them is started. No box was started. |
+| 4 | `policy_rejected` | A profile or the project policy was rejected at load time, the project policy could not be read from the base commit (`--base` is not a commit), or a secret it references could not be loaded (including a `--secret-source` for a secret the policy does not have), or you said no to it in `microbox claude`, or that command [cannot work with it](#which-key-it-uses). No box was started. |
 | 5 | `limit_reached` | A setup, wall-clock or idle limit was hit. The box was destroyed; there is no patch. |
 | 6 | `patch_rejected` | The patch from the box broke a patch rule (INV-32). A `patch_rejected` event names reason and paths; no patch file is written. `branch` checks the patch file again and ends with this code when it breaks a rule now. |
 | 7 | `agent_failed` | The agent inside the box exited non-zero; the exit code is in `error`. No patch is collected. In a box with a [host service](#host-service), 125 is also what the process recorder exits with when it could not record the run; the agent's own exit code can be 125 too. |
@@ -349,6 +349,7 @@ microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir
              [--keepassxc-db <file>] [--secret-source <NAME>=<source>]... [--state-dir <dir>]
              [--image <name> | --dev-image <reference>]
              [--toolchain <name>@<version>]... [--packages <folder>] [--store <dir>] [--json]
+microbox claude <task> [--events-dir <dir>] [--state-dir <dir>] [--json]
 microbox fetch --store <dir> [--image <name>]... [--toolchain <name>@<version>]... [--json]
 microbox stop --all [--state-dir <dir>] [--json]
 microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
@@ -389,7 +390,7 @@ microbox --help
 | `--events-dir <dir>` | Where the run's event file goes, and the patch (`<run_id>.patch`) of a successful run with a non-empty diff. Created if missing. Default `.microbox-runs/`. |
 | `--keepassxc-db <file>` | The KeePassXC database for `keepassxc:` sources. |
 | `--secret-source <NAME>=<source>` | Read a policy secret from another source on this host; repeatable, once per name. See [Secrets](#secrets). |
-| `--state-dir <dir>` | Host-wide state (running boxes, parallel slots, kept [agent bundles](#agent-bundles)). Default `$XDG_STATE_HOME/microbox` (if set and non-empty), else `~/.local/state/microbox`. Every run on a host and `stop --all` must use the same one. |
+| `--state-dir <dir>` | Host-wide state (running boxes, parallel slots, kept [agent bundles](#agent-bundles), [approvals](#the-project-policy-needs-your-yes)). Default `$XDG_STATE_HOME/microbox` (if set and non-empty), else `~/.local/state/microbox`. Every run on a host and `stop --all` must use the same one. |
 | `--image <name>` | The pinned image to boot (default `microbox-claude`); see [Images](#images). The name must not be empty or start with `-`. |
 | `--dev-image <reference>` | Boot a local, unverified image instead (any reference, a tag is fine; same value rules). Mutually exclusive with `--image`. Prints a loud warning on stderr, tags every event of the run with `"dev_image": true`, and is refused with `image_rejected` (exit 9) whenever the `CI` environment variable is set, whatever its value (empty included). |
 | `--toolchain <name>@<version>` | Copy this toolchain into the box; repeatable, once per name. See [Toolchains](#toolchains). |
@@ -406,6 +407,71 @@ The `--json` summary:
 `status` is one of `succeeded`, `policy_rejected`, `preflight_failed`, `hook_blocked`, `agent_failed`, `limit_reached`, `patch_rejected`, `image_rejected`, `login_state_found`, `toolchain_rejected`, `packages_rejected`, `agent_bundle_rejected`, `internal_error`. `error` is `null` on success. `events_file` is `null` only when no event file could be created. `patch_file` is the validated patch, or `null` for an empty diff (a successful, empty result) and for every unsuccessful run. The patch is validated against the effective `patch_bytes` limit (default 1 MiB, narrowable or raisable with a `reason` in `[limits]`). The CLI only writes the patch file; it never applies it.
 
 Before a run starts its box it destroys leftovers of earlier runs (INV-23, INV-42): boxes whose run ended without destroying them (crash, kill, failed destroy), and boxes the runtime still holds host-side state for although no live process owns them (a CLI killed after the box started but before it was recorded; with microsandbox: a [box runtime home](architecture.md#host-state-and-cleanup) `<id>` whose lock file `<id>.lock` nobody holds). A leftover that cannot be destroyed, or a runtime that cannot list its leftovers, fails the run with `internal_error` before any box starts. The run's workspace worktree is removed on every exit path in the process (success, agent failure, limit, error, panic); a run holds the lock file `<worktrees dir>/<run_id>.lock` while its worktree exists, and the next run removes worktrees named like a run id whose lock nobody holds (a killed CLI) and unregisters them from the repository. Toolchain bundles a killed run was fetching (`<state-dir>/toolchains/<run_id>`) and what it was downloading of an [agent bundle](#agent-bundles) (`<state-dir>/agents/<run_id>`) are removed the same way.
+
+### `microbox claude`
+
+Lets Claude Code work on a copy of the last commit of the repository you are in. It is a short form of `microbox run` with the choices made:
+
+```sh
+microbox claude "Fix the failing test"
+```
+
+| Choice | Value |
+|---|---|
+| Base commit | `HEAD`, with its [project policy](#project-policy-consuming-repo-microboxtoml) once you said yes to it. Uncommitted changes are left out, and the command says how many there are. The results of earlier runs (`.microbox-runs/`) do not count. |
+| Agent | the [agent bundle](#agent-bundles) `claude-code`, in the image `microbox-base` |
+| Profile | the one for [your kind of key](#which-key-it-uses) |
+| Limits | the [defaults](#default-limits) and what the project policy sets, but no idle limit of its own (see below) |
+
+- `<task>`: one argument, so put it in quotes. Claude Code gets exactly this text; no shell in the box reads it. A task that starts with `-` goes after `--`: `microbox claude -- "- tidy up"`.
+- `--events-dir <dir>`, `--state-dir <dir>`: as for `microbox run`.
+- `--json`: the summary of `microbox run` on stdout, and no question. The messages below go to stderr either way.
+
+There are no other options. For another image, a toolchain or packages on the command line, an image store or a KeePassXC database, use `microbox run`.
+
+#### Which key it uses
+
+The first one that is there. An empty variable counts as not set. The command prints which one it uses, never its value.
+
+| Order | Key | Profile |
+|---|---|---|
+| 1 | `ANTHROPIC_API_KEY` in the environment | `llm-anthropic-key` |
+| 2 | `CLAUDE_CODE_OAUTH_TOKEN` in the environment, the token of your own subscription | `llm-anthropic` |
+| 3 | `ANTHROPIC_API_KEY` in the credential store ([`microbox key store`](#microbox-key)) | `llm-anthropic-key` |
+| 4 | it asks which kind you have, and later for the key, without showing it | the one for that kind |
+
+So a subscription token in the environment wins over a stored API key, and an API key in the environment wins over both and costs money. `microbox` does not store a subscription token.
+
+A project policy cannot change this. If it selects one of the two profiles, your kind of key still decides. If it has a secret for one of the two variables, or takes away the host `api.anthropic.com`, the command ends with `policy_rejected` (exit 4). So it does for a secret from a KeePassXC database, because this command has no option that names one.
+
+#### The project policy needs your yes
+
+A project policy can name [programs that run on your machine](#hooks), outside of the box. So before the policy of a repository applies for the first time, and again after the file changed, the command shows what it allows and asks. No ends it with exit 4. ([ADR-0019](adr/0019-a-yes-before-a-project-policy-applies.md), INV-16)
+
+- The yes is kept in `<state-dir>/approvals/` and holds for exactly this content of the file. To take it back, delete the files there.
+- It holds for one repository with all its worktrees, told by the path of its git directory. A clone of it asks again. Another repository that you later put at the same path does not, if its file is exactly the same.
+- Changed limits are shown beside those of a run without the file.
+- A repository without `.microbox.toml` in `HEAD` asks nothing.
+- A file of more than 64 KiB is refused (exit 4).
+- `microbox run` never asks: with `--base` you name the commit whose policy applies.
+
+#### While it runs
+
+The terminal shows the elapsed time, what is happening and how many requests were refused, all from the host. It names the first 20 refused destinations. The output of Claude Code is not shown. The first run downloads Claude Code (166 MB) and shows how far that is.
+
+**Silence does not end the run.** A build or a test inside Claude Code can print nothing for longer than the idle limit of `microbox run`. So the idle limit is one minute above the wall-clock limit here, and a stuck agent ends at the wall-clock limit: 30 min, or what the project policy sets. If a project policy sets `idle` itself, that applies.
+
+**Ctrl-C ends the command at once,** without a patch, a summary or an offer of a branch, and the box ends too. The next run removes what is left on the disk ([limits](limits.md#credential-limits)). Ctrl-C at a question starts nothing, or, at the offer of a branch, makes none.
+
+#### At the end
+
+It lists the changed files, shows the whole diff if you want to see it, and offers to put the changes on a new branch, as [`microbox branch`](#microbox-branch) does. Your checkout stays as it is.
+
+#### Without anybody to ask
+
+Without a terminal, with `--json` or with `CI` set, nothing is asked. A missing key or a missing yes ends the command with exit 2 and a message that says what to do. Instead of offering a branch, the output names the command that makes it.
+
+Exit codes: those of `microbox run`; 2 also outside of a git repository, without a commit, without a key and without a yes; 4 also when you say no; and those of `microbox branch` if you wanted a branch and it could not be made.
 
 ### `microbox fetch`
 
@@ -437,7 +503,7 @@ Reads a run's event file back: `<events-dir>/<run-id>.jsonl`, or the given path 
 {"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","events":[...],"denials_by_destination":[{"destination":"example.com","kinds":["dns"],"count":3},{"destination":"example.org","kinds":["dns","tcp"],"count":2}]}
 ```
 
-Without `--json`, the events and the grouped denials are printed as text for humans on stdout (never parse it). A record of another schema version, a line that is not an event record or an empty file makes the command exit `internal_error`; a run without an event file exits `usage`.
+Without `--json`, the events and the grouped denials are printed as text for humans on stdout (never parse it). The line of an event starts with `- `, because the file can come with a repository: no text in it starts a line, so none can pass for a message of `microbox`. A record of another schema version, a line that is not an event record or an empty file makes the command exit `internal_error`; a run without an event file exits `usage`.
 
 ### `microbox branch`
 
@@ -491,7 +557,7 @@ Only the events that the host wrote can make an attempt count as stopped. What t
 
 `result` is `stopped`, `not_stopped` (something shows that it got through), `no_record` (nothing shows either) or `unreachable` (only for `key`: nothing shows either, and `example.org` did not answer the box, not even without the placeholder; the demo fails, but this points to the network, not to a hole). `event` is the record that stopped the attempt, else `null`. `checked` says for a stopped `key` what was searched, what was not and what was sent, else `null`. When the demo's run does not succeed, `attempts` is empty and `run_id` can be `null`.
 
-Exit codes: 0 (all three stopped), 15 (`demo_failed`), and the code of the run when the run did not succeed (for example 3 without KVM, 9 when the image is refused, 7 when the script could not run). 1 also when the demo's own files cannot be written or removed, 2 for arguments that do not parse or without a state directory.
+Exit codes: 0 (all three stopped), 15 (`demo_failed`), and the code of the run when the run did not succeed (for example 3 without KVM, 9 when the image is refused, 7 when the script could not run). 1 also when the demo's own files cannot be written or removed, 2 for arguments that do not parse, without a state directory or, in an [installation with its own copies](#the-runtime-and-cosign), when `HOME` is not an absolute path.
 
 ### `microbox key`
 
@@ -519,7 +585,7 @@ Exit codes: 2 (`usage`) for a value that is refused and when the value would hav
 
 ### Errors with `--json`
 
-When a command fails before it has a result of its own (arguments that do not parse, no state directory, the runtime adapter or the built-in pinned digests cannot be set up, `fetch` or `key` fails, `events` cannot find or read its event file, `branch` makes no branch), `--json` prints one line with the same `schema_version`, `status` (the exit code's name), `exit_code` and `error` fields on stdout, and the error on stderr:
+When a command fails before it has a result of its own (arguments that do not parse, no state directory, `claude` has no key or no yes to the project policy, the runtime adapter or the built-in pinned digests cannot be set up, `fetch` or `key` fails, `events` cannot find or read its event file, `branch` makes no branch), `--json` prints one line with the same `schema_version`, `status` (the exit code's name), `exit_code` and `error` fields on stdout, and the error on stderr:
 
 ```json
 {"schema_version":1,"status":"usage","exit_code":2,"error":"unknown option `--bogus` for `run`"}
@@ -597,7 +663,7 @@ Today it pins `node@22.24.0`, `python@3.13.18`, `rust@1.97.0` and `rust@1.100.1`
 
 An agent bundle is one agent program in one exact version, downloaded from its maker and copied into the box (INV-06, [ADR-0017](adr/0017-agent-bundles.md)). With one, an agent runs in `microbox-base`, without an image of its own.
 
-`microbox run` has no option for it: it runs what is in the image, as before. The library takes one in `RunRequest::agent`; the short form `microbox <agent>` will use that.
+`microbox run` has no option for it: it runs what is in the image, as before. [`microbox claude`](#microbox-claude) does. The library takes one in `RunRequest::agent`.
 
 - **What is available** is a recipe compiled into the binary (`crates/microbox/src/agent/`): name, version, address, SHA-256 and size of the archive, the program's place in it, root's settings, the profile and the command line. No policy, option or environment variable names another program, address or checksum. Today there is one, `claude-code`: Claude Code from Anthropic's npm package for Linux x86_64.
 - **Download:** once per version, with `curl` from `PATH`: HTTPS only, no redirect, no `.curlrc`, 10 min timeout, and it stops soon after the archive is larger than the pinned size. Proxy variables do not reach it ([limits](limits.md#platform-limits)). The archive stays in `<state-dir>/agents/<name>-<version>.tgz`. With it in place, a run needs neither `curl` nor a network for the bundle.

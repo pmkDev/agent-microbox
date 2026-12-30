@@ -14,11 +14,12 @@ use rustix::fs::OFlags;
 use serde::Serialize;
 
 use crate::clean_checkout::{CleanCheckout, Identity};
-use crate::events::{EVENT_SCHEMA_VERSION, EventsReport, RunId, shown};
+use crate::events::{EVENT_SCHEMA_VERSION, EventsReport, RunId};
 use crate::outcome::ExitCode;
 use crate::patch::{
     DEFAULT_PATCH_LIMIT_BYTES, PatchRejection, UntrustedPatch, validate_patch, validate_result,
 };
+use crate::screen::visible;
 use crate::workspace::{CommitId, WorkspaceError, git_command, io_err, repository};
 
 /// Which run, and where its results and the repository are.
@@ -57,11 +58,11 @@ pub struct RunBranch {
 pub enum BranchError {
     #[error("no run `{run_id}` ({} not found)", shown_path(.event_file))]
     UnknownRun { run_id: RunId, event_file: PathBuf },
-    #[error("cannot read {}: {}", shown_path(.file), shown(.reason))]
+    #[error("cannot read {}: {}", shown_path(.file), visible(.reason))]
     Unreadable { file: PathBuf, reason: String },
     #[error("run {0} has not finished, or was killed: there is no result to put on a branch")]
     NotFinished(RunId),
-    #[error("run {run_id} ended with `{}`: there is no patch to put on a branch", shown(.status))]
+    #[error("run {run_id} ended with `{}`: there is no patch to put on a branch", visible(.status))]
     NotSucceeded { run_id: RunId, status: String },
     #[error(
         "run {run_id} has no patch in {}: it changed nothing, or the file is gone",
@@ -75,8 +76,8 @@ pub enum BranchError {
     NoOrigin(RunId),
     #[error(
         "the patch of run {run_id} belongs to another repository: {}, not {}",
-        shown(.origin),
-        shown(.here)
+        visible(.origin),
+        visible(.here)
     )]
     OtherRepository {
         run_id: RunId,
@@ -84,7 +85,7 @@ pub enum BranchError {
         origin: String,
         here: String,
     },
-    #[error("{}", shown(&.0.to_string()))]
+    #[error("{}", visible(&.0.to_string()))]
     PatchRejected(PatchRejection),
     #[error("the repository does not have commit {base_commit}, which run {run_id} started from")]
     NoBaseCommit { run_id: RunId, base_commit: String },
@@ -248,7 +249,7 @@ impl RunBranch {
             self.files.len(),
             self.commit,
             self.base_commit,
-            shown(&self.author)
+            visible(&self.author)
         )
     }
 }
@@ -325,7 +326,7 @@ impl Record {
 /// The content of `path`, of a larger file one byte more than `limit`; `None` if there is no such
 /// file. The directory can come with the repository, so a link is not followed and a FIFO does
 /// not block.
-fn read_file(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn read_file(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
@@ -377,10 +378,10 @@ fn unreadable(file: &Path, reason: String) -> BranchError {
 
 /// What git printed, on one line.
 fn shown_lines(text: &str) -> String {
-    let lines: Vec<String> = text.lines().map(shown).collect();
+    let lines: Vec<String> = text.lines().map(visible).collect();
     lines.join("; ")
 }
 
 fn shown_path(path: &Path) -> String {
-    shown(&path.to_string_lossy())
+    visible(&path.to_string_lossy())
 }

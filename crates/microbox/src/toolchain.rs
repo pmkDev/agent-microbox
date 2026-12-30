@@ -447,7 +447,6 @@ pub(crate) fn remove_abandoned_below(parent: &Path) -> io::Result<()> {
         let both = format!("{} and {}", dir.display(), lock.display());
         let claimed = OwnerLock::claim_abandoned(&lock).map_err(|e| by_hand(&both, e))?;
         if let Some(lock) = claimed {
-            let dir = dir.clone();
             Scratch { dir, lock }
                 .remove()
                 .map_err(|e| by_hand(&both, e))?;
@@ -493,7 +492,7 @@ impl Scratch {
 }
 
 /// Creates `dir` (and missing parents), readable by the CLI user only.
-fn private_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)

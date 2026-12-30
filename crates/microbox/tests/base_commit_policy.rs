@@ -258,3 +258,57 @@ fn a_rejected_policy_starts_no_box_and_exits_policy_rejected() {
         events[0]
     );
 }
+
+/// Two policies in one commit: the one at the top counts, wherever in the repository one stands.
+#[test]
+fn from_a_subfolder_the_project_policy_is_still_the_one_at_the_top_of_the_commit() {
+    let dir = TempDir::new("base-subfolder");
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(repo.join("sub/deep")).unwrap();
+    std::fs::create_dir_all(repo.join("empty")).unwrap();
+    std::fs::write(repo.join("sub/.microbox.toml"), AGENT_EDIT).unwrap();
+    let commit = repo_with_commit(&repo, &[(".microbox.toml", COMMITTED)]);
+
+    for folder in ["", "sub", "sub/deep", "empty"] {
+        let request = PolicyRequest {
+            base: Some(base(&repo.join(folder), "HEAD")),
+            ..PolicyRequest::default()
+        };
+        let policy = EffectivePolicy::resolve(&request).unwrap();
+        assert_eq!(policy.project_policy_commit(), Some(&*commit), "{folder}");
+        assert_eq!(
+            hosts(&policy),
+            ["api.anthropic.com", "index.crates.io"],
+            "{folder}"
+        );
+    }
+
+    // A file in a subfolder alone is no project policy.
+    git(&repo, &["rm", "-q", ".microbox.toml"]);
+    git(&repo, &["commit", "-q", "-m", "without"]);
+    let project = ProjectPolicy::from_base_commit(&base(&repo.join("sub"), "HEAD")).unwrap();
+    assert_eq!(project, None);
+}
+
+/// The same through `run()`, as `microbox run --base HEAD` in a subfolder calls it.
+#[test]
+fn a_run_started_in_a_subfolder_keeps_the_hook_of_the_project_policy() {
+    let dir = TempDir::new("base-subfolder-run");
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/lib.rs"), "a\n").unwrap();
+    let hook = "[hooks]\npre_start = [{ command = [\"false\"] }]\n";
+    repo_with_commit(&repo, &[(".microbox.toml", hook)]);
+
+    for folder in ["", "src"] {
+        let mut run_request = request(&dir, kvm_present(&dir));
+        run_request.policy.base = Some(base(&repo.join(folder), "HEAD"));
+        run_request.workspace.base = base(&repo.join(folder), "HEAD");
+        let runtime = FakeRuntime::new(Script::default());
+
+        let outcome = run(run_request, &runtime);
+
+        assert_eq!(outcome.exit_code(), ExitCode::HookBlocked, "{folder}");
+        assert!(!runtime.started());
+    }
+}

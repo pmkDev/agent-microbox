@@ -2,6 +2,7 @@
 
 #![allow(dead_code)]
 
+pub mod claude;
 pub mod pty;
 pub mod secret_tool;
 

@@ -162,7 +162,7 @@ impl ScriptHost {
         std::fs::write(path, content).unwrap();
     }
 
-    fn run(&self, script: &str, files: &BTreeMap<String, String>, env: Vec<(String, String)>) {
+    fn run(&self, argv: &[String], files: &BTreeMap<String, String>, env: Vec<(String, String)>) {
         for (name, content) in files {
             std::fs::write(self.dir.path().join("workspace").join(name), content).unwrap();
             self.put(&format!("workspace/{name}"), content);
@@ -171,8 +171,8 @@ impl ScriptHost {
             "{}:/usr/local/bin:/usr/bin:/bin",
             self.dir.path().join("bin").display()
         );
-        let status = std::process::Command::new("/bin/sh")
-            .args(["-c", script])
+        let status = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
             .current_dir(self.dir.path().join("workspace"))
             .env_clear()
             .env("PATH", path)
@@ -311,7 +311,7 @@ impl SandboxRuntime for FakeBox {
         command: &AgentCommand,
         _activity: &Activity,
     ) -> Result<ExecResult, RuntimeError> {
-        self.seen().command = command.as_str().to_owned();
+        self.seen().command = command.argv().join(" ");
         assert!(!self.behaviour.panics, "fake runtime crashed during exec");
         if let Some(Meanwhile(happens)) = &self.meanwhile {
             happens();
@@ -321,7 +321,7 @@ impl SandboxRuntime for FakeBox {
                 let seen = self.seen();
                 (seen.files.clone(), seen.spec.as_ref().unwrap().guest_env())
             };
-            host.run(command.as_str(), &files, env);
+            host.run(command.argv(), &files, env);
         }
         Ok(ExecResult {
             exit_code: self.behaviour.exit_code,

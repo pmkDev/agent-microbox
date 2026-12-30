@@ -7,6 +7,7 @@
 mod agent;
 mod branch;
 mod child_env;
+mod claude;
 mod clean_checkout;
 mod demo;
 mod events;
@@ -24,6 +25,7 @@ mod preflight;
 mod private_copies;
 mod run;
 mod runtime;
+mod screen;
 mod secrets;
 mod shared_lock;
 mod tar;
@@ -36,6 +38,7 @@ pub use agent::{
     DownloadError, RecipeFields, RootFile,
 };
 pub use branch::{BranchError, BranchRequest, RunBranch, create_branch};
+pub use claude::{ClaudeError, ClaudeKey, ClaudeReport, ClaudeRequest, DEFAULT_EVENTS_DIR, claude};
 pub use demo::{Attempt, AttemptKind, AttemptResult, DemoReport, DemoRequest, demo};
 pub use events::{
     Denial, DenialGroup, DenialKind, EVENT_SCHEMA_VERSION, EgressAllowed, EgressEvent,
@@ -61,9 +64,10 @@ pub use patch::{
     Violation, validate_patch,
 };
 pub use policy::{
-    AllowEntry, BaseCommit, DEFAULT_PROFILE, EffectivePolicy, HOST_SERVICE_NAME, HostService,
-    Hostname, PROJECT_POLICY_FILE, PolicyError, PolicyRequest, Profile, ProjectPolicy, SecretEntry,
-    SecretName, SecretSource, ToolchainEntry, UpstreamCa, profile_names,
+    AllowEntry, ApprovalError, ApprovedPolicy, BaseCommit, DEFAULT_PROFILE, EffectivePolicy,
+    HOST_SERVICE_NAME, HostService, Hostname, PROJECT_POLICY_FILE, PolicyError, PolicyRequest,
+    PolicyReview, Profile, ProjectPolicy, SecretEntry, SecretName, SecretSource, ToolchainEntry,
+    UpstreamCa, profile_names,
 };
 pub use preflight::{KvmProbe, PINNED_RUNTIME_VERSION, PreflightError};
 pub use private_copies::{PrivateCopies, PrivateCopiesError};
@@ -72,6 +76,7 @@ pub use runtime::{
     Activity, AgentCommand, BoxId, BoxSpec, CopyIn, ExecResult, RuntimeError, SandboxRuntime,
     SecretViolation,
 };
+pub use screen::{Screen, for_stdout};
 pub use secrets::{
     HostEnv, Keepassxc, KeepassxcUnlock, Keyring, Redactor, SecretBinding, SecretError,
     SecretProviders, SecretValue, Terminal, TerminalError, guest_env,

@@ -15,7 +15,6 @@ use crate::patch::Violation;
 mod report;
 mod runtime_log;
 
-pub(crate) use report::shown;
 pub use report::{DenialGroup, EventsReport, EventsReportError};
 pub use runtime_log::{Denial, DenialKind, EgressAllowed, EgressEvent, RuntimeLogParser};
 

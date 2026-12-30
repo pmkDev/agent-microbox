@@ -33,8 +33,7 @@ const REASON_CHARS: usize = 600;
 const BUS_VARIABLES: [&str; 2] = ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"];
 
 const NEEDS: &str = "microbox needs a running, unlocked credential store (Secret Service, such as \
-                     GNOME Keyring). WSL2, a login over SSH and a server usually have none: take \
-                     the source `prompt` or `env` there";
+                     GNOME Keyring). WSL2, a login over SSH and a server usually have none";
 
 /// The credential store of the user's desktop.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,7 +132,7 @@ impl Keyring {
     }
 
     /// The value under `name`, without a line break at its end.
-    pub(super) fn read(&self, env: &HostEnv, name: &str) -> Result<SecretValue, SecretError> {
+    pub(crate) fn read(&self, env: &HostEnv, name: &str) -> Result<SecretValue, SecretError> {
         let (success, output) = self.call(env, &["lookup"], name, None)?;
         // It is a value only if it is text; no error may say more about it.
         let value = String::from_utf8(output.stdout.clone())

@@ -12,7 +12,7 @@ agent-microbox is a Rust CLI on top of [microsandbox](https://github.com/superra
 - **A record of every run**: what it reached, what it was refused and how it ended, as one JSON object per line.
 - **No KVM, no box**: there is no weaker fallback mode.
 
-> **Status:** pre-alpha, one maintainer. CI boots real boxes for every change to the code, and v0.4.0 solved its test task with [real Claude Code](https://github.com/pmkDev/agent-microbox/actions/runs/52592561184). [Releases](https://github.com/pmkDev/agent-microbox/releases) are 0.x, and only the newest one gets fixes. Next is an [easy start](docs/spec/easy-start.md): an installer, a setup wizard and `microbox claude "<task>"` ([progress](https://github.com/pmkDev/agent-microbox/issues/135)). It runs on x86_64 Linux and has one agent, Claude Code; what else it cannot do is in [limits](docs/limits.md).
+> **Status:** pre-alpha, one maintainer. CI boots real boxes for every change to the code, and v0.4.0 solved its test task with [real Claude Code](https://github.com/pmkDev/agent-microbox/actions/runs/52592561184). [Releases](https://github.com/pmkDev/agent-microbox/releases) are 0.x, and only the newest one gets fixes. Next is an [easy start](docs/spec/easy-start.md): an installer and a setup wizard ([progress](https://github.com/pmkDev/agent-microbox/issues/135)). It runs on x86_64 Linux and has one agent, Claude Code; what else it cannot do is in [limits](docs/limits.md).
 
 **Two projects build on it:** [AMP](https://github.com/pmkDev/agent-microbox-platform) runs agents in boxes on Kubernetes, with monitoring; it has a [live demo](https://amp-live-demo.philippkoulen.workers.dev). The [factory](https://github.com/pmkDev/agent-microbox-factory) turns GitHub issues into reviewed pull requests, with AMP.
 
@@ -66,19 +66,18 @@ It ends with `run … succeeded`. Otherwise the error says what is missing; [the
 
 ### 4. Let Claude Code work on your repository
 
-Write down the task. A shell in the box reads this line, so keep `'`, `"`, `$` and backticks out of your own words:
+At the top of your repository:
 
 ```sh
-task='claude -p "Fix the failing test" --output-format stream-json --verbose --permission-mode bypassPermissions --max-turns 40 < /dev/null'
+microbox claude "Fix the failing test"
 ```
 
-Then run it with **your own** Claude subscription or **your own** API key. Everyone in a team uses their own: sharing a login or its token is not allowed. What applies to subscriptions, to company plans and to API keys is on [Anthropic's page](https://code.claude.com/docs/en/legal-and-compliance).
+It needs **your own** Claude subscription or **your own** API key. Everyone in a team uses their own: sharing a login or its token is not allowed. What applies to subscriptions, to company plans and to API keys is on [Anthropic's page](https://code.claude.com/docs/en/legal-and-compliance).
 
 **(a) With a Claude subscription.** Make a token with [Claude Code](https://code.claude.com/docs/en/setup) on your machine. It is shown once and valid for a year, so keep it in your password manager:
 
 ```sh
 claude setup-token
-microbox run --profile llm-anthropic --secret-source CLAUDE_CODE_OAUTH_TOKEN=prompt --task "$task"
 ```
 
 `microbox` asks for the token in each run, does not show it and does not store it.
@@ -87,25 +86,30 @@ microbox run --profile llm-anthropic --secret-source CLAUDE_CODE_OAUTH_TOKEN=pro
 
 ```sh
 microbox key store ANTHROPIC_API_KEY   # asks for the key
-microbox run --profile llm-anthropic-key --secret-source ANTHROPIC_API_KEY=keyring --task "$task"
 ```
 
-Without a credential store, as in WSL2 or over SSH, write `=prompt` instead of `=keyring` and type the key in each run.
+`microbox claude` finds it there. Without a credential store, as in WSL2 or over SSH, it asks for the key in each run.
 
-Never write a token or a key into a command: it would stay in the history of your shell. The box sees only a placeholder either way.
+Both can also come from the environment ([which one it uses](docs/configuration.md#which-key-it-uses)). Never write a token or a key into a command: it would stay in the history of your shell. The box sees only a placeholder either way.
 
 ### 5. Take the result
 
-Claude Code gets a copy of your last commit, without uncommitted changes, and your files stay as they are. It reaches only `api.anthropic.com`. A run ends without a patch after 30 minutes, or after 5 minutes without output ([limits](docs/configuration.md#default-limits)). For more, see [toolchains](docs/configuration.md#toolchains) such as Python and Rust, and [further hosts](docs/configuration.md#project-policy-consuming-repo-microboxtoml). The run leaves two files in `.microbox-runs/`, which you can add to your `.gitignore`: the events, and a patch if something was changed.
+Claude Code gets a copy of your last commit, without uncommitted changes, and your files stay as they are. It reaches only `api.anthropic.com`. The terminal shows the time and what was refused. A run ends without a patch after 30 minutes ([limits](docs/configuration.md#default-limits)).
+
+At the end you see the changed files, can look at the diff, and can have the changes on a new branch. Your checkout stays as it is, and the commit is not signed ([details](docs/configuration.md#microbox-branch)).
+
+For more, such as [toolchains](docs/configuration.md#toolchains) and [further hosts](docs/configuration.md#project-policy-consuming-repo-microboxtoml), commit a `.microbox.toml` to the repository. Such a file can also start programs on your machine, so `microbox claude` shows what it allows and [asks you once](docs/configuration.md#the-project-policy-needs-your-yes).
+
+The run leaves two files in `.microbox-runs/`, which you can add to your `.gitignore`: the events, and a patch if something was changed.
 
 ```sh
 run=20261201T221500Z-3f9a0c1d2e4b5a69   # yours, from the output of the run
 microbox events "$run"                  # what the box reached and what it was refused
-microbox branch "$run"                  # the changes as a commit on the new branch microbox/<run-id>
+microbox branch "$run"                  # the branch microbox/<run-id>, if you said no to it before
 git diff "HEAD...microbox/$run"
 ```
 
-`microbox branch` leaves your checkout as it is and does not sign the commit ([details](docs/configuration.md#microbox-branch)). Read the changes before you switch to that branch or merge it: the box does not protect you from a patch that is [valid but harmful](docs/limits.md#security-limits).
+Read the changes before you switch to that branch or merge it: the box does not protect you from a patch that is [valid but harmful](docs/limits.md#security-limits).
 
 All options are in [configuration](docs/configuration.md).
 

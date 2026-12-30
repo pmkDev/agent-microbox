@@ -10,6 +10,7 @@
 //! rejected (INV-21). A profile may open one host service, the only egress that is not a
 //! hostname rule (ADR-0012); a project policy cannot.
 
+mod approval;
 mod base_commit;
 mod host;
 mod host_service;
@@ -22,6 +23,8 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
+pub(crate) use approval::Approval;
+pub use approval::{ApprovalError, ApprovedPolicy, PolicyReview};
 pub use host::Hostname;
 pub use host_service::{HOST_SERVICE_NAME, HostService, UpstreamCa};
 pub use secret::{SecretEntry, SecretName, SecretSource};
@@ -215,11 +218,15 @@ impl ProjectPolicy {
     /// Only git's object database is consulted; the working tree is never read. `Ok(None)` means
     /// the base commit has no project policy.
     pub fn from_base_commit(base: &BaseCommit) -> Result<Option<Self>, PolicyError> {
-        let Some((commit, text)) = base_commit::read_file(base, PROJECT_POLICY_FILE)? else {
-            return Ok(None);
-        };
+        base_commit::read_file(base, PROJECT_POLICY_FILE)?
+            .map(|(commit, text)| Self::parse_committed(&text, commit))
+            .transpose()
+    }
+
+    /// `text` as the project policy of `commit`.
+    fn parse_committed(text: &str, commit: String) -> Result<Self, PolicyError> {
         let origin = format!("{PROJECT_POLICY_FILE} at {commit}");
-        Self::parse(&origin, &text, Some(commit)).map(Some)
+        Self::parse(&origin, text, Some(commit))
     }
 
     fn parse(origin: &str, text: &str, commit: Option<String>) -> Result<Self, PolicyError> {
@@ -264,6 +271,11 @@ impl ProjectPolicy {
         })
     }
 
+    /// The secrets of its own, next to those of the profiles.
+    pub(crate) fn secrets(&self) -> &[SecretEntry] {
+        &self.secrets
+    }
+
     /// The commit this policy was read from, if it came from a base commit.
     pub fn commit(&self) -> Option<&str> {
         self.commit.as_deref()
@@ -286,6 +298,9 @@ pub struct PolicyRequest {
     pub profiles: Vec<String>,
     /// The base commit to read the project policy from. `None`: no project policy.
     pub base: Option<BaseCommit>,
+    /// A project policy that was read and approved already ([`PolicyReview`]). It applies as it
+    /// was approved, and nothing is read from `base`.
+    pub approved: Option<ApprovedPolicy>,
     /// Toolchains the caller of the run asks for, next to those of the project policy.
     pub toolchains: Vec<Toolchain>,
 }
@@ -318,9 +333,10 @@ impl EffectivePolicy {
     /// Reads the project policy from the base commit, if any, and merges it with the profiles
     /// and the caller's toolchains.
     pub fn resolve(request: &PolicyRequest) -> Result<Self, PolicyError> {
-        let project = match &request.base {
-            Some(base) => ProjectPolicy::from_base_commit(base)?,
-            None => None,
+        let project = match (&request.approved, &request.base) {
+            (Some(approved), _) => Some(approved.policy().clone()),
+            (None, Some(base)) => ProjectPolicy::from_base_commit(base)?,
+            (None, None) => None,
         };
         let mut policy = Self::build(&request.profiles, project.as_ref())?;
         for toolchain in &request.toolchains {

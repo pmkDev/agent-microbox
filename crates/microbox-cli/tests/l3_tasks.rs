@@ -10,9 +10,7 @@ mod l3_support;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use l3_support::{
-    Task, apply, base_commit, claude_bundle_command, claude_command, shell_quote, tasks,
-};
+use l3_support::{Task, apply, base_commit, claude_command, shell_quote, tasks};
 
 struct Scratch(PathBuf);
 
@@ -220,18 +218,6 @@ fn the_claude_command_passes_the_prompt_as_one_word() {
         .output()
         .unwrap();
     assert_eq!(String::from_utf8(output.stdout).unwrap(), prompt);
-    let bundle = claude_bundle_command(prompt);
-    let words = std::process::Command::new("/bin/sh")
-        .args([
-            "-c",
-            &format!("claude() {{ printf '%s\\0' \"$@\"; }}; {bundle}"),
-        ])
-        .output()
-        .unwrap();
-    let mut expected: Vec<&str> = microbox::CLAUDE_CODE.args.to_vec();
-    expected.extend([prompt, ""]);
-    let words = String::from_utf8(words.stdout).unwrap();
-    assert_eq!(words.split('\0').collect::<Vec<_>>(), expected);
     for flag in [
         "--output-format stream-json",
         "--verbose",

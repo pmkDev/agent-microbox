@@ -93,6 +93,7 @@ fn copies_that_others_can_change_start_nothing() {
 
     for command in [
         &["run", "--task", "true"][..],
+        &["claude", "task"],
         &["stop", "--all"],
         &["demo"],
     ] {
@@ -103,6 +104,9 @@ fn copies_that_others_can_change_start_nothing() {
             .output()
             .unwrap();
         assert_eq!(done.status.code(), Some(3), "{command:?}: {done:?}");
+        // Not the same code for a missing /dev/kvm.
+        let error = String::from_utf8_lossy(&done.stderr);
+        assert!(error.contains("can be written by other users"), "{error}");
         assert!(!host.path("home/.microbox").exists());
     }
 }
@@ -115,15 +119,15 @@ fn no_command_takes_the_default_cosign_or_runtime() {
     for entry in fs::read_dir(src).unwrap() {
         let path = entry.unwrap().path();
         let text = fs::read_to_string(&path).unwrap();
-        for default in [
-            "CosignVerifier::new(",
-            "CosignFetcher::new(",
-            "ImageStore::new(",
-        ] {
-            assert!(!text.contains(default), "{}: {default}", path.display());
+        for named in ["CosignVerifier", "CosignFetcher", "ImageStore"] {
+            for default in ["::new(", "::default("] {
+                let default = format!("{named}{default}");
+                assert!(!text.contains(&default), "{}: {default}", path.display());
+            }
         }
         // Only `runtime()` in main.rs makes the runtime.
-        let runtimes = text.matches("MicrosandboxRuntime::new(").count();
+        let runtimes = text.matches("MicrosandboxRuntime::new(").count()
+            + text.matches("MicrosandboxRuntime::default(").count();
         let allowed = usize::from(path.ends_with("main.rs"));
         assert!(runtimes <= allowed, "{}", path.display());
     }
@@ -188,6 +192,7 @@ fn an_installation_without_a_home_directory_is_a_usage_error() {
     for home in [None, Some("relative")] {
         for command in [
             &["run", "--task", "true"][..],
+            &["claude", "task"],
             &["stop", "--all"],
             &["demo"],
         ] {

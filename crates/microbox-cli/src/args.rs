@@ -5,15 +5,17 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use microbox::{
-    AgentCommand, BaseCommit, ImageChoice, PolicyRequest, RunId, SecretSource, Toolchain,
-    profile_names,
+    AgentCommand, BaseCommit, DEFAULT_EVENTS_DIR, ImageChoice, PolicyRequest, RunId, SecretSource,
+    Toolchain, profile_names,
 };
 
+use crate::claude::ClaudeArgs;
 use crate::demo::DemoArgs;
 use crate::key::KeyArgs;
 
 pub const USAGE: &str = "\
 Usage:
+  microbox claude \"<task>\" [--events-dir <dir>] [--state-dir <dir>] [--json]
   microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>]
                [--keepassxc-db <file>] [--secret-source <NAME>=<source>]...
                [--state-dir <dir>] [--image <name> | --dev-image <reference>]
@@ -28,7 +30,11 @@ Usage:
   microbox --version [--json]
   microbox --help
 
-Runs a coding agent inside a box (microVM). Profiles: offline (default), llm-anthropic
+claude lets Claude Code work on a copy of the last commit of the current repository, in a box, and
+offers you its changes on a new branch. It takes an API key or your own subscription token, and
+asks before the project policy of a repository applies for the first time.
+
+run runs any command inside a box (microVM). Profiles: offline (default), llm-anthropic
 (Claude subscription token), llm-anthropic-key (Anthropic API key), amp-forwarder.
 --base reads the project policy (.microbox.toml) from that commit of the current repository.
 --image picks a pinned, signature-verified image (default microbox-claude); --dev-image boots
@@ -50,7 +56,6 @@ what it tried and what stopped it. It needs no account and works from any direct
 Exit codes: docs/configuration.md.
 ";
 
-const DEFAULT_EVENTS_DIR: &str = ".microbox-runs";
 /// The image a run boots unless `--image` or `--dev-image` says otherwise.
 const DEFAULT_IMAGE: &str = "microbox-claude";
 
@@ -59,6 +64,7 @@ pub enum Command {
     Help,
     Version(VersionArgs),
     Run(Box<RunArgs>),
+    Claude(ClaudeArgs),
     Fetch(FetchArgs),
     StopAll(StopArgs),
     Events(EventsArgs),
@@ -139,6 +145,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> 
         None | Some("--help" | "-h" | "help") => Ok(Command::Help),
         Some("--version") => parse_version(args).map(Command::Version),
         Some("run") => parse_run(args).map(Box::new).map(Command::Run),
+        Some("claude") => crate::claude::parse(args).map(Command::Claude),
         Some("fetch") => parse_fetch(args).map(Command::Fetch),
         Some("stop") => parse_stop(args).map(Command::StopAll),
         Some("events") => parse_events(args).map(Command::Events),

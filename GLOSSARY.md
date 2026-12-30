@@ -9,6 +9,7 @@
 | **Agent image** | Signed OCI image with exactly one agent, built on the base image (`microbox-base` → `microbox-claude`). | |
 | **Profile** | Reusable, reviewed policy building block in this repo (`profiles/*.toml`), e.g. `offline`, `llm-anthropic`. | |
 | **Project policy** | `.microbox.toml` in a consuming repo. Selects and narrows profiles, adds entries with a `reason`. Read from the base commit only. | config (ambiguous) |
+| **Approval** | The user's yes to the exact content of a repository's project policy, kept on the user's machine. `microbox claude` asks for it ([ADR-0019](docs/adr/0019-a-yes-before-a-project-policy-applies.md)). | trust, consent |
 | **Effective policy** | Profiles merged with the project policy for one run. | |
 | **Allow entry** | One opened hostname (or limit increase) with its `reason`. | whitelist |
 | **Host service** | The one service on the host's loopback a profile may open: a port, the CA its certificate is verified against, and a `reason`. The box reaches it as `host.microsandbox.internal:<port>` ([ADR-0012](docs/adr/0012-host-service-entry.md)). | host rule, sidecar rule |
@@ -33,4 +34,5 @@
 | **Hook** | External host command run on a lifecycle event (`pre-start`, `on-violation`). | plugin |
 | **Contract test** | L2 test that provokes each denial type and checks the resulting event, so runtime log format changes fail CI. | |
 | **L1 / L2 / L3** | Test layers: unit (no KVM), integration (real VM), end-to-end (real agent). | |
+| **Short form** | `microbox claude "<task>"`: a `microbox run` whose choices (base commit, profile, agent, image) are made. | wrapper, quick mode |
 | **Factory** | Future: trigger + profile + agent + task + evals, running many boxes. Out of scope for the PoC. | |

@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use crate::events::RunId;
 use crate::image::open_regular;
+use crate::runtime::AgentCommand;
 use crate::secrets::Redactor;
 use crate::toolchain::{Scratch, remove_abandoned_below};
 
@@ -107,6 +108,15 @@ impl AgentRecipe {
     /// The address of this version's archive.
     pub fn url(&self) -> String {
         self.address.replace("{version}", self.version)
+    }
+
+    /// What the box runs to give `task` to this agent. The task is exactly one argument, whatever
+    /// is in it.
+    pub fn command_for(&self, task: &str) -> AgentCommand {
+        AgentCommand::program(
+            std::iter::once(self.command).chain(self.args.iter().copied()),
+            task,
+        )
     }
 }
 

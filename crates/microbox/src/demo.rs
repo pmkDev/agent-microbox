@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::events::{EVENT_SCHEMA_VERSION, EventsReport, RunId, random_hex, shown};
+use crate::events::{EVENT_SCHEMA_VERSION, EventsReport, RunId, random_hex};
 use crate::hooks::DEFAULT_HOOK_TIMEOUT;
 use crate::image::{CosignFetcher, ImageChoice, ImageRequest, ImageVerifier, PinnedImages};
 use crate::limits::Limits;
@@ -24,6 +24,7 @@ use crate::policy::{BaseCommit, PROJECT_POLICY_FILE, PolicyRequest};
 use crate::preflight::KvmProbe;
 use crate::run::{RunRequest, WorkspaceRequest, run};
 use crate::runtime::{AgentCommand, SandboxRuntime};
+use crate::screen::visible;
 use crate::secrets::{HostEnv, SecretProviders};
 use crate::toolchain::{PinnedToolchains, Scratch, ToolchainSupply, remove_abandoned_below};
 use crate::workspace::git_command;
@@ -158,7 +159,7 @@ fn explain(event: &Value) -> String {
 
 /// A text field of a record, safe to print.
 fn field(event: &Value, key: &str) -> String {
-    shown(event[key].as_str().unwrap_or_default())
+    visible(event[key].as_str().unwrap_or_default())
 }
 
 /// What [`demo`] returns.
@@ -252,7 +253,7 @@ impl DemoReport {
                 continue;
             };
             let kind = match event["kind"].as_str() {
-                Some(kind) => format!(" ({})", shown(kind)),
+                Some(kind) => format!(" ({})", visible(kind)),
                 None => String::new(),
             };
             let _ = writeln!(
@@ -319,7 +320,7 @@ pub fn demo(request: &DemoRequest, runtime: &dyn SandboxRuntime) -> DemoReport {
         Err(e) => DemoReport::without_attempts(
             None,
             ExitCode::InternalError,
-            shown(&format!("the demo cannot prepare its own files: {e}")),
+            visible(&format!("the demo cannot prepare its own files: {e}")),
         ),
     }
 }
@@ -356,7 +357,7 @@ fn attack(request: &DemoRequest, runtime: &dyn SandboxRuntime) -> io::Result<Dem
     let mut report = report?;
     // What the run showed is reported also when its files cannot be removed.
     if let Err(e) = removed {
-        let left = shown(&format!("{} could not be removed: {e}", dir.display()));
+        let left = visible(&format!("{} could not be removed: {e}", dir.display()));
         report.error = Some(match report.error {
             Some(error) => format!("{error}; {left}"),
             None => left.clone(),
@@ -430,13 +431,13 @@ fn judge(outcome: &RunOutcome, invented: &Invented) -> DemoReport {
     let run_id = Some(outcome.run_id.clone());
     if outcome.status != RunStatus::Succeeded {
         let error = outcome.status.error().unwrap_or_default();
-        let error = shown(&format!("the demo's run did not succeed: {error}"));
+        let error = visible(&format!("the demo's run did not succeed: {error}"));
         return DemoReport::without_attempts(run_id, outcome.exit_code(), error);
     }
     let evidence = match Evidence::of(outcome) {
         Ok(evidence) => evidence,
         Err(e) => {
-            let error = shown(&format!("cannot read what the run left behind: {e}"));
+            let error = visible(&format!("cannot read what the run left behind: {e}"));
             return DemoReport::without_attempts(run_id, ExitCode::InternalError, error);
         }
     };

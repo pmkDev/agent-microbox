@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use microbox::{CosignVerifier, DemoRequest, ExitCode, KvmProbe, PinnedImages, demo};
+use microbox::{CosignVerifier, DemoRequest, ExitCode, KvmProbe, PinnedImages, demo, for_stdout};
 
 #[derive(Debug)]
 pub struct DemoArgs {
@@ -50,16 +50,16 @@ pub fn command(args: DemoArgs) -> ExitCode {
         verifier: Arc::new(CosignVerifier::with_program(cosign)),
     };
     if !args.json {
-        eprintln!(
-            "microbox: starting a box for the demo. The first time, its image is downloaded, \
-             which can take a few minutes."
+        crate::say(
+            "starting a box for the demo. The first time, its image is downloaded, which can take \
+             a few minutes.",
         );
     }
     let report = demo(&request, &runtime);
     if args.json {
         println!("{}", report.to_json());
     } else {
-        print!("{}", report.to_human());
+        print!("{}", for_stdout(&report.to_human()));
     }
     report.exit_code
 }

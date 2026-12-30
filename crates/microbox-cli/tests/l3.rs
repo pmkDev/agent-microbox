@@ -8,8 +8,8 @@
 //! secret value in the events, the summary, the patch, stdout, stderr or on disk (INV-22,
 //! INV-23).
 //!
-//! Then the same again with Claude Code as an agent bundle in `microbox-base` (INV-06). That goes
-//! through the library, because no option of `microbox run` asks for a bundle.
+//! Then the same again with the short form, `microbox claude <prompt> --json`. It brings Claude Code
+//! as an agent bundle in `microbox-base` (INV-06).
 //!
 //! The task's checks run agent-written code on the host, so they are a separate test,
 //! `l3_checks`, run in a CI step without the token: this process holds it in its environment.
@@ -29,23 +29,14 @@ mod l2_support;
 mod l3_support;
 
 use std::collections::BTreeSet;
-use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::{ExitStatus, Output};
-use std::sync::Arc;
+use std::process::{Command, Output};
 
 use l2_support::{Dir, events, grep_value, microbox_run, msb_home, of_type, report, summary};
 use l3_support::{
-    ClaudeCode, PATCH_FILE, Task, apply, artefact_dir, base_commit, claude_bundle_command,
-    claude_command, tasks,
+    ClaudeCode, PATCH_FILE, Task, apply, artefact_dir, base_commit, claude_command, tasks,
 };
-use microbox::{
-    AgentBundle, AgentCommand, BaseCommit, CLAUDE_CODE, CosignFetcher, CosignVerifier, CurlFetcher,
-    DEFAULT_HOOK_TIMEOUT, HostEnv, ImageChoice, ImageRequest, KvmProbe, Limits, PinnedImages,
-    PinnedToolchains, PolicyRequest, RunRequest, SecretProviders, ToolchainSupply,
-    WorkspaceRequest, run,
-};
-use microbox_microsandbox::MicrosandboxRuntime;
+use microbox::{BaseCommit, PolicyReview};
 
 const IMAGE: &str = "microbox-claude";
 
@@ -92,61 +83,27 @@ fn keep_artefacts(task: &Task, claude: ClaudeCode, output: &Output) {
     }
 }
 
-/// What `microbox run --base HEAD --json` does, with Claude Code as an agent bundle. The result
-/// looks like that of the process.
-fn run_with_bundle(dir: &Dir, repo: &Path, task: &str) -> Output {
-    let base = BaseCommit {
+/// The real `microbox claude <prompt> --json`, which brings Claude Code as an agent bundle. Nobody
+/// is asked in CI, so the yes to the task's project policy is given before, as a user would have
+/// done on a terminal.
+fn microbox_claude(dir: &Dir, repo: &Path, prompt: &str) -> Output {
+    let head = BaseCommit {
         repo: repo.to_owned(),
         rev: "HEAD".to_owned(),
     };
-    let outcome = run(
-        RunRequest {
-            task: AgentCommand::new(task),
-            policy: PolicyRequest {
-                base: Some(base.clone()),
-                ..PolicyRequest::default()
-            },
-            events_dir: dir.events(),
-            kvm: KvmProbe::default(),
-            secrets: SecretProviders {
-                env: HostEnv::from_process(),
-                ..SecretProviders::default()
-            },
-            hook_timeout: DEFAULT_HOOK_TIMEOUT,
-            state_dir: dir.state(),
-            limits: Limits::default(),
-            workspace: WorkspaceRequest {
-                base,
-                worktrees_dir: dir.0.join("worktrees"),
-            },
-            image: ImageRequest {
-                choice: ImageChoice::Pinned("microbox-base".to_owned()),
-                pinned: PinnedImages::builtin().unwrap(),
-                verifier: Arc::new(CosignVerifier::new()),
-                store: None,
-                ci: true,
-            },
-            toolchains: ToolchainSupply {
-                pinned: PinnedToolchains::default(),
-                verifier: Arc::new(CosignVerifier::new()),
-                fetcher: Arc::new(CosignFetcher::new()),
-            },
-            packages: None,
-            agent: Some(AgentBundle {
-                recipe: CLAUDE_CODE,
-                fetcher: Arc::new(CurlFetcher::new()),
-            }),
-        },
-        &MicrosandboxRuntime::new().unwrap(),
-    );
-    // A wait status holds the exit code in its second byte.
-    let status = ExitStatus::from_raw(i32::from(outcome.exit_code().code()) << 8);
-    let output = Output {
-        status,
-        stdout: format!("{}\n", outcome.summary_json()).into_bytes(),
-        stderr: Vec::new(),
-    };
-    report(&["(agent bundle)"], output)
+    let review = PolicyReview::read(&head, &dir.state()).unwrap();
+    review.unwrap().approve().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_microbox"))
+        .current_dir(repo)
+        .args(["claude", "--json"])
+        .args(["--events-dir".as_ref(), dir.events().as_os_str()])
+        .args(["--state-dir".as_ref(), dir.state().as_os_str()])
+        .args(["--", prompt])
+        // An API key on the machine would win over the token of this test.
+        .env_remove("ANTHROPIC_API_KEY")
+        .output()
+        .unwrap();
+    report(&["(microbox claude)"], output)
 }
 
 fn solve(task: &Task, claude: ClaudeCode) {
@@ -168,9 +125,7 @@ fn solve(task: &Task, claude: ClaudeCode) {
                 &[],
             )
         }
-        ClaudeCode::AgentBundle => {
-            run_with_bundle(&dir, &repo, &claude_bundle_command(&task.prompt))
-        }
+        ClaudeCode::AgentBundle => microbox_claude(&dir, &repo, &task.prompt),
     };
     keep_artefacts(task, claude, &output);
 

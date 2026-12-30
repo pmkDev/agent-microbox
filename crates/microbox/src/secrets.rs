@@ -157,7 +157,18 @@ impl SecretProviders {
                 .map(|(entry, _)| entry)
         };
         for entry in from(SecretSource::Keyring) {
-            let value = self.keyring.read(&self.env, &entry.name)?;
+            let value = self
+                .keyring
+                .read(&self.env, &entry.name)
+                .map_err(|e| match e {
+                    SecretError::Keyring { name, problem } => SecretError::Keyring {
+                        name,
+                        problem: format!(
+                            "{problem}. The sources `prompt` and `env` need no credential store"
+                        ),
+                    },
+                    other => other,
+                })?;
             own_values.insert(&entry.name, value);
         }
 
