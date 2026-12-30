@@ -37,12 +37,17 @@ pub fn command(args: DemoArgs) -> ExitCode {
         Ok(pinned) => pinned,
         Err(e) => return crate::fail(args.json, ExitCode::InternalError, &e.to_string()),
     };
+    // An installation starts only its own copy (ADR-0018).
+    let cosign = match crate::cosign(args.json) {
+        Ok(cosign) => cosign,
+        Err(code) => return code,
+    };
     let request = DemoRequest {
         // Always the real device (INV-01).
         kvm: KvmProbe::default(),
         state_dir,
         pinned,
-        verifier: Arc::new(CosignVerifier::new()),
+        verifier: Arc::new(CosignVerifier::with_program(cosign)),
     };
     if !args.json {
         eprintln!(

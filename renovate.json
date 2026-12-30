@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Renovate for agent-microbox (issue 36; how each update arrives: images/README.md, Updating versions). Every update waits 3 days, except a fix for a known vulnerability. Minor and patch updates automerge with green CI, except crates, Rust, the microsandbox runtime and the agent bundle; vulnerability fixes and everything else are reviewed.",
+  "description": "Renovate for agent-microbox (issue 36; how each update arrives: images/README.md, Updating versions). Every update waits 3 days, except a fix for a known vulnerability. Minor and patch updates automerge with green CI, except crates, Rust, the microsandbox runtime, the agent bundle and the cosign of install.sh; vulnerability fixes and everything else are reviewed.",
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "labels": ["dependencies"],
   "minimumReleaseAge": "3 days",
@@ -16,7 +16,7 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Plain-text pins (Claude Code, Grype, cargo-deny, cargo-about). The line above a pin is `# renovate: datasource=<datasource> depName=<name>`, optionally followed by ` versioning=<versioning>`; the pin is `NAME=value`, `NAME: value` or `ARG NAME=value`, value optionally in double quotes.",
+      "description": "Plain-text pins (Claude Code, Grype, cargo-deny, cargo-about, the runtime and cosign in install.sh). The line above a pin is `# renovate: datasource=<datasource> depName=<name>`, optionally followed by ` versioning=<versioning>`; the pin is `NAME=value`, `NAME: value` or `ARG NAME=value`, value optionally in double quotes.",
       "managerFilePatterns": ["/\\.sh$/", "/(^|/)Dockerfile$/", "/^\\.github/workflows/[^/]+\\.ya?ml$/"],
       "matchStrings": [
         "#\\s*renovate:\\s*datasource=(?<datasource>\\S+)\\s+depName=(?<depName>\\S+)(?:\\s+versioning=(?<versioning>\\S+))?\\s*\\n[^\\n]*?[:=]\\s*\"?(?<currentValue>[^\"\\s]+)\"?"
@@ -49,7 +49,7 @@
   ],
   "packageRules": [
     {
-      "description": "Minor and patch updates automerge once CI is green (maintainer decision, 2026-12-26). The exceptions are in the last three rules. Renovate compares a limit with all open pull requests, so one more than the global limit keeps a place for these when reviewed ones wait.",
+      "description": "Minor and patch updates automerge once CI is green (maintainer decision, 2026-12-26). The exceptions are the rules below that say \"Never automerged\". Renovate compares a limit with all open pull requests, so one more than the global limit keeps a place for these when reviewed ones wait.",
       "matchUpdateTypes": ["minor", "patch"],
       "automerge": true,
       "prConcurrentLimit": 3
@@ -71,7 +71,7 @@
       "versioning": "regex:^(?<compatibility>trixie)-(?<major>\\d{4})(?<minor>\\d{2})(?<patch>\\d{2})-slim$"
     },
     {
-      "description": "The microsandbox runtime moves as one, never together with anything else: the crates (a person sets oci-client and reqwest to the versions the SDK uses), the workflows' MSB_VERSION and PINNED_RUNTIME_VERSION (INV-03, ADR-0002). A person finishes the pull request: fixtures, docs and the ADR-0011 review. So Renovate opens it only when somebody ticks it in the dependency dashboard.",
+      "description": "The microsandbox runtime moves as one, never together with anything else: the crates (a person sets oci-client and reqwest to the versions the SDK uses), the workflows' MSB_VERSION, runtime_version in install/install.sh and PINNED_RUNTIME_VERSION (INV-03, ADR-0002). A person finishes the pull request: fixtures, docs and the ADR-0011 review. So Renovate opens it only when somebody ticks it in the dependency dashboard.",
       "matchPackageNames": ["microsandbox", "microsandbox-image", "oci-client", "reqwest"],
       "groupName": "microsandbox runtime",
       "dependencyDashboardApproval": true
@@ -114,6 +114,20 @@
       "matchPackageNames": ["@anthropic-ai/claude-code-linux-x64"],
       "automerge": false,
       "prConcurrentLimit": 2
+    },
+    {
+      "description": "Never automerged: the cosign that install.sh brings to users, whose checksum in the script decides alone what they get. Renovate raises the version only; a person runs install/checksums.sh in the pull request (images/README.md). Until then the check `install` fails.",
+      "matchFileNames": ["install/install.sh"],
+      "matchPackageNames": ["sigstore/cosign"],
+      "automerge": false,
+      "prConcurrentLimit": 2
+    },
+    {
+      "description": "Images of the installation's test: each stays at its version, which is what it is there for. Only the digest moves.",
+      "matchFileNames": ["install/test/Dockerfile"],
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "enabled": false
     },
     {
       "description": "Never automerged: crates and Rust, which make up the binaries that run on the host and record in the box, and the microsandbox runtime (INV-03, ADR-0002).",

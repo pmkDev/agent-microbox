@@ -24,7 +24,9 @@ use microbox::{
     Activity, AgentCommand, BoxId, BoxSpec, CopyIn, ExecResult, ImageArchive, OwnerLock,
     RuntimeError, SandboxRuntime, SecretViolation, UntrustedPatch,
 };
+use microsandbox::config::GlobalConfig;
 use microsandbox::sandbox::{DestroyOptions, PullPolicy};
+use microsandbox::setup::{ResolvedRuntime, resolve_runtime};
 use microsandbox::{
     Context, ExecEvent, ExecHandle, Image, ImageHandle, LocalContext, LogLevel, MicrosandboxError,
     NetworkPolicy, Sandbox, SecretStoreMode, SecretStoreStatus,
@@ -34,7 +36,7 @@ use oci_client::errors::OciDistributionError;
 use tokio::sync::watch;
 
 use crate::guest::{
-    self, GuestCommand, RUNTIME_LOG_LEVEL, abandoned_boxes, agent_command,
+    self, GuestCommand, LONGEST_BOXES_DIR, RUNTIME_LOG_LEVEL, abandoned_boxes, agent_command,
     agent_command_with_toolchains, box_home, box_lock, box_name, collect_patch_command,
     copy_in_command, login_state_command, new_box_name, parse_login_state, runtime_log_path,
 };
@@ -54,6 +56,7 @@ const LOGIN_STATE_OUTPUT: usize = 64 * 1024;
 /// The microsandbox runtime behind [`SandboxRuntime`].
 pub struct MicrosandboxRuntime {
     tokio: tokio::runtime::Runtime,
+    installation: RuntimeInstallation,
     boxes: Mutex<HashMap<String, Arc<LiveBox>>>,
     /// Only for the adapter contract test; exists only with the `l2` feature.
     #[cfg(feature = "l2")]
@@ -157,7 +160,24 @@ fn broken_download(e: &ImageError) -> Option<String> {
 
 impl MicrosandboxRuntime {
     /// An adapter with its own async runtime. Starts no box and touches no runtime state.
+    ///
+    /// It uses the microsandbox of the host, found by the SDK's own rules: `MSB_PATH`, the
+    /// settings in `~/.microsandbox/config.json`, then `~/.microsandbox` itself.
     pub fn new() -> Result<Self, RuntimeError> {
+        Self::using(RuntimeSource::Host)
+    }
+
+    /// As [`MicrosandboxRuntime::new`], but with microbox's own copy of the runtime (ADR-0018):
+    /// the program `msb` with its library beside it, and everything that belongs to boxes in
+    /// `home`: each box in a directory of its own, the image cache and the runtime's settings.
+    /// Another microsandbox on the host is neither used nor changed.
+    ///
+    /// `msb` is an absolute path without links. One process can use only one copy.
+    pub fn with_private_copy(msb: PathBuf, home: PathBuf) -> Result<Self, RuntimeError> {
+        Self::using(RuntimeSource::Private { msb, home })
+    }
+
+    fn using(source: RuntimeSource) -> Result<Self, RuntimeError> {
         let tokio = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("microbox-microsandbox")
@@ -166,6 +186,7 @@ impl MicrosandboxRuntime {
             .map_err(|e| RuntimeError::new(format!("cannot start the async runtime: {e}")))?;
         Ok(Self {
             tokio,
+            installation: RuntimeInstallation::new(source),
             boxes: Mutex::new(HashMap::new()),
             #[cfg(feature = "l2")]
             host_upstream: None,
@@ -192,16 +213,9 @@ impl MicrosandboxRuntime {
             .ok_or_else(|| RuntimeError::new(format!("box {name} is not running in this process")))
     }
 
-    /// The microsandbox home: every box home lies below it.
-    fn msb_home() -> Result<PathBuf, RuntimeError> {
-        let config =
-            microsandbox::config::config().map_err(err("cannot read the runtime config"))?;
-        Ok(config.home())
-    }
-
     /// The runtime home of box `name`.
-    fn home_of(name: &str) -> Result<PathBuf, RuntimeError> {
-        Ok(box_home(&Self::msb_home()?, name))
+    fn home_of(&self, name: &str) -> Result<PathBuf, RuntimeError> {
+        Ok(box_home(&self.installation.boxes()?, name))
     }
 
     /// Runs `script` with `/bin/sh -c` as the image's start user (root), **without** the
@@ -282,39 +296,170 @@ fn own_image_cache(home: &Path) -> PathBuf {
     home.join("image-cache")
 }
 
-/// The runtime context of the box home `home`: its own catalog and sandbox directory, the
-/// image cache, and the runtime binaries of the default installation (a box home has none of its
-/// own). Creates nothing on disk.
-fn box_context(home: &Path, image_cache: ImageCache) -> Result<LocalContext, RuntimeError> {
-    static RUNTIME: OnceLock<Result<PathBuf, String>> = OnceLock::new();
-    let config = microsandbox::config::config().map_err(err("cannot read the runtime config"))?;
-    // The SDK registration is set-once and process-wide; it only names the installed runtime.
-    RUNTIME
-        .get_or_init(|| {
-            let runtime =
-                microsandbox::setup::resolve_runtime(&config).map_err(|e| e.to_string())?;
-            microsandbox::config::set_sdk_msb_path(&runtime.msb_path);
-            microsandbox::set_libkrunfw_path(&runtime.libkrunfw_path);
-            Ok(runtime.msb_path)
-        })
-        .clone()
-        .map_err(|e| RuntimeError::new(format!("microsandbox runtime not found: {e}")))?;
-    context_at(
-        home,
-        &match image_cache {
-            ImageCache::Shared => config.cache_dir(),
-            ImageCache::OfTheBox => own_image_cache(home),
-        },
-    )
+/// Which microsandbox the adapter uses.
+#[derive(Debug)]
+enum RuntimeSource {
+    /// The host's, found by the SDK's rules.
+    Host,
+    /// microbox's own, see [`MicrosandboxRuntime::with_private_copy`].
+    Private { msb: PathBuf, home: PathBuf },
 }
 
-fn context_at(home: &Path, cache: &Path) -> Result<LocalContext, RuntimeError> {
-    LocalContext::builder()
-        .home(home)
-        .cache_dir(cache)
-        .secret_store(SecretStoreMode::File)
-        .build()
-        .map_err(err("cannot set up the box's runtime home"))
+/// The microsandbox of this adapter, looked up when it is first needed.
+#[derive(Debug)]
+struct RuntimeInstallation {
+    source: RuntimeSource,
+    /// The first program and library found. They stay the ones of this adapter: when they
+    /// disappear during a run, its box still has to go, with the secret values in it (INV-23).
+    first: OnceLock<ResolvedRuntime>,
+}
+
+impl RuntimeInstallation {
+    fn new(source: RuntimeSource) -> Self {
+        Self {
+            source,
+            first: OnceLock::new(),
+        }
+    }
+
+    /// The directory of all box homes.
+    fn boxes(&self) -> Result<PathBuf, RuntimeError> {
+        match &self.source {
+            // Away from what belongs to microsandbox itself.
+            RuntimeSource::Host => Ok(host_config()?.home().join("mb")),
+            RuntimeSource::Private { home, .. } => Ok(home.clone()),
+        }
+    }
+
+    /// Refuses a directory whose boxes could not start. The runtime would refuse each of them,
+    /// but only when everything is downloaded, and with advice that is wrong for private copies.
+    fn check_length(&self) -> Result<(), RuntimeError> {
+        let boxes = self.boxes()?;
+        let too_much = boxes.as_os_str().len().saturating_sub(LONGEST_BOXES_DIR);
+        if too_much == 0 {
+            return Ok(());
+        }
+        let (what, place) = match &self.source {
+            RuntimeSource::Host => (
+                "the home of microsandbox (MSB_HOME, or else ~/.microsandbox)",
+                host_config()?.home(),
+            ),
+            RuntimeSource::Private { home, .. } => (
+                "the home directory",
+                home.parent().unwrap_or(home).to_path_buf(),
+            ),
+        };
+        let has = place.as_os_str().len();
+        Err(RuntimeError::new(format!(
+            "microbox cannot start a box in {}, because the runtime makes sockets below it and \
+             Linux allows only short paths for them: the path of {what} may have at most {} \
+             bytes, but {} has {has}",
+            boxes.display(),
+            has.saturating_sub(too_much),
+            place.display(),
+        )))
+    }
+
+    /// The program and its library.
+    fn runtime(&self) -> Result<&ResolvedRuntime, RuntimeError> {
+        if let Some(first) = self.first.get() {
+            return Ok(first);
+        }
+        let found = self.resolve()?;
+        Ok(self.first.get_or_init(|| found))
+    }
+
+    /// Looks the program and its library up. Changes nothing on disk.
+    fn resolve(&self) -> Result<ResolvedRuntime, RuntimeError> {
+        let not_found = "microsandbox runtime not found";
+        let (msb, home) = match &self.source {
+            RuntimeSource::Host => {
+                return resolve_runtime(&*host_config()?).map_err(err(not_found));
+            }
+            RuntimeSource::Private { msb, home } => (msb, home),
+        };
+        // The SDK takes the path of the program only for the whole process, and only once.
+        microsandbox::config::set_sdk_msb_path(msb);
+        let context = self.context_at(home, None)?;
+        let runtime = resolve_runtime(context.config()).map_err(err(not_found))?;
+        // Environment variables and an administrator's `managed.json` win over what the SDK was
+        // given. They must not bring another program into this installation.
+        let agentd = &context.config().paths.agentd;
+        if runtime.msb_path != *msb
+            || runtime.libkrunfw_path.parent() != msb.parent()
+            || agentd.is_some()
+        {
+            return Err(RuntimeError::new(format!(
+                "this installation of microbox uses only its own copy of the runtime, {}, but \
+                 microsandbox is told to use {}, {}{}. Unset MSB_PATH, MSB_LIBKRUNFW_PATH and \
+                 MSB_AGENTD_PATH, and look for `paths` in microsandbox's managed.json and in {}",
+                msb.display(),
+                runtime.msb_path.display(),
+                runtime.libkrunfw_path.display(),
+                agentd
+                    .as_ref()
+                    .map(|path| format!(" and {}", path.display()))
+                    .unwrap_or_default(),
+                private_settings(home).display(),
+            )));
+        }
+        Ok(runtime)
+    }
+
+    /// The runtime context of the box home `home`: its own catalog and sandbox directory, the
+    /// image cache, and this installation's programs (a box home has none of its own). Creates
+    /// nothing on disk.
+    fn box_context(
+        &self,
+        home: &Path,
+        image_cache: ImageCache,
+    ) -> Result<LocalContext, RuntimeError> {
+        let runtime = self.runtime()?;
+        // Set once for the whole process; it only names the installed runtime.
+        microsandbox::config::set_sdk_msb_path(&runtime.msb_path);
+        microsandbox::set_libkrunfw_path(&runtime.libkrunfw_path);
+        let cache = match (image_cache, &self.source) {
+            (ImageCache::OfTheBox, _) => own_image_cache(home),
+            (ImageCache::Shared, RuntimeSource::Host) => host_config()?.cache_dir(),
+            (ImageCache::Shared, RuntimeSource::Private { home, .. }) => {
+                self.context_at(home, None)?.config().cache_dir()
+            }
+        };
+        self.context_at(home, Some(&cache))
+    }
+
+    /// The context of the runtime home `home`, with secrets in files below it.
+    fn context_at(&self, home: &Path, cache: Option<&Path>) -> Result<LocalContext, RuntimeError> {
+        let mut context = LocalContext::builder()
+            .home(home)
+            .secret_store(SecretStoreMode::File)
+            // By default the runtime counts in a file in `/dev/shm`, one for each home, and never
+            // removes it: with a home per box, one file would stay behind per box. This puts it
+            // into the home. The SDK hides the method from its documentation, so a new version
+            // may drop it; that fails to compile, and nothing worse. When the file cannot be
+            // made, the runtime goes on without metrics, which microbox does not read.
+            .private_metrics(true);
+        if let Some(cache) = cache {
+            context = context.cache_dir(cache);
+        }
+        if let RuntimeSource::Private { home, .. } = &self.source {
+            // Not `MSB_CONFIG_PATH` or the other microsandbox's file.
+            context = context.config_path(private_settings(home));
+        }
+        context
+            .build()
+            .map_err(err("cannot set up the box's runtime home"))
+    }
+}
+
+/// The runtime's settings for a private copy with this home. microbox writes none.
+fn private_settings(home: &Path) -> PathBuf {
+    home.join("config.json")
+}
+
+/// The settings of the host's microsandbox.
+fn host_config() -> Result<Arc<GlobalConfig>, RuntimeError> {
+    microsandbox::config::config().map_err(err("cannot read the runtime config"))
 }
 
 /// Loads `archive` into the image cache of `context` as `image`, which names its digest. The
@@ -343,7 +488,7 @@ async fn load_archive(
 
 /// Refuses a secret store outside the box's own runtime home `home`: only what is in there is
 /// sure to be gone after `destroy` (INV-23). `MSB_SECRET_STORE` and an administrator's
-/// `managed.json` win over what [`context_at`] asks for.
+/// `managed.json` win over what [`RuntimeInstallation::context_at`] asks for.
 fn check_secret_store(status: &SecretStoreStatus, home: &Path) -> Result<(), RuntimeError> {
     let in_home = status.file_dir.as_deref() == Some(home.join("secrets").as_path());
     if status.mode == SecretStoreMode::File && in_home {
@@ -377,20 +522,20 @@ impl MicrosandboxRuntime {
             (Some(service), None) => Some(service.clone()),
             (None, upstream) => upstream,
         };
-        create(plan, home, host_service).await
+        create(&self.installation, plan, home, host_service).await
     }
 
     /// One attempt to start a box. If it fails, nothing of the box stays behind.
     fn start_once(&self, spec: &BoxSpec) -> Result<BoxId, StartError> {
         let name = new_box_name();
         let plan = BoxPlan::new(spec, &name)?;
-        let msb_home = Self::msb_home()?;
-        let home = box_home(&msb_home, &name);
+        let boxes = self.installation.boxes()?;
+        let home = box_home(&boxes, &name);
         if let Some(parent) = home.parent() {
             create_private_dir(parent)?;
         }
         // Locked before the home exists, so no other run ever takes it for a leftover.
-        let lock_path = box_lock(&msb_home, &name);
+        let lock_path = box_lock(&boxes, &name);
         let home_lock = OwnerLock::create(&lock_path)
             .map_err(|e| RuntimeError::new(format!("cannot lock {}: {e}", lock_path.display())))?;
         if let Err(e) = create_private_dir(&home) {
@@ -434,6 +579,7 @@ impl MicrosandboxRuntime {
 /// the host's loopback: the runtime's host group for that TCP port only, TLS interception on
 /// it, and its CA trusted for [`HOST_ALIAS`] only (ADR-0012).
 async fn create(
+    installation: &RuntimeInstallation,
     plan: &BoxPlan,
     home: &Path,
     host_service: Option<HostServicePlan>,
@@ -456,15 +602,17 @@ async fn create(
             return Err(StartError::Final(error));
         }
     };
+    // Once more, because `managed.json` may name another program than when preflight checked it.
+    installation.resolve()?;
     let tls = plan.tls_intercept || host_service.is_some();
     let egress_bytes = plan.egress_bytes_per_sec;
     let (context, pull_policy) = match &plan.image_archive {
         None => (
-            box_context(home, ImageCache::Shared)?,
+            installation.box_context(home, ImageCache::Shared)?,
             PullPolicy::default(),
         ),
         Some(archive) => {
-            let context = box_context(home, ImageCache::OfTheBox)?;
+            let context = installation.box_context(home, ImageCache::OfTheBox)?;
             load_archive(&context, archive, &plan.image).await?;
             (context, PullPolicy::Never)
         }
@@ -520,16 +668,17 @@ async fn create(
 impl SandboxRuntime for MicrosandboxRuntime {
     /// The version of the installed `msb` runtime, read from the binary without running it.
     fn version(&self) -> Result<String, RuntimeError> {
-        let config =
-            microsandbox::config::config().map_err(err("cannot read the runtime config"))?;
-        let runtime = microsandbox::setup::resolve_runtime(&config)
-            .map_err(err("microsandbox runtime not found"))?;
+        let runtime = self.installation.runtime()?;
         let version = microsandbox::setup::resolve_runtime_version(&runtime.msb_path)
             .map_err(err("cannot read the runtime version"))?
             .ok_or_else(|| {
                 RuntimeError::new(format!("{} carries no version", runtime.msb_path.display()))
             })?;
         Ok(version.to_string())
+    }
+
+    fn check_host(&self) -> Result<(), RuntimeError> {
+        self.installation.check_length()
     }
 
     /// Tries again when the image download breaks off, each time with a new box: what the failed
@@ -635,7 +784,7 @@ impl SandboxRuntime for MicrosandboxRuntime {
 
     fn runtime_log(&self, id: &BoxId) -> Result<Vec<String>, RuntimeError> {
         let name = box_name(id)?;
-        let path = runtime_log_path(&Self::home_of(name)?, name);
+        let path = runtime_log_path(&self.home_of(name)?, name);
         let bytes = std::fs::read(&path).map_err(|e| {
             RuntimeError::new(format!(
                 "cannot read the runtime log {}: {e}",
@@ -672,11 +821,11 @@ impl SandboxRuntime for MicrosandboxRuntime {
     }
 
     fn leftovers(&self) -> Result<Vec<BoxId>, RuntimeError> {
-        let msb_home = Self::msb_home()?;
-        let abandoned = abandoned_boxes(&msb_home).map_err(|e| {
+        let boxes = self.installation.boxes()?;
+        let abandoned = abandoned_boxes(&boxes).map_err(|e| {
             RuntimeError::new(format!(
                 "cannot list the box homes in {}: {e}",
-                msb_home.join("mb").display()
+                boxes.display()
             ))
         })?;
         let live = self.boxes.lock().unwrap_or_else(|e| e.into_inner());
@@ -684,6 +833,17 @@ impl SandboxRuntime for MicrosandboxRuntime {
             .into_iter()
             .filter(|id| !live.contains_key(id.as_str()))
             .collect())
+    }
+
+    fn box_home(&self, id: &BoxId) -> Result<PathBuf, RuntimeError> {
+        let name = box_name(id)?;
+        let boxes = self.installation.boxes()?;
+        // The same for every process, however it was told the way to it.
+        let boxes = boxes
+            .canonicalize()
+            .or_else(|_| std::path::absolute(&boxes))
+            .map_err(|e| RuntimeError::new(format!("cannot resolve {}: {e}", boxes.display())))?;
+        Ok(box_home(&boxes, name))
     }
 
     fn destroy(&self, id: &BoxId) -> Result<(), RuntimeError> {
@@ -696,13 +856,13 @@ impl SandboxRuntime for MicrosandboxRuntime {
         {
             live.destroyed.send_replace(true);
         }
-        let msb_home = Self::msb_home()?;
-        let home = box_home(&msb_home, &name);
+        let boxes = self.installation.boxes()?;
+        let home = box_home(&boxes, &name);
         if home.exists() {
-            destroy_home(&self.tokio, &name, &home)?;
+            destroy_home(&self.tokio, &self.installation, &name, &home)?;
         }
         // Last: until the home is gone, the lock file marks it for the next startup cleanup.
-        let lock = box_lock(&msb_home, &name);
+        let lock = box_lock(&boxes, &name);
         match std::fs::remove_file(&lock) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -734,6 +894,7 @@ async fn until_destroyed<T>(
 /// that is just ending.
 fn destroy_home(
     tokio: &tokio::runtime::Runtime,
+    installation: &RuntimeInstallation,
     name: &str,
     home: &Path,
 ) -> Result<(), RuntimeError> {
@@ -743,7 +904,7 @@ fn destroy_home(
     } else {
         ImageCache::Shared
     };
-    let context = box_context(home, image_cache)?;
+    let context = installation.box_context(home, image_cache)?;
     destroy_once_ended(ENDING, || {
         tokio.block_on(async {
             let sandbox = match context.sandboxes().get(name).await {
@@ -863,12 +1024,24 @@ mod secret_store_tests {
             "run this test without MSB_SECRET_STORE in the environment"
         );
         let home = std::env::temp_dir().join(format!("microbox-store-{}", std::process::id()));
-        let context = context_at(&home, &home.join("cache")).unwrap();
+        let context = RuntimeInstallation::new(RuntimeSource::Host)
+            .context_at(&home, Some(&home.join("cache")))
+            .unwrap();
         let status = context.secret_store_status().unwrap();
         assert_eq!(status.mode, SecretStoreMode::File);
         assert_eq!(status.file_dir, Some(home.join("secrets")));
         check_secret_store(&status, &home).unwrap();
         assert!(!home.exists(), "setting up the context wrote to the disk");
+    }
+
+    /// Otherwise each box leaves a file in `/dev/shm`, because each has a home of its own.
+    /// `binary_l2` looks for it after a real box.
+    #[test]
+    fn a_box_keeps_its_metrics_below_its_own_home() {
+        let context = RuntimeInstallation::new(RuntimeSource::Host)
+            .context_at(Path::new("/msb/mb/01234567"), None)
+            .unwrap();
+        assert!(context.config().runtime.private_metrics);
     }
 
     #[test]

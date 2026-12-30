@@ -1,5 +1,5 @@
 //! L1: one microsandbox version everywhere (INV-03, ADR-0002). The SDK, its crates in the lock
-//! file and the runtime the workflows install are all the version that preflight demands.
+//! file and the runtime that the workflows and `install.sh` install are all the version that preflight demands.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -22,6 +22,15 @@ fn workflow_pins(text: &str) -> Vec<(usize, &str)> {
     (1..)
         .zip(text.lines())
         .filter(|(_, l)| l.trim_start().starts_with("MSB_VERSION:"))
+        .map(|(n, l)| (n, quoted(l)))
+        .collect()
+}
+
+/// What `install.sh` installs.
+fn installer_pins(text: &str) -> Vec<(usize, &str)> {
+    (1..)
+        .zip(text.lines())
+        .filter(|(_, l)| l.starts_with("runtime_version="))
         .map(|(n, l)| (n, quoted(l)))
         .collect()
 }
@@ -61,6 +70,10 @@ fn a_pin_that_differs_is_found() {
     let pins = workflow_pins(workflow);
     assert_eq!(strays("w.yml", &pins, "1.0.0"), ["w.yml:4: 1.0.1"]);
 
+    let installer = "# runtime_version\nruntime_version=\"1.0.1\"\n";
+    let pins = installer_pins(installer);
+    assert_eq!(strays("i.sh", &pins, "1.0.0"), ["i.sh:2: 1.0.1"]);
+
     let manifest = "microsandbox = { version = \"=1.0.0\" }\nmicrosandbox-image = \"1.0.0\"\n";
     let pins = manifest_pins(manifest);
     assert_eq!(
@@ -92,6 +105,12 @@ fn every_microsandbox_pin_is_the_version_preflight_demands() {
         found.extend(strays(name, &pins, PINNED_RUNTIME_VERSION));
     }
     assert!(installs > 0, "no workflow sets MSB_VERSION any more");
+
+    let installer = "install/install.sh";
+    let text = fs::read_to_string(root().join(installer)).unwrap();
+    let pins = installer_pins(&text);
+    assert_eq!(pins.len(), 1, "{installer} pins the runtime once");
+    found.extend(strays(installer, &pins, PINNED_RUNTIME_VERSION));
 
     let manifest = "crates/microbox-microsandbox/Cargo.toml";
     let text = fs::read_to_string(root().join(manifest)).unwrap();

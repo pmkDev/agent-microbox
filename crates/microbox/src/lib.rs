@@ -21,6 +21,7 @@ mod packages;
 mod patch;
 mod policy;
 mod preflight;
+mod private_copies;
 mod run;
 mod runtime;
 mod secrets;
@@ -65,6 +66,7 @@ pub use policy::{
     SecretName, SecretSource, ToolchainEntry, UpstreamCa, profile_names,
 };
 pub use preflight::{KvmProbe, PINNED_RUNTIME_VERSION, PreflightError};
+pub use private_copies::{PrivateCopies, PrivateCopiesError};
 pub use run::{RunRequest, WorkspaceRequest, run};
 pub use runtime::{
     Activity, AgentCommand, BoxId, BoxSpec, CopyIn, ExecResult, RuntimeError, SandboxRuntime,

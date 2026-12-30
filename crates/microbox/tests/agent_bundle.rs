@@ -482,16 +482,17 @@ fn claude_code_comes_from_anthropics_package_in_the_exact_version() {
     assert!(CLAUDE_CODE.env.contains(&("DISABLE_AUTOUPDATER", "1")));
 }
 
-/// Downloads `https://example.org/a.tgz`, pinned to 10 bytes, with a `curl` that runs `body`.
-/// Returns what arrived, or why nothing did.
-fn curl(body: &str, timeout: Duration) -> Result<String, String> {
+/// Downloads `https://example.org/a.tgz`, pinned to `pinned` bytes, with a `curl` that runs
+/// `body`. Returns what arrived, or why nothing did. Pin at least what `body` prints, unless it is
+/// about that: whether the fetcher sees more before `body` ends is chance.
+fn curl(body: &str, pinned: u64, timeout: Duration) -> Result<String, String> {
     let dir = TempDir::new("agent-curl");
     let fetcher = CurlFetcher::with_program(script(&dir, "curl", body)).with_timeout(timeout);
     let out = dir.path().join("out");
     fetcher
         .fetch(
             "https://example.org/a.tgz",
-            10,
+            pinned,
             std::fs::File::create_new(&out).unwrap(),
         )
         .map_err(|e| e.to_string())
@@ -503,7 +504,7 @@ const PLENTY: Duration = Duration::from_secs(60);
 #[test]
 fn curl_gets_fixed_arguments_and_its_output_is_the_archive() {
     assert_eq!(
-        curl("printf '%s\\n' \"$@\"", PLENTY).unwrap(),
+        curl("printf '%s\\n' \"$@\"", 1000, PLENTY).unwrap(),
         "-q\n--silent\n--show-error\n--fail\n--proto\n=https\n--connect-timeout\n30\n\
          --max-time\n61\n--url\nhttps://example.org/a.tgz\n"
     );
@@ -511,9 +512,9 @@ fn curl_gets_fixed_arguments_and_its_output_is_the_archive() {
 
 #[test]
 fn a_curl_that_fails_or_is_missing_says_why() {
-    let error = curl("echo 'curl: (22) 404' >&2; exit 22", PLENTY).unwrap_err();
+    let error = curl("echo 'curl: (22) 404' >&2; exit 22", 10, PLENTY).unwrap_err();
     assert_eq!(error, "curl: (22) 404");
-    let error = curl("exit 1", PLENTY).unwrap_err();
+    let error = curl("exit 1", 10, PLENTY).unwrap_err();
     assert!(error.contains("without a reason"), "{error}");
 
     let dir = TempDir::new("agent-no-curl");
@@ -526,9 +527,9 @@ fn a_curl_that_fails_or_is_missing_says_why() {
 #[test]
 fn a_download_that_is_too_long_or_takes_too_long_is_stopped() {
     let started = Instant::now();
-    let error = curl("echo more than ten bytes; exec sleep 60", PLENTY).unwrap_err();
+    let error = curl("echo more than ten bytes; exec sleep 60", 10, PLENTY).unwrap_err();
     assert!(error.contains("larger than the pinned 10 bytes"), "{error}");
-    let error = curl("exec sleep 60", Duration::from_millis(200)).unwrap_err();
+    let error = curl("exec sleep 60", 10, Duration::from_millis(200)).unwrap_err();
     assert!(error.contains("did not finish within 0.2 s"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(30));
 }

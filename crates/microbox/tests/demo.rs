@@ -419,6 +419,10 @@ impl SandboxRuntime for FakeBox {
         Ok(Vec::new())
     }
 
+    fn box_home(&self, id: &BoxId) -> Result<PathBuf, RuntimeError> {
+        Ok(PathBuf::from("/fake-runtime").join(id.as_str()))
+    }
+
     fn destroy(&self, _id: &BoxId) -> Result<(), RuntimeError> {
         self.seen().destroyed = true;
         Ok(())

@@ -30,6 +30,7 @@ From nothing to a first run of Claude Code on your own repository. There is no i
 
   If `/dev/kvm` is there but not yours, run `sudo usermod -aG kvm "$USER"` and log in again. If it is missing, turn on virtualization in the BIOS; a virtual machine needs nested virtualization. Without KVM there is no box, and no weaker mode.
 - **Or Windows 11 with WSL2.** Put `nestedVirtualization=true` under `[wsl2]` in `%UserProfile%\.wslconfig` and run `wsl --shutdown`. `microbox` on its own is [not tested there yet](docs/limits.md#platform-limits).
+- **A home directory with a short path:** at most 29 bytes, as in `/home/maximilian.mustermann` (27) ([why](docs/configuration.md#the-runtime-and-cosign)).
 - **git, curl and a C compiler:** `sudo apt install git curl build-essential`
 - **Rust 1.94 or newer**, from [rustup.rs](https://rustup.rs). Ubuntu's own package is too old.
 

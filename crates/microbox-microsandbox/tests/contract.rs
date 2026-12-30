@@ -133,7 +133,9 @@ fn runtime_channel_contract(boxed: &LiveBox<'_>) -> PathBuf {
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 
     let name = boxed.id.as_str();
-    let sandbox_dir = box_home(&msb_home(), name).join("sandboxes").join(name);
+    let sandbox_dir = box_home(&msb_home().join("mb"), name)
+        .join("sandboxes")
+        .join(name);
     let backing = sandbox_dir.join("guest-state");
     let shape = boxed
         .probe("grep ' /.msb ' /proc/mounts; stat /.msb; ls -laR /.msb | head -n 80; df -k /.msb");
@@ -1206,7 +1208,7 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
     // runtime does persist the value in the box's own home, so the scan below would see it. It
     // does so in its file store there only, not in the host's credential store and not in the
     // catalog database.
-    let home = box_home(&msb_home(), id.as_str());
+    let home = box_home(&msb_home().join("mb"), id.as_str());
     let persisted = files_containing(&home, SECRET_VALUE.as_bytes());
     println!("--- files holding the secret value while the box runs: {persisted:?}");
     assert!(
@@ -1224,7 +1226,7 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
         !files_containing(&home, ECHO_VALUE.as_bytes()).is_empty(),
         "the residue scan has no positive control for the echo value"
     );
-    assert!(box_lock(&msb_home(), id.as_str()).exists());
+    assert!(box_lock(&msb_home().join("mb"), id.as_str()).exists());
     // #24: a setup step never outlives its box. A copy-in that streams without end returns
     // once the host destroys the box (the setup limit relies on it); this destroy is the one
     // that ends it. Before `drop(boxed)`, whose `Drop` destroys the box too.
@@ -1263,7 +1265,7 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
         "echo secret value on disk after destroy: {residue:?}"
     );
     assert!(
-        !box_lock(&msb_home(), id.as_str()).exists(),
+        !box_lock(&msb_home().join("mb"), id.as_str()).exists(),
         "the box home's lock file survived destroy"
     );
 
