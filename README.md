@@ -4,7 +4,7 @@ Let a coding agent work on your repository without trusting it with your machine
 
 **For whom:** developers who want to give an agent a whole task and not confirm each of its steps. You need x86_64 Linux with KVM and your own Claude subscription or Anthropic API key. The demo needs KVM, but no account.
 
-> **Status:** pre-alpha, one maintainer. [Releases](https://github.com/pmkDev/agent-microbox/releases) are 0.x, and only the newest one gets fixes. That is v0.4.0. It solved its test task with [real Claude Code](https://github.com/pmkDev/agent-microbox/actions/runs/52592561184), but has no installer and none of the commands `setup`, `demo`, `claude` and `branch` below. These are on `main` and come with the next release, v0.5.0. CI boots real boxes for every change to the code; what it has not shown for the new commands is a finished task of real Claude Code. Nobody has followed this page on a fresh machine or on Windows yet ([progress](https://github.com/pmkDev/agent-microbox/issues/147)). What else it cannot do is in [limits](docs/limits.md).
+> **Status:** pre-alpha, one maintainer. [Releases](https://github.com/pmkDev/agent-microbox/releases) are 0.x, and only the newest one gets fixes. v0.4.0 solved its test task with [real Claude Code](https://github.com/pmkDev/agent-microbox/actions/runs/52592561184), but has no installer and none of the commands `setup`, `demo`, `claude` and `branch` below. These are on `main` and come with the next release, v0.5.0. CI boots real boxes for every change to the code; what it has not shown for the new commands is a finished task of real Claude Code. Nobody has followed this page on a fresh machine or on Windows yet ([progress](https://github.com/pmkDev/agent-microbox/issues/147)). What else it cannot do is in [limits](docs/limits.md).
 
 ## Get started
 
@@ -12,7 +12,7 @@ From nothing to the first branch with changes from Claude Code.
 
 ### 1. Install
 
-**Today you build `microbox` yourself.** From v0.5.0 on, a release has [one command](docs/install.md) that installs it with everything it starts, and one for Windows 11 that sets up WSL2 first. With v0.4.0 as the newest release, these commands end with "404".
+**Until v0.5.0 is released, you build `microbox` yourself.** From v0.5.0 on, a release has [one command](docs/install.md) that installs it with everything it starts, and one for Windows 11 that sets up WSL2 first. With v0.4.0 as the newest release, these commands end with "404".
 
 What the machine needs:
 
@@ -52,7 +52,7 @@ microbox setup
 
 It looks at everything a box needs on this machine and asks before each step that changes something, such as giving your user access to KVM ([what it does](docs/configuration.md#microbox-setup)). If you have to log in again for that, it says so; then type it once more. `microbox setup --check` only looks.
 
-Then it offers the **demo**: a hostile script in a box tries to open a forbidden website, to send data out in a DNS query and to steal a key. You see what stopped each attempt. The demo needs no account and costs nothing. The first time it downloads an image. `microbox demo` runs it again.
+Next it asks which access to Claude you have, the two that step 3 describes. Then it offers the **demo**: a hostile script in a box tries to open a forbidden website, to send data out in a DNS query and to steal a key. You see what stopped each attempt. The demo needs no account and costs nothing. The first time it downloads an image. `microbox demo` runs it again.
 
 ### 3. Your first real run
 
