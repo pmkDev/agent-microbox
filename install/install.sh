@@ -103,6 +103,23 @@ check_user() {
   esac
 }
 
+# Without KVM there is no box (ADR-0007), but it can be set up later, so this is no reason to stop.
+note_kvm() {
+  if [ ! -e /dev/kvm ]; then
+    kvm="this machine has no KVM (/dev/kvm is missing)"
+  elif [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+    kvm="you may not use KVM on this machine (/dev/kvm is not open to you)"
+  else
+    return 0
+  fi
+  cat >&2 <<EOF
+Note: $kvm, and microbox starts no box without it.
+The installation does not need it and goes on. What you can do:
+https://github.com/pmkDev/agent-microbox/blob/main/docs/install.md#kvm
+
+EOF
+}
+
 # Removes what an unfinished installation left. It never counted as one.
 clean_up() {
   if [ -n "$stage" ]; then
@@ -142,6 +159,8 @@ download() {
 install_version() {
   new="$stage/$version"
   mkdir "$new" "$new/microbox-private" "$stage/home"
+  # The umask does not count in a directory with a default ACL.
+  chmod 755 "$new" "$new/microbox-private"
   release="https://github.com/pmkDev/agent-microbox/releases/download/v$version"
 
   download "microbox $version" "$release/microbox" "$microbox_sha256" "$new/microbox"
@@ -175,6 +194,7 @@ install_version() {
   "$new/microbox" --version > /dev/null 9>&- ||
     stop "microbox does not start on this system. What was installed before is unchanged."
   (cd "$new" && sha256sum microbox microbox-private/* > SHA256SUMS)
+  chmod 644 "$new/SHA256SUMS"
 
   # Only a damaged one is there already.
   if [ -e "$root/$version" ]; then
@@ -218,6 +238,7 @@ main() {
   esac
   check_system
   check_user
+  note_kvm
 
   mkdir -p "$root" "$bin"
   exec 9>> "$root/.lock"

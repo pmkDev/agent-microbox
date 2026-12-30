@@ -17,7 +17,14 @@ You need:
 - A home directory whose path has at most 36 bytes, as in `/home/maximilian.mustermann` (27): the runtime makes sockets below it, and Linux allows only short paths for these.
 - About 270 MB to download and 330 MB on disk, much of it `cosign`.
 
-The installation does not need KVM or `git`, but a box does: without KVM `microbox` starts none ([ADR-0007](adr/0007-no-kvm-no-box.md)).
+The installation does not need KVM or `git`, but a run does.
+
+### KVM
+
+Without KVM `microbox` starts no box ([ADR-0007](adr/0007-no-kvm-no-box.md)). The script says so before it downloads anything, and goes on.
+
+- **`/dev/kvm` is missing:** turn on virtualization in the computer's firmware (BIOS or UEFI). In a virtual machine, its host must allow nested virtualization. In WSL2 that is `nestedVirtualization=true` below `[wsl2]` in the file `.wslconfig` in your Windows user directory, then `wsl --shutdown`.
+- **`/dev/kvm` is there but not open to you:** add yourself to its group with `sudo usermod -aG kvm "$USER"`, and log in again.
 
 ## What it puts where
 

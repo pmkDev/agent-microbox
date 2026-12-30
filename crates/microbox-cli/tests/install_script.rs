@@ -1,9 +1,10 @@
 //! L1 checks of `install/install.sh` (ticket #143, ADR-0018), which a user pipes into `sh`. It
 //! runs as the release has it, filled in by `.github/scripts/install-script.sh`, against a
 //! stand-in for `curl` that serves files from a directory. Its programs are stand-ins too, so
-//! their checksums are put in place of the pinned ones; nothing else in the script is changed.
-//! `install/test.sh` runs it unchanged with the real programs in a fresh Ubuntu (CI:
-//! `install.yml`), and the release workflow with the real signature.
+//! their checksums are put in place of the pinned ones, and a file of the test in place of
+//! `/dev/kvm`; nothing else in the script is changed. `install/test/run.sh` runs it unchanged
+//! with the real programs in a fresh Ubuntu (CI: `install.yml`), and the release workflow with
+//! the real signature.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -75,6 +76,7 @@ impl Host {
         host.system("Linux", "x86_64", "glibc 2.39", "64");
         host.dir.write("steps", "0");
         host.dir.write("kill-at", "0");
+        host.dir.write("kvm", "");
         host.serve("1.0.0");
         host
     }
@@ -150,7 +152,9 @@ impl Host {
             );
             assert!(script.contains(&sum), "{pin}");
         }
-        fs::write(self.path("install.sh"), script).unwrap();
+        assert!(script.contains("/dev/kvm"));
+        let kvm = self.path("kvm").display().to_string();
+        fs::write(self.path("install.sh"), script.replace("/dev/kvm", &kvm)).unwrap();
     }
 
     /// `curl ... | sh`, with `script` as what arrived.
@@ -541,6 +545,25 @@ fn a_home_directory_that_is_too_long_for_a_box_is_refused_before_anything_change
     }
 }
 
+/// A box needs KVM, the installation does not: it says so and goes on. `install/test/run.sh` has
+/// the case that KVM is there but the user may not use it.
+#[test]
+fn a_machine_without_kvm_gets_a_notice_and_the_installation() {
+    let host = Host::new();
+    let notice = "microbox starts no box without it";
+    let done = host.install();
+    assert_done(&done);
+    assert!(!String::from_utf8_lossy(&done.stderr).contains(notice));
+
+    fs::remove_file(host.path("kvm")).unwrap();
+    host.serve("1.0.1");
+    let done = host.install();
+    assert_done(&done);
+    let said = String::from_utf8_lossy(&done.stderr);
+    assert!(said.contains(notice), "{said}");
+    assert_eq!(host.installed_version(), "microbox 1.0.1\n");
+}
+
 #[test]
 fn a_missing_tool_is_named_before_anything_changes() {
     let host = Host::new();
@@ -589,6 +612,20 @@ fn a_new_version_comes_beside_the_old_one_and_the_link_moves_to_it() {
     assert_eq!(host.installed_version(), "microbox 1.0.1\n");
     // A run of the old one that is still going on keeps its programs.
     assert!(host.home(".local/share/microbox/1.0.0/microbox").exists());
+}
+
+/// A directory with a default ACL gives what is made in it the ACL's modes, whatever the umask is.
+/// Here `mkdir` does. microbox refuses private copies that others can write to.
+#[test]
+fn modes_that_come_from_the_directory_above_do_not_count() {
+    let host = Host::new();
+    host.dir
+        .program("mkdir", "#!/bin/sh\nexec /usr/bin/mkdir -m 0775 \"$@\"\n");
+    assert_done(&host.install());
+    let program = host.home(".local/share/microbox/1.0.0/microbox");
+    microbox::PrivateCopies::beside(&program).unwrap().unwrap();
+    // It does not count as damaged either.
+    assert!(assert_done(&host.install()).contains("is already installed"));
 }
 
 /// Damaged, or with modes that microbox refuses: installing again repairs it.
