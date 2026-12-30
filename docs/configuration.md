@@ -588,7 +588,7 @@ Exit codes: 2 (`usage`) for a value that is refused and when the value would hav
 
 Installs the newest release, for a `microbox` that came from [`install.sh`](install.md#update). It asks nothing, also not on a terminal: calling it is the yes.
 
-- It needs `curl` in `PATH` and what [`install.sh`](install.md#install) needs. `HOME` must be `claude` has no key or no yes to the project policy, the home directory it was installed in.
+- It needs `curl` in `PATH` and what [`install.sh`](install.md#install) needs. `HOME` must be the home directory it was installed in.
 - `--json`: one line on stdout. `result` is `updated`, or `current` when no release is newer; `installed` is the version that `~/.local/bin/microbox` starts now, `newest` what GitHub named. Without it, messages go to stderr. What `install.sh` says goes there in both cases, each line behind the mark `  | `.
 
 ```json
@@ -607,7 +607,7 @@ Exit codes: 0, 1 (not updated, the message says why), 2 (this `microbox` is not 
 
 ### Errors with `--json`
 
-When a command fails before it has a result of its own (arguments that do not parse, no state directory, the runtime adapter or the built-in pinned digests cannot be set up, `fetch`, `key` or `update` fails, `events` cannot find or read its event file, `branch` makes no branch), `--json` prints one line with the same `schema_version`, `status` (the exit code's name), `exit_code` and `error` fields on stdout, and the error on stderr:
+When a command fails before it has a result of its own (arguments that do not parse, no state directory, `claude` has no key or no yes to the project policy, the runtime adapter or the built-in pinned digests cannot be set up, `fetch`, `key` or `update` fails, `events` cannot find or read its event file, `branch` makes no branch), `--json` prints one line with the same `schema_version`, `status` (the exit code's name), `exit_code` and `error` fields on stdout, and the error on stderr:
 
 ```json
 {"schema_version":1,"status":"usage","exit_code":2,"error":"unknown option `--bogus` for `run`"}
