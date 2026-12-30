@@ -193,17 +193,28 @@ fn no_command_prints_a_line_that_a_repository_or_a_box_made_up() {
     // A record in the folder of the repository, as a clone can bring it.
     let runs = dir.repo().join("runs");
     std::fs::create_dir(&runs).unwrap();
-    let record = serde_json::json!({
-        "schema_version": 1, "run_id": RUN, "ts": "t", "type": "run_finished",
+    let finished = serde_json::json!({
+        "schema_version": 1, "run_id": RUN, "ts": FORGED, "type": "run_finished",
         "status": format!("failed\u{202e}\n{FORGED}"),
         "error": format!("\u{202e}{}\n{FORGED}", "x".repeat(300)),
     });
-    std::fs::write(runs.join(format!("{RUN}.jsonl")), format!("{record}\n")).unwrap();
+    std::fs::write(runs.join(format!("{RUN}.jsonl")), format!("{finished}\n")).unwrap();
+    // Every field that `events` shows is forged, in a file that names the run in its own way.
+    let denial = |ts: &str, ty: &str| {
+        serde_json::json!({
+            "schema_version": 1, "run_id": FORGED, "ts": ts, "type": ty,
+            "kind": FORGED, "destination": FORGED, "port": FORGED,
+        })
+    };
+    let records = [denial(FORGED, "denial"), denial("", FORGED)];
+    let records = records.map(|record| format!("{record}\n")).concat();
+    std::fs::write(runs.join("forged.jsonl"), records).unwrap();
 
     for args in [
         &["claude", "task"][..],
         &["run", "--task", "true", "--base", "HEAD"],
         &["events", RUN, "--events-dir", "runs"],
+        &["events", "forged", "--events-dir", "runs"],
         &["branch", RUN, "--events-dir", "runs"],
     ] {
         // On a terminal that does not say how wide it is, and on a narrow one.
