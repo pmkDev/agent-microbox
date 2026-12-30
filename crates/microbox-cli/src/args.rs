@@ -45,8 +45,9 @@ source keyring finds it; --stdin reads it from stdin instead. A secret is never 
 It stores no Claude subscription token: take the source prompt or env for that.
 branch commits the changes of a run, unsigned, to the new branch microbox/<run-id> of the current
 repository. Your checkout stays as it is.
-update installs the newest release, for a microbox that install.sh installed. On a terminal, run
-and fetch look for one themselves, at most once a day; MICROBOX_NO_UPDATE_CHECK=1 turns that off.
+update installs the newest release, for a microbox that install.sh installed. On a terminal, the
+commands that start a box or fetch something look for one themselves, at most once a day;
+MICROBOX_NO_UPDATE_CHECK=1 turns that off.
 Exit codes: docs/configuration.md.
 ";
 

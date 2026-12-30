@@ -493,7 +493,7 @@ Installs the newest release, for a `microbox` that came from [`install.sh`](inst
 {"schema_version":1,"result":"updated","installed":"0.6.0","newest":"0.6.0"}
 ```
 
-**The offer.** `run` (without `--store`) and `fetch` look for a newer release before they start and ask whether to install it, at most once in 24 hours, if stdin, stdout and stderr are terminals, the command runs in the foreground of its terminal, `--json` is not given and `CI` is not set. The answer goes through the controlling terminal and is not shown. Ctrl-C there ends the command with exit code 1. [What is asked, sent and remembered](install.md#the-offer).
+**The offer.** The commands that start a box or fetch something, such as `run` (without `--store`), look for a newer release before they start and ask whether to install it, at most once in 24 hours, if stdin, stdout and stderr are terminals, the command runs in the foreground of its terminal, `--json` is not given and `CI` is not set. The answer goes through the controlling terminal and is not shown. Ctrl-C there ends the command with exit code 1. [What is asked, sent and remembered](install.md#the-offer).
 
 | Variable | Meaning |
 |---|---|

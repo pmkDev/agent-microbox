@@ -255,7 +255,7 @@ Box start contract: images start as root; `/usr/local/bin/microbox-entrypoint` a
 For a person, `install.sh` of each release installs `microbox` below the home directory, with its own copies of the runtime and `cosign` ([install.md](install.md), [ADR-0018](adr/0018-installation-with-private-copies.md)). `microbox update` runs the one of the newest release, after the installed `cosign` checked its signature, `install.sh.sigstore.json`, without network ([ADR-0020](adr/0020-an-update-is-the-signed-install-script.md)):
 
 ```
-update                              question at the start of run, fetch
+update                              question before a box or a fetch
   Installation    from install.sh, and ~/.local/bin/microbox leads to it? else stop
   Memory          at most once in 24 h ......... only here; noted before the question
   curl            .../releases/latest ─► the address it leads to ─► X.Y.Z or nothing

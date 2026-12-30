@@ -73,7 +73,7 @@ The new version is put beside yours, and the link changes last. An update that f
 
 ### The offer
 
-On a terminal, `microbox run` and `microbox fetch` look for a newer release themselves before they start, and ask whether to install it:
+On a terminal, the commands that start a box or fetch something, such as `microbox run`, look for a newer release themselves before they start, and ask whether to install it:
 
 - **At most once in 24 hours, for at most one second.** When you are offline, nothing is shown, and it counts as asked.
 - **Yes** installs it. The command you typed then goes on with the version it was started with.
