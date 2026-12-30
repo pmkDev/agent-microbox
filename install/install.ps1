@@ -245,7 +245,9 @@ function Test-Windows {
     if ($guest) {
         Write-Text ("WSL2 works in a virtual machine only when the host allows nested virtualization, and that does not show here. Without it, the steps below end with an Ubuntu that does not start. If you are not sure, say no to the first one and look at the host. On Hyper-V it is this command, as administrator and with this machine turned off:`n" +
             "Set-VMProcessor -VMName <name> -ExposeVirtualizationExtensions `$true`n" +
-            'More: https://learn.microsoft.com/windows/wsl/faq#can-i-run-wsl-2-in-a-virtual-machine-')
+            "More: https://learn.microsoft.com/windows/wsl/faq#can-i-run-wsl-2-in-a-virtual-machine-`n" +
+            "With it WSL2 works, but a box may still not start: it would be a virtual machine in the one of WSL, in this one. Microsoft supports WSL2 there, but no virtualization other than Hyper-V, and a box uses KVM:`n" +
+            'https://learn.microsoft.com/windows-server/virtualization/hyper-v/nested-virtualization')
     }
     $true
 }
@@ -584,7 +586,7 @@ function Enable-NestedVirtualization([string] $Ubuntu) {
         return $true
     }
     Write-Text ("virtual machines still cannot start in WSL (exit code $code), so no box can. Reasons can be:`n" +
-        "- This Windows runs in a virtual machine, and its host does not allow nested virtualization.`n" +
+        "- This Windows runs in a virtual machine. WSL2 can work there and a box still not.`n" +
         "- $path has safeMode=true or a kernel of its own.`n" +
         "- Your company does not allow it (the policy AllowNestedVirtualization of WSL).`n$again")
     $false

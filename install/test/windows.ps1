@@ -308,7 +308,11 @@ Test 'in a virtual machine it says before the first question what the host must 
         Assert-Equal $m.Changes @()
         Assert-Said 'unknown  Virtualization: ', $model, 'nested virtualization', 'Set-VMProcessor -VMName <name> -ExposeVirtualizationExtensions $true'
         Assert-NotSaid 'ok       Virtualization'
-        if ($script:said.IndexOf('Set-VMProcessor') -gt $script:said.IndexOf('Do it now?')) { throw 'the hint comes after the question' }
+        # What Microsoft supports there is WSL2, not the virtual machine that a box is.
+        Assert-Said 'a box may still not start'
+        foreach ($hint in 'Set-VMProcessor', 'a box may still not start') {
+            if ($script:said.IndexOf($hint) -gt $script:said.IndexOf('Do it now?')) { throw "after the question: $hint" }
+        }
     }
     # Its processor can also say that virtualization is on. That is the word of the host.
     $machine.Windows.Firmware = $true
@@ -537,6 +541,9 @@ Test 'without a .wslconfig it makes one, and when nothing helps it says why and 
     Assert-Equal ([IO.File]::ReadAllText($config)) "[wsl2]`r`nnestedVirtualization=true`r`n"
     Assert-Equal (Get-Files) '.wslconfig'
     Assert-Said 'is new. To undo it, delete the file', 'still cannot start in WSL', 'safeMode=true', 'AllowNestedVirtualization'
+    # WSL2 runs here, so a host has allowed it already.
+    Assert-Said 'runs in a virtual machine. WSL2 can work there and a box still not'
+    Assert-NotSaid 'its host does not allow'
 }
 
 Test 'a .wslconfig that it cannot change stays as it is, and it says so' {
