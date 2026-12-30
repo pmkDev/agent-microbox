@@ -49,7 +49,7 @@
   ],
   "packageRules": [
     {
-      "description": "Minor and patch updates automerge once CI is green (maintainer decision, 2026-12-26). The exceptions are in the last four rules. Renovate compares a limit with all open pull requests, so one more than the global limit keeps a place for these when reviewed ones wait.",
+      "description": "Minor and patch updates automerge once CI is green (maintainer decision, 2026-12-26). The exceptions are the rules below that say \"Never automerged\". Renovate compares a limit with all open pull requests, so one more than the global limit keeps a place for these when reviewed ones wait.",
       "matchUpdateTypes": ["minor", "patch"],
       "automerge": true,
       "prConcurrentLimit": 3

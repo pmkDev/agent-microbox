@@ -153,3 +153,28 @@ fn stop_all_reports_the_box_of_another_microbox_and_does_not_forget_it() {
     assert!(record("live").exists() && record("older").exists() && theirs.exists());
     assert!(!record("own").exists());
 }
+
+/// Its boxes are in `~/.microbox`, so it has to know the home directory.
+#[test]
+fn an_installation_without_a_home_directory_is_a_usage_error() {
+    let host = host();
+    with_private_copies(&host);
+    for home in [None, Some("relative")] {
+        for command in [&["run", "--task", "true"][..], &["stop", "--all"]] {
+            let mut microbox = Command::new(host.path("share/1.0.0/microbox"));
+            microbox
+                .args(command)
+                .args(["--json", "--state-dir"])
+                .arg(host.path("state"))
+                .current_dir(host.path("home"))
+                .env_remove("HOME");
+            if let Some(home) = home {
+                microbox.env("HOME", home);
+            }
+            let done = microbox.output().unwrap();
+            assert_eq!(done.status.code(), Some(2), "{command:?}: {done:?}");
+            let report: serde_json::Value = serde_json::from_slice(&done.stdout).unwrap();
+            assert_eq!(report["error"], "HOME is not an absolute path");
+        }
+    }
+}
