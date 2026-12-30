@@ -706,6 +706,11 @@ fn without_kvm_it_says_what_helps_here_and_that_there_is_no_weaker_mode() {
             bare().file(release, "4.4.0-26100-Microsoft\n"),
             "wsl --set-version <name> 2",
         ),
+        // It is on by default, so there has to be more to look at.
+        (
+            bare().file(release, WSL2),
+            "If it was on already: `wsl --update`",
+        ),
         (
             bare().with(|now| drop(now.files.remove("/proc/cpuinfo"))),
             "Why is unknown",
@@ -1117,6 +1122,7 @@ fn for_a_subscription_it_stores_nothing_and_says_how_a_run_gets_the_token() {
         "`claude setup-token`",
         "asks for it in each run",
         TOKEN,
+        "Never write it into a command",
         "your own",
     ] {
         assert!(text.contains(part), "{part}: {text}");

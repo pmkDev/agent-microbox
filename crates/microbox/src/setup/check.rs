@@ -547,9 +547,13 @@ impl<'a> Look<'a> {
                  loads the part of the kernel that is missing, and says why if it cannot."
             )
         } else if self.is_wsl() {
-            "This is WSL2 without nested virtualization, which needs Windows 11. In the file \
-             .wslconfig in your Windows user directory, put `nestedVirtualization=true` below \
-             `[wsl2]`. Then `wsl --shutdown` in PowerShell, which ends everything that runs in WSL."
+            "This is WSL2 without nested virtualization, which needs Windows 11. It is on there \
+             unless the file .wslconfig in your Windows user directory turns it off: below `[wsl2]` \
+             put `nestedVirtualization=true`. Then `wsl --shutdown` in PowerShell, which ends \
+             everything that runs in WSL.\n\
+             If it was on already: `wsl --update` in PowerShell, look whether virtualization is on \
+             in the firmware (BIOS or UEFI), and if Windows itself runs in a virtual machine, turn \
+             on nested virtualization for that one."
                 .to_owned()
         } else if processor.is_err() {
             "Why is unknown: /proc/cpuinfo cannot be read.".to_owned()

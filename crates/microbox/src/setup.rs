@@ -350,5 +350,7 @@ const SUBSCRIPTION: &str = "nothing stored: Anthropic does not let other program
      `claude setup-token` makes one, on any machine with Claude Code and a browser. Keep it like a \
      password.\n\
      `microbox claude` asks for it in each run without showing it: choose 2 there. Or put it into \
-     the variable CLAUDE_CODE_OAUTH_TOKEN of the shell that you start it from.\n\
+     the variable CLAUDE_CODE_OAUTH_TOKEN of the shell that you start it from. Never write it into \
+     a command: it would stay in the history of your shell. In bash, `read -rs \
+     CLAUDE_CODE_OAUTH_TOKEN` and then `export CLAUDE_CODE_OAUTH_TOKEN` do it without that.\n\
      Use only the token of your own subscription.";
