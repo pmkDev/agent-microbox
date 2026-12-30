@@ -4,25 +4,25 @@
 //! What an agent bundle is, and where it comes from, is a recipe compiled into the CLI. The host
 //! downloads the maker's archive once and keeps it. Nobody signs it for us, so the checksum in
 //! the recipe decides alone, and the kept file is not trusted: every run copies it into a file of
-//! its own, compares what it copied with the checksum, and hands the runtime that copy.
+//! its own and compares what it copied with the checksum. That copy is not trusted either: it is
+//! compared again while it is read into the box ([`archive`]).
 
 use std::fmt;
 use std::fs::File;
-use std::io::{self, Read, Seek, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sha2::{Digest, Sha256};
-
 use crate::events::RunId;
-use crate::image::{hex_digest, open_regular};
+use crate::image::open_regular;
 use crate::secrets::Redactor;
-use crate::tar::unnamed_file;
 use crate::toolchain::{Scratch, remove_abandoned_below};
 
+mod archive;
 mod claude_code;
 mod curl;
 
+pub(crate) use archive::CheckedArchive;
 pub use claude_code::CLAUDE_CODE;
 pub use curl::CurlFetcher;
 
@@ -101,7 +101,7 @@ pub struct AgentBundle {
     pub fetcher: Arc<dyn AgentFetcher>,
 }
 
-/// Why the run refused an agent bundle. No box was started.
+/// Why the run refused an agent bundle. The agent did not run.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("agent bundle `{agent}` cannot be used: {reason} (INV-06)")]
 pub struct AgentBundleRejection {
@@ -135,8 +135,21 @@ pub(crate) enum FetchError {
 #[derive(Debug)]
 pub(crate) struct VerifiedAgent {
     pub(crate) recipe: AgentRecipe,
-    /// The gzip tar archive, at its start: the run's own copy, without a name.
-    pub(crate) archive: File,
+    pub(crate) archive: CheckedArchive,
+}
+
+impl VerifiedAgent {
+    /// Why the run refuses the bundle after all: its own copy was changed after the check. Asked
+    /// once the box has read the archive, whatever the runtime made of the failed read.
+    pub(crate) fn changed(&self) -> Option<AgentBundleRejection> {
+        self.archive.changed().map(|reason| AgentBundleRejection {
+            agent: self.recipe.to_string(),
+            reason: format!(
+                "the run's own copy of the archive was changed after the check: {reason}. \
+                 Something on this host wrote to it, for example a `pre-start` hook"
+            ),
+        })
+    }
 }
 
 impl AgentBundle {
@@ -186,7 +199,12 @@ impl AgentBundle {
 
     /// Downloads into a directory of this run and moves the archive to `kept` once it was
     /// checked: whatever ends a download, `kept` is complete or does not exist.
-    fn download(&self, kept: &Path, state_dir: &Path, run_id: &RunId) -> Result<File, CopyError> {
+    fn download(
+        &self,
+        kept: &Path,
+        state_dir: &Path,
+        run_id: &RunId,
+    ) -> Result<CheckedArchive, CopyError> {
         let scratch = Scratch::create(&store(state_dir), run_id).map_err(CopyError::Host)?;
         let archive = self.download_into(&scratch.dir().join("archive"), kept, state_dir, run_id);
         let removed = scratch.remove().map_err(CopyError::Host);
@@ -199,7 +217,7 @@ impl AgentBundle {
         kept: &Path,
         state_dir: &Path,
         run_id: &RunId,
-    ) -> Result<File, CopyError> {
+    ) -> Result<CheckedArchive, CopyError> {
         let url = self.recipe.url();
         let out = File::create_new(partial).map_err(CopyError::Host)?;
         self.fetcher
@@ -215,47 +233,17 @@ impl AgentBundle {
         Ok(archive)
     }
 
-    /// Copies `source` into a file without a name and compares the bytes that it copied with the
-    /// recipe, so nothing that happens to `source` later reaches a box.
+    /// The run's own copy of `source`, compared with the recipe, so nothing that happens to
+    /// `source` later reaches a box.
     fn checked_copy(
         &self,
         source: File,
         state_dir: &Path,
         run_id: &RunId,
-    ) -> Result<File, CopyError> {
+    ) -> Result<CheckedArchive, CopyError> {
         let AgentRecipe { sha256, size, .. } = self.recipe;
-        let mut copy =
-            unnamed_file(state_dir, &format!("agent-{run_id}.tgz")).map_err(CopyError::Host)?;
-        // One byte more than it should have shows that it is too long.
-        let mut source = source.take(size.saturating_add(1));
-        let mut hasher = Sha256::new();
-        let mut bytes = 0;
-        let mut buf = vec![0u8; 256 * 1024];
-        loop {
-            let n = source
-                .read(&mut buf)
-                .map_err(|e| CopyError::Refused(format!("cannot be read: {e}")))?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buf[..n]);
-            copy.write_all(&buf[..n]).map_err(CopyError::Host)?;
-            bytes += n as u64;
-        }
-        if bytes != size {
-            let found = if bytes > size { "more" } else { "fewer" };
-            return Err(CopyError::Refused(format!(
-                "has {found} than the pinned {size} bytes"
-            )));
-        }
-        let found = hex_digest(hasher);
-        if found != sha256 {
-            return Err(CopyError::Refused(format!(
-                "has the SHA-256 {found}, not the pinned {sha256}"
-            )));
-        }
-        copy.rewind().map_err(CopyError::Host)?;
-        Ok(copy)
+        let name = format!("agent-{run_id}.tgz");
+        CheckedArchive::copy(source, size, sha256, state_dir, &name)
     }
 }
 

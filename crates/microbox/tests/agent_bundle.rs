@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use microbox::{
-    AgentFetcher, CLAUDE_CODE, CurlFetcher, ExitCode, HostEnv, RunOutcome, RunRequest, RunStatus,
-    run,
+    AgentFetcher, AgentRecipe, CLAUDE_CODE, CurlFetcher, ExitCode, HostEnv, RunOutcome, RunRequest,
+    RunStatus, run,
 };
 use support::{
     AGENT_ARCHIVE, Call, FakeDownload, FakeRuntime, FakeVerifier, PYTHON, Script, SetupHang,
@@ -201,6 +201,98 @@ fn a_change_after_the_check_does_not_reach_the_box() {
 
     assert_eq!(std::fs::read(kept(&dir)).unwrap(), b"evil");
     assert_eq!(copied(&runtime), [AGENT_ARCHIVE]);
+}
+
+/// The SHA-256 of [`long_archive`], from `seq -f %06.0f 0 99999 | sha256sum`.
+const LONG_SHA256: &str = "66c0f762a165e26e4946de304e3b4e713d58986783b4248e7b2825512ccf1aa8";
+
+/// An archive that no reader takes in one piece: 700,000 bytes, no two lines the same.
+fn long_archive() -> Vec<u8> {
+    (0..100_000)
+        .flat_map(|n| format!("{n:06}\n").into_bytes())
+        .collect()
+}
+
+/// A run with [`long_archive`] whose project policy has a `pre-start` hook, so between the check
+/// and the box. The hook runs `change` with `$copy`, the run's own copy: that has no name, but
+/// every process of the same user can open it below `/proc`.
+fn run_with_changed_copy(dir: &TempDir, change: &str) -> (FakeRuntime, RunOutcome) {
+    let hook = script(
+        dir,
+        "change.sh",
+        &format!(
+            "copy=
+             for fd in /proc/$PPID/fd/*; do
+               case \"$(readlink \"$fd\")\" in '{}/state/agent-'*) copy=$fd ;; esac
+             done
+             [ -n \"$copy\" ] || exit 1
+             {change}",
+            dir.path().display()
+        ),
+    );
+    let policy = format!(
+        "[hooks]\npre_start = [{{ command = [\"{}\"] }}]\n",
+        hook.display()
+    );
+    let mut req = agent_request(dir, &FakeDownload::of(&long_archive()));
+    req.agent.as_mut().unwrap().recipe = AgentRecipe {
+        sha256: LONG_SHA256,
+        size: 700_000,
+        ..TEST_AGENT
+    };
+    req.policy.base = Some(base_commit_with_policy(dir, &policy));
+    let runtime = FakeRuntime::new(Script::default());
+    let outcome = run(req, &runtime);
+    (runtime, outcome)
+}
+
+#[test]
+fn a_change_to_the_runs_own_copy_ends_the_run_before_the_changed_bytes_reach_the_box() {
+    for change in [
+        "printf evil 1<>\"$copy\"",
+        "printf evil | dd of=\"$copy\" bs=1 seek=690000 conv=notrunc 2>/dev/null",
+        "printf evil > \"$copy\"",
+        ": > \"$copy\"",
+    ] {
+        let dir = TempDir::new("agent-copy-changed");
+        let (runtime, outcome) = run_with_changed_copy(&dir, change);
+
+        assert_eq!(
+            outcome.exit_code(),
+            ExitCode::AgentBundleRejected,
+            "{change}"
+        );
+        // The box got the start of the right archive at most, and the agent never ran.
+        let copied = copied(&runtime);
+        assert_eq!(copied.len(), 1);
+        assert!(copied[0].len() < 700_000, "{change}");
+        assert!(long_archive().starts_with(&copied[0]), "{change}");
+        assert!(!calls(&runtime).contains(&"exec".to_owned()), "{change}");
+        assert!(runtime.destroyed());
+
+        let events = read_events(&outcome.events_file.unwrap());
+        assert_eq!(
+            event_types(&events),
+            [
+                "run_started",
+                "image_verified",
+                "agent_bundle_verified",
+                "hook_result",
+                "agent_bundle_rejected",
+                "run_finished"
+            ]
+        );
+        let reason = events[4]["reason"].as_str().unwrap();
+        assert!(reason.contains("changed after the check"), "{reason}");
+    }
+}
+
+#[test]
+fn what_is_appended_to_the_runs_own_copy_does_not_reach_the_box() {
+    let dir = TempDir::new("agent-copy-longer");
+    let (runtime, outcome) = run_with_changed_copy(&dir, "printf evil >> \"$copy\"");
+    assert_eq!(outcome.status, RunStatus::Succeeded);
+    assert!(copied(&runtime) == [long_archive()]);
 }
 
 #[test]

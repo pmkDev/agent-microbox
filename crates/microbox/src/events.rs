@@ -112,7 +112,8 @@ pub(crate) enum Event {
         url: String,
         sha256: &'static str,
     },
-    /// An agent bundle was refused; no box was started (INV-06).
+    /// An agent bundle was refused; the agent did not run (INV-06). Follows
+    /// `agent_bundle_verified` when the run's copy was changed after that check.
     AgentBundleRejected { agent: String, reason: String },
     /// An agent bundle was copied into the box.
     AgentBundleCopied {

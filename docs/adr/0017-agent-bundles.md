@@ -13,11 +13,13 @@ Nobody signs Claude Code's npm package in a way that `cosign` checks against an 
 
 - **One recipe per agent, compiled into the CLI:** name, version, address, SHA-256, size, the program's place in the archive, root's settings, the profile and the command line. There is one, Claude Code, from Anthropic's npm package for Linux x86_64.
 - **The checksum decides, not a signature.** It is reviewed in a pull request like the digest of an image. INV-06 is the rule.
-- **The host downloads the archive once and does not trust the file it keeps.** Every run copies it into a file without a name, compares the bytes it copied and hands the box that copy. Another program on the host can change the kept file at any moment; it cannot change what was compared.
+- **The host downloads the archive once and does not trust the file it keeps.** Every run copies it into a file without a name and compares the bytes it copied. Another program on the host can change the kept file at any moment; that no longer matters to the run.
+- **The run's copy is compared again while it goes in.** It has no name, but a process of the same user, such as a `pre-start` hook, can still open it below `/proc/<pid>/fd` and write to it. So the first comparison also takes the SHA-256 of every 256 KiB of the archive. Each of these pieces is read into memory, compared there and handed to the runtime from there. The first one that differs ends the run before the agent starts, and nothing of it reaches the box. So the box unpacks only bytes that had the checksum.
+- **The line is the runtime.** The rule holds up to the moment `microbox` hands the bytes over. It does not make the host safe from the user who runs `microbox`: a process of that user can replace `microbox`, the runtime or the disk of a running box, and where the system allows it change their memory ([limits](../limits.md#security-limits)).
 - **A changed file ends the run.** It is not downloaded again in silence: the change has a reason that somebody should look at. The error names the file.
 - **`curl` downloads,** as a program with fixed arguments, over HTTPS and without following a redirect. The library gets no HTTP client, as in [ADR-0013](0013-toolchain-bundles.md).
 - **In the box it is like a toolchain bundle:** copied, not mounted (INV-30), in a directory the host chooses, root's, without set-id bits or special files. Its command and its settings are written by the host's fixed script, not taken from the archive.
-- **Exit code 13 `agent_bundle_rejected`** covers a failed download and wrong bytes.
+- **Exit code 13 `agent_bundle_rejected`** covers a failed download, wrong bytes and a copy that was changed after the check. Only in the last case was a box started; it is destroyed, and the agent did not run.
 - **`microbox run` gets no option for it.** The library takes the bundle in the run request; the short form of the spec will use it.
 
 ## What changes in ADR-0008
@@ -39,4 +41,5 @@ Nobody signs Claude Code's npm package in a way that `cosign` checks against an 
 - **Publishing the archive ourselves, signed:** one more copy of somebody else's program to pass on, and the signature would say only that we pinned it. The checksum says that already.
 - **npm in the box or on the host:** many more programs in the path, for one file.
 - **An HTTP client in the library:** more code in the trusted computing base than one call of `curl`.
+- **Writing the archive to the box's disk and comparing it there before it is unpacked:** the box would need room for it, and the comparison would run in a program of the image. The host can do it without either.
 - **Trusting the kept file after the first check:** rejected. Whoever can write to the state directory could then bring any program into every box.

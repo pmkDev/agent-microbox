@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use microbox::{
     AgentBundle, AgentCommand, BaseCommit, CLAUDE_CODE, CosignFetcher, CosignVerifier, CurlFetcher,
-    DEFAULT_HOOK_TIMEOUT, ImageChoice, ImageRequest, KvmProbe, Limits, PinnedImages,
-    PinnedToolchains, PolicyRequest, RunRequest, RunStatus, SecretProviders, ToolchainSupply,
-    WorkspaceRequest, run,
+    DEFAULT_HOOK_TIMEOUT, ImageChoice, ImageRequest, KvmProbe, Limits, PROJECT_POLICY_FILE,
+    PinnedImages, PinnedToolchains, PolicyRequest, RunRequest, RunStatus, SecretProviders,
+    ToolchainSupply, WorkspaceRequest, run,
 };
 use microbox_microsandbox::{MicrosandboxRuntime, agent_dir};
 use serde_json::Value;
@@ -73,11 +73,18 @@ impl Finished {
 fn run_in(dir: &Path, task: &str) -> Finished {
     let images = PinnedImages::builtin().unwrap();
     let image = images.get("microbox-base").unwrap().to_string();
+    let base = BaseCommit {
+        repo: dir.join("repo"),
+        rev: "HEAD".to_owned(),
+    };
     let outcome = run(
         RunRequest {
             task: AgentCommand::new(task),
             // The default profile: no egress at all.
-            policy: PolicyRequest::default(),
+            policy: PolicyRequest {
+                base: Some(base.clone()),
+                ..PolicyRequest::default()
+            },
             events_dir: dir.join("events"),
             kvm: KvmProbe::default(),
             secrets: SecretProviders::default(),
@@ -85,10 +92,7 @@ fn run_in(dir: &Path, task: &str) -> Finished {
             state_dir: dir.join("state"),
             limits: Limits::default(),
             workspace: WorkspaceRequest {
-                base: BaseCommit {
-                    repo: dir.join("repo"),
-                    rev: "HEAD".to_owned(),
-                },
+                base,
                 worktrees_dir: dir.join("worktrees"),
             },
             image: ImageRequest {
@@ -191,6 +195,41 @@ fn claude_code_from_its_maker_works_in_the_base_image_and_the_agent_cannot_chang
     assert_eq!(copied.len(), 1);
     assert_eq!(copied[0]["agent"], name);
     assert_eq!(copied[0]["bytes"], CLAUDE_CODE.size);
+
+    // A hook writes into the middle of the run's own copy, which has no name any more, before the
+    // box starts. The box gets nothing from there on, and the agent does not run.
+    let hook = dir.join("change.sh");
+    std::fs::write(
+        &hook,
+        format!(
+            "for fd in /proc/$PPID/fd/*; do
+               case \"$(readlink \"$fd\")\" in '{}/state/agent-'*) copy=$fd ;; esac
+             done
+             printf evil | dd of=\"$copy\" bs=1 seek=80000000 conv=notrunc",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join(PROJECT_POLICY_FILE),
+        format!(
+            "[hooks]\npre_start = [{{ command = [\"/bin/sh\", \"-eu\", \"{}\"] }}]\n",
+            hook.display()
+        ),
+    )
+    .unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "a hook"]);
+    let changed = run_in(&dir, "true");
+    let RunStatus::AgentBundleRejected(rejection) = &changed.status else {
+        panic!("{:?}", changed.status);
+    };
+    assert!(
+        rejection.to_string().contains("changed after the check"),
+        "{rejection}"
+    );
+    assert_eq!(changed.of_type("agent_bundle_rejected").len(), 1);
+    assert!(changed.of_type("agent_bundle_copied").is_empty());
 
     // The same host with a changed archive: no box.
     let kept = dir.join(format!(

@@ -333,8 +333,10 @@ impl SandboxRuntime for FakeRuntime {
             return Ok(());
         }
         if let CopyIn::Agent(recipe) = what {
+            // Goes on with what it got when the archive cannot be read further, unlike the real
+            // adapter: the run itself has to notice.
             let mut bytes = Vec::new();
-            archive.read_to_end(&mut bytes).unwrap();
+            let _ = archive.read_to_end(&mut bytes);
             self.record(Call::CopyInAgent(recipe.to_string(), bytes));
             if self.script.setup_hang == Some(SetupHang::CopyInAgent) {
                 self.hang_until_destroyed(id);

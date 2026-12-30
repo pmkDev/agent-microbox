@@ -53,7 +53,8 @@ pub enum ExitCode {
     /// limit (INV-05). No box was started.
     PackagesRejected,
     /// The archive of an agent bundle cannot be downloaded, or is not the one with the pinned
-    /// checksum (INV-06). No box was started.
+    /// checksum (no box was started), or the run's copy of it was changed after the check (the
+    /// box was destroyed before the agent ran) (INV-06).
     AgentBundleRejected,
 }
 
@@ -161,7 +162,7 @@ pub enum RunStatus {
     ToolchainRejected(ToolchainRejection),
     /// The packages folder was refused (INV-05); no box was started.
     PackagesRejected(PackagesRejection),
-    /// The agent bundle was refused (INV-06); no box was started.
+    /// The agent bundle was refused (INV-06); the agent did not run.
     AgentBundleRejected(AgentBundleRejection),
     /// Agent login state was found where it must never be (INV-24); the agent did not run.
     LoginStateFound {

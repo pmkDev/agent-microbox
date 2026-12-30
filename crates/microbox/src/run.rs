@@ -832,8 +832,9 @@ fn copy_toolchains(
     Ok(())
 }
 
-/// Copies the agent bundle into the box and records how long that took. A step of
-/// [`prepare_box`]; the run's copy is gone when it returns.
+/// Copies the agent bundle into the box and records how long that took, or that the run's copy
+/// was changed since the check (INV-06). A step of [`prepare_box`]; the copy is gone when it
+/// returns.
 fn copy_agent(
     setup: &Setup<'_>,
     running: &mut RunningBox<'_>,
@@ -844,19 +845,22 @@ fn copy_agent(
     let (runtime, id) = (setup.runtime, setup.id);
     let what = CopyIn::Agent(&agent.recipe);
     let started = Instant::now();
-    running
+    let copied = running
         .within_setup(
             setup.deadline,
             || runtime.copy_in(id, what, &mut agent.archive),
             || *egress = Some(record_egress_events(runtime, id, log)),
         )
-        .map_err(|ended| setup_failure(ended, setup.limits, log))?
-        .map_err(|e| {
-            RunStatus::InternalError(format!(
-                "runtime failed to copy agent bundle {} in: {e}",
-                agent.recipe
-            ))
-        })?;
+        .map_err(|ended| setup_failure(ended, setup.limits, log))?;
+    if let Some(rejection) = agent.changed() {
+        return Err(record_agent_rejection(log, rejection));
+    }
+    copied.map_err(|e| {
+        RunStatus::InternalError(format!(
+            "runtime failed to copy agent bundle {} in: {e}",
+            agent.recipe
+        ))
+    })?;
     let event = Event::AgentBundleCopied {
         agent: agent.recipe.to_string(),
         bytes: agent.recipe.size,

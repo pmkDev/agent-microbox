@@ -169,8 +169,9 @@ pub trait SandboxRuntime: Sync {
     fn start(&self, spec: &BoxSpec) -> Result<BoxId, RuntimeError>;
 
     /// Copies `archive` into the box, onto the VM disk, as `what` says. This is the only way host
-    /// files reach a box; there is no host mount (INV-30). Runs under the setup limit: must
-    /// return once the box is destroyed from another thread.
+    /// files reach a box; there is no host mount (INV-30). Fails when `archive` cannot be read to
+    /// its end. Runs under the setup limit: must return once the box is destroyed from another
+    /// thread.
     fn copy_in(
         &self,
         id: &BoxId,
