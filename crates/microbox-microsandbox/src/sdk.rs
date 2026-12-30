@@ -431,7 +431,13 @@ impl RuntimeInstallation {
     fn context_at(&self, home: &Path, cache: Option<&Path>) -> Result<LocalContext, RuntimeError> {
         let mut context = LocalContext::builder()
             .home(home)
-            .secret_store(SecretStoreMode::File);
+            .secret_store(SecretStoreMode::File)
+            // By default the runtime counts in a file in `/dev/shm`, one for each home, and never
+            // removes it: with a home per box, one file would stay behind per box. This puts it
+            // into the home. The SDK hides the method from its documentation, so a new version
+            // may drop it; that fails to compile, and nothing worse. When the file cannot be
+            // made, the runtime goes on without metrics, which microbox does not read.
+            .private_metrics(true);
         if let Some(cache) = cache {
             context = context.cache_dir(cache);
         }
@@ -1025,6 +1031,16 @@ mod secret_store_tests {
         assert_eq!(status.file_dir, Some(home.join("secrets")));
         check_secret_store(&status, &home).unwrap();
         assert!(!home.exists(), "setting up the context wrote to the disk");
+    }
+
+    /// Otherwise each box leaves a file in `/dev/shm`, because each has a home of its own.
+    /// `binary_l2` looks for it after a real box.
+    #[test]
+    fn a_box_keeps_its_metrics_below_its_own_home() {
+        let context = RuntimeInstallation::new(RuntimeSource::Host)
+            .context_at(Path::new("/msb/mb/01234567"), None)
+            .unwrap();
+        assert!(context.config().runtime.private_metrics);
     }
 
     #[test]

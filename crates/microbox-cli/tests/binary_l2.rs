@@ -677,7 +677,15 @@ fn an_installation_runs_a_box_with_its_own_copies_beside_another_microsandbox() 
             .unwrap();
         String::from_utf8(listed.stdout).unwrap()
     };
-    let before = theirs();
+    // The runtime's own way to count is one file here for each box, which nobody removes.
+    let shared_memory = || {
+        let entries = std::fs::read_dir("/dev/shm").unwrap();
+        let mut names: Vec<_> = entries.map(|e| e.unwrap().file_name()).collect();
+        names.retain(|name| name.to_string_lossy().starts_with("msb"));
+        names.sort();
+        names
+    };
+    let before = (theirs(), shared_memory());
 
     require_kvm();
     let repo = repo(&dir, &[]);
@@ -705,7 +713,7 @@ fn an_installation_runs_a_box_with_its_own_copies_beside_another_microsandbox() 
         !home.join("started").exists(),
         "another program was started"
     );
-    assert_eq!(theirs(), before);
+    assert_eq!((theirs(), shared_memory()), before);
     // The box was here, and nothing of it is left (INV-23) but the image cache.
     let left: Vec<_> = std::fs::read_dir(home.join(".microbox"))
         .unwrap()
