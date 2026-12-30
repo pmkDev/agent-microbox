@@ -55,6 +55,8 @@ impl Trapped {
             repo,
             started,
         };
+        // For the plain git below, too.
+        trapped.config("maintenance.auto", "false");
         trapped.config("user.name", "Ada Example");
         trapped.config("user.email", "ada@example.invalid");
         trapped

@@ -206,7 +206,8 @@ nothing_installed() {
 files() { find "$@" -printf '%p %y %m %s %T@ %l\n' | sort; }
 project() {
   git init --quiet ~/project
-  git -C ~/project -c user.name=user -c user.email=user@example.org \
+  # Without git's own maintenance, which would go on beside the test.
+  git -C ~/project -c maintenance.auto=false -c user.name=user -c user.email=user@example.org \
     commit --quiet --allow-empty --message start
 }
 # Everything but a box: no image is in reach here, and no KVM, only what machine() puts in its

@@ -594,20 +594,21 @@ Each finding is `ok`, `missing` (no box starts), `new_login` (no box starts befo
 | Step | Commands | Undo |
 |---|---|---|
 | Use KVM | `sudo usermod -aG kvm <user>`, only when `/dev/kvm` belongs to a group of that name | `sudo gpasswd --delete <user> kvm` |
-| Install `git` and `curl`, on Debian, Ubuntu and what is built on them | `sudo apt-get update`, `sudo apt-get install -y git curl` | `sudo apt-get remove git curl` |
+| Install `git` and `curl`, on Debian, Ubuntu and what is built on them | `sudo apt-get update`, `sudo apt-get install -y -o Dpkg::Use-Pty=0 git curl` | `sudo apt-get remove git curl` |
 | Store an API key, if you have one and there is a credential store. On a desktop without `secret-tool` it offers to install that first (`libsecret-tools`) | [`microbox key store`](#microbox-key), without a new process | `microbox key remove ANTHROPIC_API_KEY` |
 
 - For a Claude subscription it stores nothing. It says how to make the token (`claude setup-token`) and how a run gets it.
 - When something is missing that no step brings, such as KVM or the runtime, it says so and changes nothing at all.
-- Without `sudo` it shows the commands, and you run them as root.
+- Start it as the user who will run the boxes, not with `sudo`: that ends at once and changes nothing, because the files that it writes would belong to root. Only `--check` still looks, and then at what root has. If you logged in as root, root is that user.
+- On a machine without `sudo` it shows the commands, and you run them as root.
 - A new group counts from your next login on. Setup says so and ends. Then type `microbox setup` again: it looks again and goes on from there.
 
-**3. It offers the [demo](#microbox-demo)**, once boxes can start here, and then a first run: in a git repository with a commit you type a task, which goes to [`microbox claude`](#microbox-claude). Elsewhere it shows the command.
+**3. It offers the [demo](#microbox-demo)**, once boxes can start here, and then a first run: in a git repository with a commit you type a task of more than one word. Setup shows it, says that the run uses your key or your subscription and can cost money, and asks. After a yes the task goes to [`microbox claude`](#microbox-claude). Elsewhere it shows the command.
 
 - Every question takes `y` or `yes` for a yes. Everything else, Enter included, is a no.
-- `--yes`: yes to every step and to the demo, and no question. It chooses no key and starts no run of Claude Code, which can cost money. `sudo` can still ask for your password on a terminal; without one it fails instead of waiting.
+- `--yes`: yes to every step and to the demo, and no question. It chooses no key and starts no run of Claude Code, which can cost money. `sudo` can still ask for your password, if stdin and stderr are a terminal. Otherwise, for example with `2>&1 | tee setup.log`, it fails instead of waiting: call `sudo -v` before.
 - `--check`: only look. The findings are on stdout.
-- `--json`, only with `--check`: one line of JSON on stdout. Here with line breaks added, one of the findings and one step:
+- `--json`, only with `--check`, because everything else in setup talks to a person: one line of JSON on stdout. Here with line breaks added, one of the findings and one step:
 
 ```json
 {"schema_version":1,"status":"preflight_failed","exit_code":3,"error":"no box can start here yet: KVM",
@@ -622,7 +623,7 @@ Each finding is `ok`, `missing` (no box starts), `new_login` (no box starts befo
 
 `error` and `helps` can be `null`. `by_hand`: there is no `sudo`, so you have to run the commands.
 
-Exit codes: 0 (boxes can start here), 3 (something is missing that keeps a box from starting, or a new login is needed; also for `--check`), and the code of the demo or the first run when that did not go well. 2 when it would have to ask and nobody is there: without a terminal, in the background, or with `CI` set. Then use `--yes` or `--check`.
+Exit codes: 0 (boxes can start here), 3 (something is missing that keeps a box from starting, or a new login is needed; also for `--check`), and the code of the demo or the first run when that did not go well. 2 when `sudo` started it, and when it would have to ask and nobody is there: without a terminal, in the background, or with `CI` set. Then use `--yes` or `--check`.
 
 ### `microbox key`
 

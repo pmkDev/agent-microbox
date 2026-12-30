@@ -27,6 +27,8 @@ mod packages;
 mod process_recorder;
 #[path = "support/published.rs"]
 mod published;
+#[path = "../../microbox/tests/support/quiet_git.rs"]
+mod quiet_git;
 #[path = "contract/toolchain_bundle.rs"]
 mod toolchain_bundle;
 
@@ -47,6 +49,7 @@ use microbox::{
 use microbox_microsandbox::{
     HOST_ALIAS, HostUpstream, MicrosandboxRuntime, ProbeOutput, box_home, box_lock,
 };
+use quiet_git::quiet_git;
 
 /// alpine 3.24.3, multi-arch index digest (resolved from registry-1.docker.io on 2026-12-02).
 const TEST_IMAGE: &str = "docker.io/library/alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a";
@@ -767,7 +770,7 @@ fn temp_dir(label: &str) -> PathBuf {
 }
 
 fn git(repo: &Path, args: &[&str]) {
-    let status = Command::new("git")
+    let status = quiet_git()
         .arg("-C")
         .arg(repo)
         .args(["-c", "user.name=t", "-c", "user.email=t@invalid"])

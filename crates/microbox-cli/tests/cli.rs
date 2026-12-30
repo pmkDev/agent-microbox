@@ -6,8 +6,13 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "../../microbox/tests/support/quiet_git.rs"]
+mod quiet_git;
+
 use std::path::PathBuf;
 use std::process::{Command, Output};
+
+use quiet_git::quiet_git;
 
 fn microbox(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_microbox"))
@@ -767,20 +772,19 @@ impl BranchFixture {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let out = self.command("git").args(args).output().unwrap();
+        let out = self.at_home(quiet_git()).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {out:?}");
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
     fn microbox(&self, args: &[&str]) -> Output {
-        self.command(env!("CARGO_BIN_EXE_microbox"))
+        self.at_home(Command::new(env!("CARGO_BIN_EXE_microbox")))
             .args(args)
             .output()
             .unwrap()
     }
 
-    fn command(&self, program: &str) -> Command {
-        let mut command = Command::new(program);
+    fn at_home(&self, mut command: Command) -> Command {
         command
             .current_dir(self.repo())
             .env("HOME", self.dir.join("home"))

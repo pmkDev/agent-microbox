@@ -189,7 +189,7 @@ setup()
   │                      check_machine() again
   API key            ──► Keyring, or how a run gets the token of a subscription
   check_machine()    ──► not ready: what is missing, and the end
-  demo(), claude()       after a yes, and with a task that the user types
+  demo(), claude()       after a yes to each, and with a task that the user types
 ```
 
 - **The checks of a run are the ones that count.** KVM, the runtime's version and its host check are the functions that `run()` calls in preflight, so setup cannot find a machine ready that a run refuses, for these.

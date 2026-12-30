@@ -9,6 +9,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "../../microbox/tests/support/quiet_git.rs"]
+mod quiet_git;
 #[path = "support/recorded_run.rs"]
 mod recorded_run;
 
@@ -24,6 +26,7 @@ use microbox::{
     ToolchainSupply, VerifyError, WorkspaceRequest, run,
 };
 use microbox_microsandbox::MicrosandboxRuntime;
+use quiet_git::quiet_git;
 
 const IMAGE: &str = "microbox-base";
 const SECRET_VALUE: &str = "dummy-secret-0000-l2-run";
@@ -76,7 +79,7 @@ impl Drop for Dir {
 }
 
 fn git(repo: &Path, args: &[&str]) {
-    let status = Command::new("git")
+    let status = quiet_git()
         .arg("-C")
         .arg(repo)
         .args(["-c", "user.name=t", "-c", "user.email=t@invalid"])

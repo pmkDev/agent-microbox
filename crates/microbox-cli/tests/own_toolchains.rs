@@ -146,6 +146,7 @@ fn the_environment_has_no_say_in_which_bundles_are_allowed() {
             "microbox/src/secrets/env.rs: self.vars.remove(name)",
             "microbox/src/secrets/keyring.rs: env.get(variable)",
             "microbox/src/setup/check.rs: env.get(\"DISPLAY\")",
+            "microbox/src/setup/check.rs: env.get(\"SUDO_UID\")",
             "microbox/src/setup/check.rs: env.get(\"WAYLAND_DISPLAY\")",
             "microbox/src/update/installation.rs: env::var_os(\"HOME\")",
         ]

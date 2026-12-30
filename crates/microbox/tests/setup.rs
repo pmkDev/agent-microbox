@@ -30,7 +30,7 @@ const DUMMY: &str = "dummy-secret-0000";
 const API_KEY: &str = "ANTHROPIC_API_KEY";
 const TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 const JOIN: &str = "sudo usermod -aG kvm dev";
-const INSTALL: &str = "sudo apt-get install -y git curl";
+const INSTALL: &str = "sudo apt-get install -y -o Dpkg::Use-Pty=0 git curl";
 const GIB: u64 = 1 << 30;
 
 const UBUNTU: &str =
@@ -359,6 +359,7 @@ const DO_IT: &str = "Do it now? [y/N] ";
 const DEMO: &str = "Run the demo now? [y/N] ";
 const WHICH: &str = "Which one? [1/2, Enter for later] ";
 const TASK: &str = "What shall Claude Code do? [Enter for nothing] ";
+const START: &str = "Start it now? [y/N] ";
 
 #[test]
 fn a_machine_that_has_everything_shows_every_finding_and_no_step() {
@@ -643,6 +644,15 @@ fn a_device_for_kvm_that_the_user_cannot_open_says_why() {
         "{}",
         step.undo
     );
+    // The name of a user of a Windows domain, as a shell must get it.
+    let domain = closed()
+        .program("id -un", "CORP\\dev\n")
+        .program("id -G -- CORP\\dev", "1000 27\n");
+    let undo = &check(&domain).steps[0].undo;
+    assert!(
+        undo.contains(r"`sudo gpasswd --delete 'CORP\dev' kvm`"),
+        "{undo}"
+    );
 }
 
 #[test]
@@ -654,6 +664,7 @@ fn without_kvm_it_says_what_helps_here_and_that_there_is_no_weaker_mode() {
     };
     let guest = "flags : fpu hypervisor\n";
     let release = "/proc/sys/kernel/osrelease";
+    let container = "/run/systemd/container";
     for (machine, helps) in [
         (
             FakeMachine::ready().without_kvm(),
@@ -674,9 +685,31 @@ fn without_kvm_it_says_what_helps_here_and_that_there_is_no_weaker_mode() {
             bare().file("/proc/cpuinfo", guest).file(release, WSL2),
             "nestedVirtualization=true",
         ),
+        // systemd notes there what it runs in. WSL gives it the name `wsl`.
+        (
+            bare().file(release, WSL2).file(container, "wsl\n"),
+            "nestedVirtualization=true",
+        ),
+        // Containers in WSL2.
+        (
+            bare().file(release, WSL2).file(container, "lxc\n"),
+            "--device /dev/kvm",
+        ),
+        (
+            bare()
+                .file(release, WSL2)
+                .file(container, "wsl\n")
+                .file("/.dockerenv", ""),
+            "--device /dev/kvm",
+        ),
         (
             bare().file(release, "4.4.0-26100-Microsoft\n"),
             "wsl --set-version <name> 2",
+        ),
+        // It is on by default, so there has to be more to look at.
+        (
+            bare().file(release, WSL2),
+            "If it was on already: `wsl --update`",
         ),
         (
             bare().with(|now| drop(now.files.remove("/proc/cpuinfo"))),
@@ -822,7 +855,7 @@ fn nothing_changes_before_a_yes() {
             "To undo it: `sudo gpasswd --delete dev kvm`",
             &format!("microbox: command: {JOIN}\n"),
             "it installs curl",
-            "microbox: command: sudo apt-get install -y curl\n",
+            "microbox: command: sudo apt-get install -y -o Dpkg::Use-Pty=0 curl\n",
             "not done, nothing was changed",
             "no box can start here yet: KVM.",
         ] {
@@ -931,7 +964,7 @@ fn yes_says_yes_to_every_step_and_asks_nothing() {
             machine.changes(),
             [
                 format!("{sudo} apt-get update"),
-                format!("{sudo} apt-get install -y git curl")
+                format!("{sudo} apt-get install -y -o Dpkg::Use-Pty=0 git curl")
             ]
         );
         assert!(text.contains("it installs git and curl"), "{text}");
@@ -1009,7 +1042,10 @@ fn when_something_is_missing_that_setup_cannot_bring_it_changes_nothing() {
 fn root_needs_no_sudo_and_without_sudo_the_user_runs_the_command() {
     let machine = FakeMachine::ready().without("git").program("id -u", "0\n");
     let step = &check(&machine).steps[0];
-    assert_eq!(step.commands[1].join(" "), "apt-get install -y git");
+    assert_eq!(
+        step.commands[1].join(" "),
+        "apt-get install -y -o Dpkg::Use-Pty=0 git"
+    );
     assert!(!step.by_hand);
 
     let machine = FakeMachine::ready().without("git").without("sudo");
@@ -1019,9 +1055,49 @@ fn root_needs_no_sudo_and_without_sudo_the_user_runs_the_command() {
         request.yes = yes;
         let (code, text) = sit_at(&mut request, |_| {});
         assert_eq!(code, ExitCode::PreflightFailed);
-        assert!(text.contains("command: apt-get install -y git\n"), "{text}");
+        assert!(
+            text.contains("command: apt-get install -y -o Dpkg::Use-Pty=0 git\n"),
+            "{text}"
+        );
         assert!(text.contains("run it as root yourself"), "{text}");
         assert!(machine.changes().is_empty());
+    }
+}
+
+/// What it writes into the user's home directory would belong to root.
+#[test]
+fn started_with_sudo_it_says_to_start_it_as_the_user_and_changes_nothing() {
+    let start = |uid: &str, sudo_uid: Option<&str>, yes| {
+        let runtime = DemoThenClaude::new(Behaviour::default());
+        let machine = FakeMachine::ready()
+            .without("git")
+            .program("id -u", &format!("{uid}\n"));
+        let mut request = request_on(&machine, &runtime);
+        request.yes = yes;
+        request.claude.secrets.env = HostEnv::from_vars(sudo_uid.map(|uid| ("SUDO_UID", uid)));
+        let (code, text) = sit_at(&mut request, |_| {});
+        (code, text, machine.changes(), runtime.demo_ran())
+    };
+    for yes in [false, true] {
+        let (code, text, changes, demo_ran) = start("0", Some("1000"), yes);
+        assert_eq!(code, ExitCode::Usage);
+        assert!(text.contains("`microbox setup` without `sudo`"), "{text}");
+        assert!(text.contains("Nothing was changed"), "{text}");
+        assert!(changes.is_empty());
+        assert!(!demo_ran);
+    }
+    for (uid, sudo_uid) in [
+        // Root's own login, also with a `sudo` that it did not need.
+        ("0", None),
+        ("0", Some("0")),
+        // `sudo -u dev`, by root or by another user.
+        ("1000", Some("0")),
+        ("1000", Some("1001")),
+    ] {
+        let (code, text, changes, demo_ran) = start(uid, sudo_uid, true);
+        assert_eq!(code, ExitCode::Success, "{text}");
+        assert!(!changes.is_empty());
+        assert!(demo_ran);
     }
 }
 
@@ -1083,6 +1159,7 @@ fn for_a_subscription_it_stores_nothing_and_says_how_a_run_gets_the_token() {
         "`claude setup-token`",
         "asks for it in each run",
         TOKEN,
+        "Never write it into a command",
         "your own",
     ] {
         assert!(text.contains(part), "{part}: {text}");
@@ -1140,7 +1217,7 @@ fn on_a_desktop_it_offers_the_program_for_the_credential_store() {
         machine.changes(),
         [
             "sudo apt-get update",
-            "sudo apt-get install -y libsecret-tools"
+            "sudo apt-get install -y -o Dpkg::Use-Pty=0 libsecret-tools"
         ]
     );
     let stored = std::fs::read_to_string(machine.dir.path().join("store").join(API_KEY));
@@ -1188,8 +1265,14 @@ fn the_first_run_has_the_task_that_the_user_typed() {
     let (code, text) = sit_at(&mut request_on(&machine, &runtime), |pty| {
         pty.answer(DEMO, "y\n");
         pty.answer(TASK, &format!("{task}\n"));
+        pty.wait_for(START);
+        assert!(!runtime.claude.started());
+        pty.typed("y\n");
     });
     assert_eq!(code, ExitCode::Success, "{text}");
+    for part in ["uses your key", "can cost money", &format!("  | {task}\n")] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
     let calls = runtime.claude.calls();
     let command = calls.iter().find_map(|call| match call {
         Call::Exec(command) => Some(command),
@@ -1199,9 +1282,12 @@ fn the_first_run_has_the_task_that_the_user_typed() {
     assert!(machine.changes().is_empty());
 }
 
+/// The questions before take a `y`, `n`, `1` or `2`, a press of Enter and a key.
 #[test]
-fn a_yes_or_no_to_the_first_run_is_no_task() {
-    for answer in ["", "n", "No", "y", "yes"] {
+fn an_answer_to_an_earlier_question_is_no_task() {
+    for answer in [
+        "1", "2", "", "n", "No", "y", "yes", "3", "q", "ja", " 1 ", "Refactor", DUMMY,
+    ] {
         let machine = FakeMachine::ready();
         let runtime = DemoThenClaude::new(Behaviour::default());
         let (code, text) = sit_at(&mut request_on(&machine, &runtime), |pty| {
@@ -1214,6 +1300,29 @@ fn a_yes_or_no_to_the_first_run_is_no_task() {
             text.contains("microbox claude \"Fix the failing test\""),
             "{text}"
         );
+        assert_eq!(
+            text.contains("one word is no task"),
+            !answer.is_empty(),
+            "{text}"
+        );
+        assert!(!text.contains(DUMMY), "{text}");
+    }
+}
+
+#[test]
+fn a_first_run_starts_only_after_a_yes_to_the_task_that_is_shown() {
+    for answer in ["\n", "n\n", "fix it\n"] {
+        let machine = FakeMachine::ready();
+        let runtime = DemoThenClaude::new(Behaviour::default());
+        let (code, text) = sit_at(&mut request_on(&machine, &runtime), |pty| {
+            pty.answer(DEMO, "y\n");
+            pty.answer(TASK, "Fix teh test\n");
+            pty.answer(START, answer);
+        });
+        assert_eq!(code, ExitCode::Success);
+        assert!(!runtime.claude.started(), "{answer:?}");
+        assert!(text.contains("  | Fix teh test\n"), "{text}");
+        assert!(text.contains("not started"), "{text}");
     }
 }
 

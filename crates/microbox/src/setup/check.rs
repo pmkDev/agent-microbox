@@ -372,7 +372,8 @@ impl<'a> Look<'a> {
 
     /// The same for the user to type.
     fn for_root(&self, argv: &[&str]) -> String {
-        let command = argv.join(" ");
+        let argv: Vec<_> = argv.iter().map(|&word| word.to_owned()).collect();
+        let command = typed(&argv);
         match self.root {
             Root::Sudo => format!("`sudo {command}`"),
             Root::Already | Root::No => format!("`{command}`"),
@@ -518,6 +519,12 @@ impl<'a> Look<'a> {
     /// What helps on this machine when it has no KVM, and what remains if nothing does.
     fn without_kvm(&self) -> String {
         let is_there = |path: &str| self.machine.read(path).is_ok();
+        // What systemd says it runs in. Started by WSL itself, it says `wsl`.
+        let systemd_in = self.machine.read("/run/systemd/container");
+        let is_container = ["/.dockerenv", "/run/.containerenv"]
+            .into_iter()
+            .any(is_there)
+            || systemd_in.is_ok_and(|what| what.trim() != "wsl");
         let processor = self.machine.read("/proc/cpuinfo");
         let has = |flag: &str| {
             let text = processor.as_deref().unwrap_or_default();
@@ -526,14 +533,7 @@ impl<'a> Look<'a> {
         };
         let module = [("vmx", "kvm_intel"), ("svm", "kvm_amd")];
         let module = module.into_iter().find(|(flag, _)| has(flag));
-        let helps = if [
-            "/.dockerenv",
-            "/run/.containerenv",
-            "/run/systemd/container",
-        ]
-        .into_iter()
-        .any(is_there)
-        {
+        let helps = if is_container {
             "This is a container. Whoever starts it has to hand it /dev/kvm, with Docker \
              `--device /dev/kvm`, on a machine that has KVM."
                 .to_owned()
@@ -547,9 +547,13 @@ impl<'a> Look<'a> {
                  loads the part of the kernel that is missing, and says why if it cannot."
             )
         } else if self.is_wsl() {
-            "This is WSL2 without nested virtualization, which needs Windows 11. In the file \
-             .wslconfig in your Windows user directory, put `nestedVirtualization=true` below \
-             `[wsl2]`. Then `wsl --shutdown` in PowerShell, which ends everything that runs in WSL."
+            "This is WSL2 without nested virtualization, which needs Windows 11. It is on there \
+             unless the file .wslconfig in your Windows user directory turns it off: below `[wsl2]` \
+             put `nestedVirtualization=true`. Then `wsl --shutdown` in PowerShell, which ends \
+             everything that runs in WSL.\n\
+             If it was on already: `wsl --update` in PowerShell, look whether virtualization is on \
+             in the firmware (BIOS or UEFI), and if Windows itself runs in a virtual machine, turn \
+             on nested virtualization for that one."
                 .to_owned()
         } else if processor.is_err() {
             "Why is unknown: /proc/cpuinfo cannot be read.".to_owned()
@@ -668,7 +672,12 @@ impl<'a> Look<'a> {
         if packages.is_empty() || !self.has_apt() {
             return None;
         }
-        let apt = |args: &[&str]| self.as_root(&[&["apt-get"], args, packages].concat());
+        // Without a terminal of its own for dpkg, whose progress would fill the screen.
+        let install = [
+            &["apt-get", "install", "-y", "-o", "Dpkg::Use-Pty=0"],
+            packages,
+        ]
+        .concat();
         Some(Step {
             solves,
             changes: format!(
@@ -679,10 +688,7 @@ impl<'a> Look<'a> {
                 "{}, unless something else needs it",
                 self.for_root(&[&["apt-get", "remove"], packages].concat())
             ),
-            commands: vec![
-                self.as_root(&["apt-get", "update"]),
-                apt(&["install", "-y"]),
-            ],
+            commands: vec![self.as_root(&["apt-get", "update"]), self.as_root(&install)],
             by_hand: self.root == Root::No,
         })
     }
@@ -822,6 +828,13 @@ pub(super) fn credential_store_step(request: &SetupRequest) -> Option<Step> {
         return None;
     }
     look.install(vec![FindingKind::CredentialStore], &["libsecret-tools"])
+}
+
+/// Whether this is root only because another user called `sudo`.
+pub(super) fn is_root_by_sudo(request: &SetupRequest) -> bool {
+    let env = &request.claude.secrets.env;
+    let caller = env.get("SUDO_UID").filter(|&uid| uid != "0");
+    caller.is_some() && Look::new(request).root == Root::Already
 }
 
 fn comes_with_microbox() -> String {

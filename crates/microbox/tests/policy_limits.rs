@@ -6,12 +6,12 @@
 mod support;
 
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 use microbox::{
     BaseCommit, EffectivePolicy, ExitCode, Limits, PolicyRequest, ProjectPolicy, RunStatus, run,
 };
+use support::quiet_git::quiet_git;
 use support::{Call, FakeRuntime, Script, TempDir, kvm_present, read_events, request};
 
 fn effective(project: &str) -> Result<EffectivePolicy, String> {
@@ -110,7 +110,7 @@ fn unknown_or_host_wide_limits_and_bad_values_are_rejected() {
 // --- through the main seam, with the project policy in a base commit -------------------------
 
 fn git(repo: &Path, args: &[&str]) {
-    let out = Command::new("git")
+    let out = quiet_git()
         .arg("-C")
         .arg(repo)
         .args([

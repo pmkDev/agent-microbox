@@ -11,7 +11,7 @@
 - No `unsafe`. If it ever becomes necessary, it needs an ADR.
 - Library crates use typed errors (`thiserror`); only the binary uses `anyhow`.
 - Exit codes are part of the public interface: stable, documented in `docs/configuration.md`, tested.
-- Every command supports `--json` output for machine callers. Human output is for humans only; never parse it.
+- Every command supports `--json` output for machine callers. Human output is for humans only; never parse it. One exception: `microbox setup` leads a person through steps and has `--json` only with `--check`.
 
 ## Architecture
 

@@ -31,7 +31,7 @@ The installation itself does not need KVM or `git`, but a run does. To keep an A
 
 Without KVM `microbox` starts no box, and there is no weaker mode ([ADR-0007](adr/0007-no-kvm-no-box.md)). The script says so before it downloads anything, and goes on. `microbox setup` says what helps on your machine:
 
-- **`/dev/kvm` is missing:** turn on virtualization in the computer's firmware (BIOS or UEFI). In a virtual machine, its host must allow nested virtualization. In WSL2 it is on by default with Windows 11; `nestedVirtualization=false` below `[wsl2]` in the file `.wslconfig` in your Windows user directory turns it off. [`install.ps1`](#windows) looks at it and changes it after a yes.
+- **`/dev/kvm` is missing:** turn on virtualization in the computer's firmware (BIOS or UEFI). In a virtual machine, its host must allow nested virtualization. In WSL2, which needs Windows 11 for it, it is on unless the file `.wslconfig` in your Windows user directory turns it off: put `nestedVirtualization=true` below `[wsl2]`, then `wsl --shutdown`. [`install.ps1`](#windows) looks at it and changes it after a yes.
 - **`/dev/kvm` is there but not open to you:** add yourself to its group with `sudo usermod -aG kvm "$USER"`, and log in again. `microbox setup` does that for you. To undo it: `sudo gpasswd --delete "$USER" kvm`.
 - **Nothing helps:** the lite mode of the [Agent Microbox Platform](https://github.com/pmkDev/agent-microbox-platform) runs agents in containers. They share the kernel of the machine and isolate less than a box.
 
