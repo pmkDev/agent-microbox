@@ -23,6 +23,7 @@ fn exit_codes_have_stable_numbers_and_names() {
             (10, "login_state_found"),
             (11, "toolchain_rejected"),
             (12, "packages_rejected"),
+            (13, "agent_bundle_rejected"),
         ]
     );
 }

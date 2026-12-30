@@ -9,6 +9,7 @@ use std::io::Read;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::agent::AgentRecipe;
 use crate::image::BootImage;
 use crate::limits::Limits;
 use crate::patch::UntrustedPatch;
@@ -91,6 +92,10 @@ pub enum CopyIn<'a> {
     /// owned by root and not writable by the agent, whose `bin` is on the agent's `PATH`
     /// (INV-04, ADR-0013).
     Toolchain(&'a Toolchain),
+    /// The checked archive of an agent bundle, a gzip tar archive: unpacked into a directory of
+    /// its own, with the recipe's settings, all of it owned by root and not writable by the
+    /// agent; the program is on the agent's `PATH` (INV-06, ADR-0017).
+    Agent(&'a AgentRecipe),
     /// Prepared packages, a tar archive of regular files and directories: unpacked into a
     /// directory outside the workspace, owned by the agent (INV-05).
     Packages,

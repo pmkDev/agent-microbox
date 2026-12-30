@@ -136,6 +136,7 @@ fn run_with(toolchains: Vec<Toolchain>, pinned: PinnedToolchains, task: &str) ->
             },
             toolchains: supply,
             packages: None,
+            agent: None,
         },
         &MicrosandboxRuntime::new().unwrap(),
     );

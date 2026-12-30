@@ -139,6 +139,7 @@ fn request_in(dir: &Path, repo: &Path, task: &str, profiles: &[&str]) -> RunRequ
             fetcher: Arc::new(CosignFetcher::new()),
         },
         packages: None,
+        agent: None,
     }
 }
 

@@ -1,6 +1,7 @@
 //! L1: a company adds its own toolchains by building its own microbox (ADR-0016), so a run of a
 //! finished one still has no way to bring a bundle (INV-04). A project policy is covered by
-//! `crates/microbox/tests/toolchains.rs`; here are the command line and the environment.
+//! `crates/microbox/tests/toolchains.rs`; here are the command line and the environment. The same
+//! holds for agent bundles, which are compiled in (INV-06, ADR-0017).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -13,7 +14,7 @@ fn no_option_names_a_bundle_a_list_of_bundles_or_a_signer() {
     // Every option that the command line knows. `--toolchain` takes a name and an exact version,
     // no image (`cli.rs`). `--store` takes a directory, whose bundles pass the same checks against
     // the pins of this build (`image_store.rs`). A new option belongs here only if it cannot bring
-    // a toolchain into a box.
+    // a toolchain into a box, nor say what an agent bundle is or where it comes from (INV-06).
     let sources = sources();
     let options: BTreeSet<&str> = sources
         .iter()
@@ -83,7 +84,8 @@ fn the_environment_has_no_say_in_which_bundles_are_allowed() {
     // Every place that reads the environment, when microbox runs or when it is built: whether this
     // is CI, the state directory, what a child process keeps, where the lock for signature checks
     // lies, and the snapshot in which policy secrets are looked up (`env`, and `vars` inside it).
-    // A new one belongs here only if it cannot bring a toolchain into a box.
+    // A new one belongs here only if it cannot bring a toolchain into a box, nor say what an agent
+    // bundle is or where it comes from (INV-06).
     let calls = [
         "env::var",
         "env::{",
@@ -129,4 +131,25 @@ fn the_environment_has_no_say_in_which_bundles_are_allowed() {
             "microbox/src/secrets/env.rs: self.vars.remove(name)",
         ]
     );
+}
+
+#[test]
+fn a_recipe_for_an_agent_bundle_is_written_in_one_place_only() {
+    // INV-06: every field of a recipe is a `&'static str` or a number. Whoever puts one together
+    // elsewhere, or changes a copy, has to name the type or assign to one of its fields.
+    let recipes: Vec<String> = sources()
+        .into_iter()
+        .filter(|(_, code)| {
+            let code: String = code
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .collect();
+            let assigned = ["address", "sha256", "size", "version", "program"]
+                .iter()
+                .any(|field| code.contains(&format!("recipe.{field} =")));
+            code.contains("= AgentRecipe {") || code.contains("..CLAUDE_CODE") || assigned
+        })
+        .map(|(file, _)| file)
+        .collect();
+    assert_eq!(recipes, ["microbox/src/agent/claude_code.rs"]);
 }

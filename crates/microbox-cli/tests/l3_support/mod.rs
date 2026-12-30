@@ -82,12 +82,33 @@ pub struct CheckResult {
 /// The patch of a task's run in its artefact directory.
 pub const PATCH_FILE: &str = "run.patch";
 
-/// Where the L3 tests keep a task's artefacts: `$MICROBOX_L3_OUT/<task>`. Must be set.
-pub fn artefact_dir(task: &Task) -> PathBuf {
+/// How Claude Code gets into the box (INV-06). It solves every task both ways.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaudeCode {
+    /// It is in the signed image `microbox-claude`.
+    Image,
+    /// It comes from its maker, as an agent bundle in `microbox-base`.
+    AgentBundle,
+}
+
+impl ClaudeCode {
+    pub const ALL: [Self; 2] = [Self::Image, Self::AgentBundle];
+
+    fn artefact_suffix(self) -> &'static str {
+        match self {
+            Self::Image => "",
+            Self::AgentBundle => "-agent-bundle",
+        }
+    }
+}
+
+/// Where the L3 tests keep a task's artefacts: `$MICROBOX_L3_OUT/<task>`, for the agent bundle
+/// `$MICROBOX_L3_OUT/<task>-agent-bundle`. Must be set.
+pub fn artefact_dir(task: &Task, claude: ClaudeCode) -> PathBuf {
     let out = std::env::var_os("MICROBOX_L3_OUT")
         .filter(|o| !o.is_empty())
         .expect("MICROBOX_L3_OUT must name the L3 artefact directory");
-    PathBuf::from(out).join(&task.name)
+    PathBuf::from(out).join(format!("{}{}", task.name, claude.artefact_suffix()))
 }
 
 /// `tests/l3` at the repository root.
@@ -251,6 +272,16 @@ pub fn claude_command(prompt: &str) -> String {
          --permission-mode bypassPermissions --max-turns 40 < /dev/null",
         shell_quote(prompt)
     )
+}
+
+/// The box command for Claude Code as an agent bundle: the command line of its recipe, with the
+/// prompt as one more argument.
+pub fn claude_bundle_command(prompt: &str) -> String {
+    let recipe = microbox::CLAUDE_CODE;
+    let mut words = vec![recipe.command.to_owned()];
+    words.extend(recipe.args.iter().map(|arg| shell_quote(arg)));
+    words.push(shell_quote(prompt));
+    format!("{} < /dev/null", words.join(" "))
 }
 
 /// `s` as one POSIX shell word.

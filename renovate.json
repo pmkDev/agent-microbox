@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Renovate for agent-microbox (issue 36; how each update arrives: images/README.md, Updating versions). Every update waits 3 days, except a fix for a known vulnerability. Minor and patch updates automerge with green CI, except crates, Rust and the microsandbox runtime; vulnerability fixes and everything else are reviewed.",
+  "description": "Renovate for agent-microbox (issue 36; how each update arrives: images/README.md, Updating versions). Every update waits 3 days, except a fix for a known vulnerability. Minor and patch updates automerge with green CI, except crates, Rust, the microsandbox runtime and the agent bundle; vulnerability fixes and everything else are reviewed.",
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "labels": ["dependencies"],
   "minimumReleaseAge": "3 days",
@@ -37,11 +37,19 @@
       "depNameTemplate": "microsandbox",
       "datasourceTemplate": "crate",
       "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "The agent bundle of Claude Code (INV-06, ADR-0017): the version in its recipe. Checksum and size are not Renovate's, see the package rule.",
+      "managerFilePatterns": ["/^crates/microbox/src/agent/claude_code\\.rs$/"],
+      "matchStrings": ["\\n    version: \"(?<currentValue>[^\"]+)\","],
+      "depNameTemplate": "@anthropic-ai/claude-code-linux-x64",
+      "datasourceTemplate": "npm"
     }
   ],
   "packageRules": [
     {
-      "description": "Minor and patch updates automerge once CI is green (maintainer decision, 2026-12-26). The exceptions are in the last two rules. Renovate compares a limit with all open pull requests, so one more than the global limit keeps a place for these when reviewed ones wait.",
+      "description": "Minor and patch updates automerge once CI is green (maintainer decision, 2026-12-26). The exceptions are in the last three rules. Renovate compares a limit with all open pull requests, so one more than the global limit keeps a place for these when reviewed ones wait.",
       "matchUpdateTypes": ["minor", "patch"],
       "automerge": true,
       "prConcurrentLimit": 3
@@ -100,6 +108,12 @@
       "matchUpdateTypes": ["major", "minor", "patch"],
       "groupName": "Rust of the process recorder",
       "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Never automerged: the agent bundle, whose checksum decides alone what enters a box (INV-06). Renovate raises the version only; a person runs images/claude-code-bundle.sh in the pull request, which raises checksum and size. Until then the box tests fail.",
+      "matchPackageNames": ["@anthropic-ai/claude-code-linux-x64"],
+      "automerge": false,
+      "prConcurrentLimit": 2
     },
     {
       "description": "Never automerged: crates and Rust, which make up the binaries that run on the host and record in the box, and the microsandbox runtime (INV-03, ADR-0002).",

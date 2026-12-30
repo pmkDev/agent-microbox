@@ -104,6 +104,23 @@ pub(crate) enum Event {
         bytes: u64,
         duration_ms: u64,
     },
+    /// The archive of an agent bundle has the checksum of its recipe (INV-06).
+    AgentBundleVerified {
+        /// `<name>@<version>`.
+        agent: String,
+        /// Where the maker offers it.
+        url: String,
+        sha256: &'static str,
+    },
+    /// An agent bundle was refused; no box was started (INV-06).
+    AgentBundleRejected { agent: String, reason: String },
+    /// An agent bundle was copied into the box.
+    AgentBundleCopied {
+        agent: String,
+        /// Size of the compressed archive.
+        bytes: u64,
+        duration_ms: u64,
+    },
     /// The packages folder was refused; no box was started (INV-05).
     PackagesRejected { reason: String },
     /// The prepared packages were copied into the box.
@@ -193,6 +210,9 @@ impl Event {
             Event::ToolchainVerified { .. } => "toolchain_verified",
             Event::ToolchainRejected { .. } => "toolchain_rejected",
             Event::ToolchainCopied { .. } => "toolchain_copied",
+            Event::AgentBundleVerified { .. } => "agent_bundle_verified",
+            Event::AgentBundleRejected { .. } => "agent_bundle_rejected",
+            Event::AgentBundleCopied { .. } => "agent_bundle_copied",
             Event::PackagesRejected { .. } => "packages_rejected",
             Event::PackagesCopied { .. } => "packages_copied",
             Event::Denial(_) => "denial",

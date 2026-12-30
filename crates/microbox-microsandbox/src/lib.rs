@@ -14,8 +14,8 @@ mod sdk;
 mod secret_log;
 
 pub use guest::{
-    ENTRYPOINT, GuestCommand, RUNTIME_LOG_LEVEL, TOOLCHAINS, WORKSPACE, abandoned_boxes,
-    agent_command, agent_command_with_toolchains, box_home, box_lock, box_name,
+    AGENTS, ENTRYPOINT, GuestCommand, RUNTIME_LOG_LEVEL, TOOLCHAINS, WORKSPACE, abandoned_boxes,
+    agent_command, agent_command_with_toolchains, agent_dir, box_home, box_lock, box_name,
     collect_patch_command, copy_in_command, login_state_command, new_box_name, parse_login_state,
     runtime_log_path, toolchain_dir,
 };

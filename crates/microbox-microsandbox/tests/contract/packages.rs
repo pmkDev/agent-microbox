@@ -120,6 +120,7 @@ fn a_project_installs_its_packages_offline_from_the_folder_copied_into_the_box()
                 fetcher: Arc::new(CosignFetcher::new()),
             },
             packages: Some(folder.clone()),
+            agent: None,
         },
         &MicrosandboxRuntime::new().unwrap(),
     );
