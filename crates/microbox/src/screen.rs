@@ -75,7 +75,7 @@ fn rows(start: &str, gutter: &str, text: &str, columns: Option<usize>) -> Vec<St
     let mut used = 0;
     let text = visible(text);
     for (at, c) in text.char_indices() {
-        if used + width(c) > room(start) {
+        while used + width(c) > room(start) {
             // Whether the word that starts after `gap` and goes on at `at` fits into a row.
             let fits = |gap: usize| {
                 let word = row[gap + 1..].chars().chain(text[at..].chars());
@@ -283,6 +283,14 @@ mod tests {
         for columns in GUTTER.len() + link.len()..120 {
             let shown = message(OURS, &format!("read here: {link}"), Some(columns));
             assert!(shown.contains(link), "{shown}");
+        }
+        // For stdout the first line has no start, so more fits into it than into the next ones.
+        for columns in 20..120 {
+            for word in 1..columns {
+                let text = format!("a {} b", "y".repeat(word));
+                let shown = message("", &text, Some(columns));
+                assert!(shown.lines().all(|line| line.len() <= columns), "{shown}");
+            }
         }
         // Between two words.
         assert_eq!(
