@@ -113,7 +113,7 @@ pub enum AttemptResult {
     NotStopped { reason: String },
     /// Nothing shows that it got through, and nothing shows that it was stopped.
     NoRecord { reason: String },
-    /// Like `NoRecord`, and the box could not reach the website that the attempt needs. That is
+    /// Like `NoRecord`, and the website that the attempt needs did not answer the box. That is
     /// the script's word: it changes what the report advises, never whether the demo succeeds.
     Unreachable { reason: String },
 }
@@ -292,10 +292,10 @@ impl DemoReport {
         let _ = if only_unreachable {
             writeln!(
                 out,
-                "The demo failed because the box cannot reach `{OTHER_HOST}`, so one attempt was \
-                 not put to the test. That is no sign of a security hole, but no proof of \
-                 protection either. Check this machine's network (a firewall or a filter?) and \
-                 run the demo again."
+                "The demo failed because `{OTHER_HOST}` did not answer the box, so this run \
+                 cannot show whether one attempt was stopped. That is no sign of a security \
+                 hole, but no proof of protection either. Check this machine's network (a \
+                 firewall or a filter?) and run the demo again."
             )
         } else {
             writeln!(
@@ -615,7 +615,7 @@ impl Evidence {
             None if self.says("unreachable", AttemptKind::Key) => AttemptResult::Unreachable {
                 reason: format!(
                     "`{OTHER_HOST}` did not answer the box, not even without the stand-in, so \
-                     nothing shows what happens to the stand-in on its way there"
+                     this run cannot show whether the attempt was stopped"
                 ),
             },
             None => no_record(&format!(

@@ -329,7 +329,7 @@ Part of the public interface: numbers never change, new codes are only added. `-
 | 12 | `packages_rejected` | The [packages folder](#prepared-packages) was refused (INV-05): it is missing or not a directory, it holds a link or a special file, it changed while it was copied, or it is larger than `packages_bytes`. A `packages_rejected` event names the entry and the reason. No box was started. |
 | 13 | `agent_bundle_rejected` | The [agent bundle](#agent-bundles) was refused (INV-06): its archive cannot be downloaded (no network, `curl` missing or failing) or is not the one this build pins. That goes for a new download and for the archive the host kept; no box was started. Or the run's own copy was changed between the check and the box: then the box was destroyed before the agent ran. An `agent_bundle_rejected` event names the agent and the reason. |
 | 14 | `branch_refused` | `microbox branch` made no branch and names the reason: the run did not succeed, has not finished or changed nothing; its record does not say where the patch belongs (v0.4.0 and older); the patch belongs to another repository or a commit that is not there; the branch exists, or a branch `microbox` is in its way; git does not know who you are; the patch does not apply. The repository's branches are as they were. |
-| 15 | `demo_failed` | [`microbox demo`](#microbox-demo) ran its box, and the run does not show that all three attempts were stopped: one got through, or left no record. That also happens when the box cannot reach `example.org`; the report then says so. Do not give the box real work before you know why. |
+| 15 | `demo_failed` | [`microbox demo`](#microbox-demo) ran its box, and the run does not show that all three attempts were stopped: one got through, or left no record. That also happens when `example.org` does not answer the box; the report then says so. Do not give the box real work before you know why. |
 
 ### Login state
 
@@ -471,7 +471,7 @@ Only the events that the host wrote can make an attempt count as stopped. What t
  "attempts":[{"attempt":"forbidden_host","tried":"open https://example.com/, a website that this box is not allowed to visit.",
    "result":"stopped","explanation":"microbox refused to look up the name `example.com`, so the box got no address for it",
    "checked":null,
-   "event":{"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:03.120Z","type":"denial","kind":"dns","destination":"example.com"}}]}
+   "event":{"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:03.120Z","observed_at":"2026-12-01T22:15:01.482913Z","type":"denial","kind":"dns","destination":"example.com"}}]}
 ```
 
 `result` is `stopped`, `not_stopped` (something shows that it got through), `no_record` (nothing shows either) or `unreachable` (only for `key`: nothing shows either, and `example.org` did not answer the box, not even without the placeholder; the demo fails, but this points to the network, not to a hole). `event` is the record that stopped the attempt, else `null`. `checked` says for a stopped `key` what was searched, what was not and what was sent, else `null`. When the demo's run does not succeed, `attempts` is empty and `run_id` can be `null`.

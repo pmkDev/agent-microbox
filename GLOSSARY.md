@@ -15,7 +15,7 @@
 | **Process start** | One program started in the box, with its command line, parent, time and exit code. | command (as a noun), exec |
 | **Denial** | A request the runtime refused and logged (DNS, TCP/TLS, secret violation). | block (as a noun) |
 | **Event** | One structured JSONL record produced on the host (denial, lifecycle, hook result, summary). | log line |
-| **Placeholder** | What the guest sees instead of a secret value. | fake secret |
+| **Placeholder** | What the guest sees instead of a secret value. The report of `microbox demo` calls it the stand-in. | fake secret |
 | **Secret reference** | Where the host fetches a real value from (`env`, `keepassxc`, `keyring`, `prompt`). Never the value itself. | |
 | **Credential store** | The desktop's own store for passwords (Secret Service, such as GNOME Keyring), which the source `keyring` reads. | keychain, wallet |
 | **Secret violation** | A placeholder sent to a destination it is not bound to. | |

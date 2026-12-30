@@ -145,13 +145,13 @@ demo()
   ├─ events (host)      ──► the only thing that can count an attempt as stopped
   └─ patch (from box)   ──► can only fail the demo: the key in it, "got through",
                             no placeholder or decoy (the script did not look).
-                            "unreachable" only changes the advice, not the result
+                            "unreachable" changes the advice, never whether it succeeds
   remove <state_dir>/demo/<id>
 ```
 
 The environment of the user's shell plays no part: the demo's `SecretProviders` hold the made-up key and nothing else. An attempt without a record counts as not stopped, so a runtime that stops to log its refusals fails the demo instead of passing it.
 
-The runtime answers a request that it cut because of a secret with an HTTP 403 of its own, in the website's place. The script knows that answer by its code (`secret_policy_denied`) and does not take it for the website's; any other answer, an error page too, counts as "got through". The L1 tests run the real script with stand-ins for `curl` and `getent`, so what it writes and what `demo()` reads cannot drift apart.
+The runtime can answer a request that it cut with an HTTP 403 of its own, in the website's place. The script knows that answer by its code (`secret_policy_denied` for a secret, `network_policy_denied` for the network policy) and does not take it for the website's; any other answer, an error page too, counts as "got through". The L1 tests run the real script with stand-ins for `curl` and `getent`, so what it writes and what `demo()` reads cannot drift apart.
 
 ## Host state and cleanup
 

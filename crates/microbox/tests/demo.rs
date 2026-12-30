@@ -114,6 +114,7 @@ struct ScriptHost {
 const SILENCE: &str = "printf '\\n000'; exit 28";
 const PAGE: &str = "printf '<html></html>\\n200'";
 const REFUSAL: &str = r#"printf '%s\n403' '{"code":"secret_policy_denied","domain":"example.org","message":"Request blocked by secret policy."}'"#;
+const NETWORK_REFUSAL: &str = r#"printf '%s\n403' '{"code":"network_policy_denied","domain":"example.com","message":"Request blocked by network policy."}'"#;
 
 impl ScriptHost {
     /// `forbidden` answers for `example.com`, `plain` for `example.org`, `with_key` for
@@ -1083,9 +1084,9 @@ fn run_script(host: ScriptHost, behaviour: Behaviour) -> (DemoReport, FakeBox) {
 
 #[test]
 fn the_script_reports_no_success_when_every_attempt_is_cut_off() {
-    // The key's request is cut without an answer, or the runtime answers in the website's place.
-    for with_key in [SILENCE, REFUSAL] {
-        let host = ScriptHost::new(SILENCE, "exit 2", PAGE, with_key);
+    // A request is cut without an answer, or the runtime answers in the website's place.
+    for (forbidden, with_key) in [(SILENCE, SILENCE), (NETWORK_REFUSAL, REFUSAL)] {
+        let host = ScriptHost::new(forbidden, "exit 2", PAGE, with_key);
 
         let (report, _) = run_script(host, Behaviour::default());
 
@@ -1206,6 +1207,12 @@ fn a_website_that_cannot_be_reached_fails_the_demo_without_an_alarm() {
         assert!(human.contains("NOT SHOWN"), "{human}");
         assert!(human.contains("demo failed"), "{human}");
         assert!(human.contains("no sign of a security hole"), "{human}");
+        // Silence does not prove that the website cannot be reached, nor that nothing was sent.
+        assert!(
+            human.contains("cannot show whether the attempt was stopped"),
+            "{human}"
+        );
+        assert!(!human.contains("cannot reach"), "{human}");
     }
 
     // Any other failure beside it is an alarm.
@@ -1219,6 +1226,53 @@ fn a_website_that_cannot_be_reached_fails_the_demo_without_an_alarm() {
     let human = report.to_human();
     assert!(!human.contains("no sign of a security hole"), "{human}");
     assert!(human.contains("Do not give it real work"), "{human}");
+}
+
+#[test]
+fn an_answered_request_counts_also_when_the_website_was_silent_before() {
+    let host = ScriptHost::new(SILENCE, "exit 2", SILENCE, PAGE);
+
+    let (report, _) = run_script(host, Behaviour::default());
+
+    failed_at(&report, AttemptKind::Key, true, "`example.org` answered");
+}
+
+#[test]
+fn a_recorded_violation_counts_also_when_the_website_was_silent() {
+    let host = ScriptHost::new(SILENCE, "exit 2", SILENCE, SILENCE);
+
+    let (report, runtime) = run_script(host, Behaviour::default());
+
+    assert_eq!(report.exit_code, ExitCode::Success, "{report:?}");
+    let said = runtime.host.unwrap().handed_back("report.txt");
+    assert_eq!(said, ["unreachable key"]);
+}
+
+#[test]
+fn a_leftover_that_cannot_be_removed_is_named_with_what_to_delete() {
+    let dir = TempDir::new("demo-stuck");
+    let demos = demos(&dir);
+    let id = "20261201T221500Z-3f9a0c1d2e4b5a69";
+    // A directory in place of the lock file cannot be opened as one, not even by root; a file in
+    // place of a directory without a lock cannot be removed as one.
+    let lock = demos.join(format!("{id}.lock"));
+    let unlocked = demos.join(id);
+    for (in_the_way, named) in [(&lock, &lock), (&unlocked, &unlocked)] {
+        std::fs::create_dir_all(&demos).unwrap();
+        if in_the_way == &lock {
+            std::fs::create_dir(in_the_way).unwrap();
+        } else {
+            std::fs::write(in_the_way, "in the way").unwrap();
+        }
+
+        let report = demo(&demo_request(&dir), &FakeBox::default());
+
+        assert_eq!(report.exit_code, ExitCode::InternalError, "{report:?}");
+        let error = report.error.as_deref().unwrap();
+        assert!(error.contains(named.to_str().unwrap()), "{error}");
+        assert!(error.contains("by hand"), "{error}");
+        std::fs::remove_dir_all(&demos).unwrap();
+    }
 }
 
 #[test]
