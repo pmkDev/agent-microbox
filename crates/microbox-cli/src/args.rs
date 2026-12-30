@@ -38,6 +38,7 @@ nothing from the network.
 keepassxc:<entry>, keyring, prompt); --keepassxc-db names the database for keepassxc sources.
 key asks for a secret on the terminal and stores it in the desktop's credential store, where the
 source keyring finds it; --stdin reads it from stdin instead. A secret is never an argument.
+It stores no Claude subscription token: take the source prompt or env for that.
 Exit codes: docs/configuration.md.
 ";
 

@@ -86,6 +86,13 @@ pub enum SecretError {
     Keepassxc(String),
     #[error("secret `{name}` in the credential store: {problem}")]
     Keyring { name: String, problem: String },
+    #[error(
+        "secret `{name}`: microbox does not store the token of a Claude subscription, because \
+         Anthropic does not allow that to other programs \
+         (https://code.claude.com/docs/en/legal-and-compliance). Let each run ask for it: \
+         `microbox run --profile llm-anthropic --secret-source CLAUDE_CODE_OAUTH_TOKEN=prompt`"
+    )]
+    SubscriptionToken { name: String },
     #[error("cannot ask for secret `{name}`: {problem}")]
     Prompt { name: String, problem: String },
     #[error("`--secret-source` names `{0}`, which the effective policy does not have")]
@@ -213,9 +220,14 @@ impl SecretProviders {
         };
         // Nobody can be asked: say what else gives the value.
         let nobody = |why: &str| {
+            let stored = if keyring::takes(name) {
+                format!("`--secret-source {name}=keyring` or ")
+            } else {
+                String::new()
+            };
             failed(format!(
-                "{why}. Another source can give it, for example `--secret-source {name}=keyring` \
-                 or `--secret-source {name}=env`"
+                "{why}. Another source can give it, for example {stored}`--secret-source \
+                 {name}=env`"
             ))
         };
         let terminal = self.terminal.as_ref().ok_or_else(|| {

@@ -18,6 +18,7 @@ use support::secret_tool::FakeSecretTool;
 
 const DUMMY: &str = "dummy-secret-0000";
 const KEY: &str = "ANTHROPIC_API_KEY";
+const TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 
 fn api_key() -> Vec<SecretEntry> {
     EffectivePolicy::build(&["llm-anthropic-key".to_owned()], None)
@@ -192,6 +193,51 @@ fn a_missing_key_names_the_command_that_stores_one() {
         "{err}"
     );
     assert!(err.contains("locked"), "{err}");
+}
+
+/// microbox stores no token of a Claude subscription, so it must not name that as the way out.
+#[test]
+fn a_missing_subscription_token_names_the_prompt_instead() {
+    let dir = TempDir::new("keyring-subscription");
+    let tool = FakeSecretTool::new(dir.path());
+    let token = EffectivePolicy::build(&["llm-anthropic".to_owned()], None).unwrap();
+    let mut providers = SecretProviders {
+        keyring: Keyring::with_program(tool.program()),
+        source_overrides: [(TOKEN.to_owned(), SecretSource::Keyring)].into(),
+        ..SecretProviders::default()
+    };
+
+    let err = providers.load(token.secrets()).unwrap_err().to_string();
+
+    assert!(!err.contains("key store"), "{err}");
+    assert!(
+        err.contains("--secret-source CLAUDE_CODE_OAUTH_TOKEN=prompt"),
+        "{err}"
+    );
+}
+
+#[test]
+fn the_token_of_a_claude_subscription_is_not_stored() {
+    let dir = TempDir::new("keyring-no-token");
+    let tool = FakeSecretTool::new(dir.path());
+    let keyring = Keyring::with_program(tool.program());
+
+    for (secret, value) in [
+        (TOKEN, DUMMY),
+        (KEY, "sk-ant-oat01-dummy-secret-0000"),
+        (KEY, " sk-ant-oat01-dummy-secret-0000\n"),
+    ] {
+        let err = keyring
+            .store(&host_env(), &name(secret), SecretValue::new(value))
+            .unwrap_err();
+        let text = format!("{err} {err:?}");
+        assert!(text.contains("subscription"), "{text}");
+        assert!(
+            !text.contains("dummy-secret") && !text.contains("sk-ant"),
+            "{text}"
+        );
+    }
+    assert_eq!(tool.arguments(), "", "secret-tool was started");
 }
 
 #[test]

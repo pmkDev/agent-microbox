@@ -15,6 +15,12 @@ use std::time::{Duration, Instant};
 use super::{HostEnv, Redactor, SecretError, SecretValue, check_value, without_line_break};
 use crate::policy::SecretName;
 
+/// Holds the token of a Claude subscription. microbox stores none: Anthropic does not allow
+/// that to other programs (<https://code.claude.com/docs/en/legal-and-compliance>).
+const SUBSCRIPTION_TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+/// How such a token begins: Claude Code itself (2.1.358) knows them by `sk-ant-oat`, digits and
+/// `-`. An API key begins with `sk-ant-api`.
+const SUBSCRIPTION_TOKEN_START: &str = "sk-ant-oat";
 /// Enough for a user to answer the desktop's question for the password of the store.
 const TIMEOUT: Duration = Duration::from_secs(120);
 /// How much of each output of `secret-tool` is read.
@@ -61,14 +67,33 @@ impl Keyring {
         self
     }
 
+    /// Whether a value may be stored under `name`: not the token of a Claude subscription. For a
+    /// caller that wants to know before it asks the user for the value.
+    pub fn check_name(name: &SecretName) -> Result<(), SecretError> {
+        if takes(name.as_str()) {
+            return Ok(());
+        }
+        Err(SecretError::SubscriptionToken {
+            name: name.to_string(),
+        })
+    }
+
     /// Stores `value` under `name`, in place of an earlier one. A line break at its end is
-    /// dropped; a value no run could use is refused.
+    /// dropped; a value no run could use is refused, and so is the token of a Claude
+    /// subscription, by its name and by its look.
     pub fn store(
         &self,
         env: &HostEnv,
         name: &SecretName,
         value: SecretValue,
     ) -> Result<(), SecretError> {
+        Self::check_name(name)?;
+        // Anywhere in it: a token pasted with a space or a `Bearer` in front is one too.
+        if value.expose().contains(SUBSCRIPTION_TOKEN_START) {
+            return Err(SecretError::SubscriptionToken {
+                name: name.to_string(),
+            });
+        }
         let value = without_line_break(value);
         check_value(name.as_str(), &value)?;
         let label = format!("--label=microbox: {name}");
@@ -109,11 +134,16 @@ impl Keyring {
         }
         // The same silence for no value and for a store that cannot ask for its password.
         if output.stderr.is_empty() {
+            let way_out = if takes(name) {
+                format!("`microbox key store {name}` stores one")
+            } else {
+                format!("Let the run ask for it: `--secret-source {name}=prompt`")
+            };
             return Err(problem(
                 name,
                 &format!(
                     "the credential store has no value under this name, or it is locked and \
-                     nobody could be asked to unlock it. `microbox key store {name}` stores one"
+                     nobody could be asked to unlock it. {way_out}"
                 ),
             ));
         }
@@ -197,6 +227,11 @@ impl Keyring {
         };
         Ok((success, output))
     }
+}
+
+/// Whether microbox stores a value under `name`.
+pub(super) fn takes(name: &str) -> bool {
+    name != SUBSCRIPTION_TOKEN
 }
 
 /// What `secret-tool` wrote. No `Debug`: the stdout of a lookup is the value.

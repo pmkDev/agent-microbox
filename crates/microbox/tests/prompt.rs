@@ -136,6 +136,25 @@ fn a_run_that_asks_nobody_refuses_the_source_and_names_the_option() {
     );
 }
 
+/// The credential store takes no token of a Claude subscription, so it is no way out for one.
+#[test]
+fn a_run_that_asks_nobody_does_not_send_a_subscription_token_to_the_credential_store() {
+    const TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+    let token = EffectivePolicy::build(&["llm-anthropic".to_owned()], None).unwrap();
+    let mut providers = SecretProviders {
+        source_overrides: [(TOKEN.to_owned(), SecretSource::Prompt)].into(),
+        ..SecretProviders::default()
+    };
+
+    let error = providers.load(token.secrets()).unwrap_err().to_string();
+
+    assert!(!error.contains("keyring"), "{error}");
+    assert!(
+        error.contains("--secret-source CLAUDE_CODE_OAUTH_TOKEN=env"),
+        "{error}"
+    );
+}
+
 #[test]
 fn the_user_is_not_asked_when_another_secret_is_missing() {
     let dir = TempDir::new("prompt-last");

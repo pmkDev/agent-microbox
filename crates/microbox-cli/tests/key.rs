@@ -20,6 +20,9 @@ use secret_tool::FakeSecretTool;
 
 const DUMMY: &str = "dummy-secret-0000";
 const KEY: &str = "ANTHROPIC_API_KEY";
+const TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+/// Begins like the token of `claude setup-token`.
+const DUMMY_TOKEN: &str = "sk-ant-oat01-dummy-secret-0000";
 
 /// As in `microbox/tests/support/mod.rs`: this process never holds the file open for writing.
 fn write_executable(path: &Path, contents: &str) {
@@ -180,6 +183,75 @@ fn without_a_question_the_key_comes_from_stdin() {
         assert_eq!(error["status"], "usage");
         assert_eq!(tool.stored(KEY).as_deref(), Some(DUMMY));
     }
+}
+
+/// Anthropic does not allow other programs to store the token of a Claude subscription: microbox
+/// takes it neither under its name nor by its look under another one.
+#[test]
+fn the_token_of_a_claude_subscription_is_refused_and_not_stored() {
+    let dir = Dir::new("subscription");
+    let tool = FakeSecretTool::new(&dir.0);
+    tool.put(KEY, "dummy-secret-1111");
+    let refused = |output: &Output| {
+        let text = said(output);
+        assert_eq!(output.status.code(), Some(2), "{text}");
+        assert!(!text.contains("sk-ant-oat"), "{text}");
+        // The user learns how a run gets it instead.
+        assert!(
+            text.contains("--secret-source CLAUDE_CODE_OAUTH_TOKEN=prompt"),
+            "{text}"
+        );
+    };
+
+    // By its name, before anybody is asked for a value. A question would wait for ever.
+    let pty = Pty::new();
+    let mut args = vec!["--ctty", "--wait", "timeout", "--foreground", "20"];
+    args.push(env!("CARGO_BIN_EXE_microbox"));
+    args.extend(["key", "store", TOKEN]);
+    let by_name = command(&dir.0, "setsid", &args)
+        .stdin(pty.stdin())
+        .output()
+        .unwrap();
+    refused(&by_name);
+    assert_eq!(pty.screen(), "");
+
+    // By its look, as typed and as a script gives it.
+    let typed = format!("{DUMMY_TOKEN}\r");
+    refused(&on_terminal(&dir.0, &pty, &["key", "store", KEY], &typed));
+    for (name, value) in [
+        (TOKEN, DUMMY),
+        (KEY, DUMMY_TOKEN),
+        ("OTHER_TOKEN", &format!(" {DUMMY_TOKEN}\n")),
+        (KEY, &format!("Bearer {DUMMY_TOKEN}")),
+    ] {
+        let mut child = without_terminal(&dir.0, &["key", "store", name, "--stdin", "--json"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // One that is refused by its name is not read.
+        let _ = child.stdin.take().unwrap().write_all(value.as_bytes());
+        let output = child.wait_with_output().unwrap();
+        refused(&output);
+        let error: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(error["status"], "usage");
+    }
+
+    assert_eq!(tool.arguments(), "", "secret-tool was started");
+    assert_eq!(tool.stored(KEY).as_deref(), Some("dummy-secret-1111"));
+}
+
+#[test]
+fn a_token_that_is_already_there_can_be_removed() {
+    let dir = Dir::new("subscription-remove");
+    let tool = FakeSecretTool::new(&dir.0);
+    tool.put(TOKEN, DUMMY_TOKEN);
+
+    let output = without_terminal(&dir.0, &["key", "remove", TOKEN])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
+    assert_eq!(tool.stored(TOKEN), None);
 }
 
 #[test]

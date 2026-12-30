@@ -1,6 +1,7 @@
 //! `microbox key`: stores a secret in the desktop's credential store, where the source `keyring`
-//! finds it, and removes it again. The value is typed on the terminal or read from stdin, never an
-//! argument, and no error repeats an argument that can be one.
+//! finds it, and removes it again. It stores no token of a Claude subscription. The value is typed
+//! on the terminal or read from stdin, never an argument, and no error repeats an argument that can
+//! be one.
 
 use std::io::{IsTerminal, Read};
 
@@ -67,12 +68,11 @@ pub fn run(args: KeyArgs) -> ExitCode {
     let env = HostEnv::from_process();
     let keyring = Keyring::new();
     let done = match action {
-        Action::Store { stdin } => read_value(&name, stdin, json).and_then(|value| {
-            keyring.store(&env, &name, value).map_err(|e| match e {
-                SecretError::BadValue { .. } => (ExitCode::Usage, e.to_string()),
-                _ => (ExitCode::InternalError, e.to_string()),
-            })
-        }),
+        // The name first: nobody shall type a value that is refused anyway.
+        Action::Store { stdin } => Keyring::check_name(&name)
+            .map_err(store_error)
+            .and_then(|()| read_value(&name, stdin, json))
+            .and_then(|value| keyring.store(&env, &name, value).map_err(store_error)),
         Action::Remove => keyring
             .remove(&env, &name)
             .map_err(|e| (ExitCode::InternalError, e.to_string())),
@@ -96,6 +96,14 @@ pub fn run(args: KeyArgs) -> ExitCode {
         }
     }
     ExitCode::Success
+}
+
+fn store_error(error: SecretError) -> (ExitCode, String) {
+    let code = match error {
+        SecretError::BadValue { .. } | SecretError::SubscriptionToken { .. } => ExitCode::Usage,
+        _ => ExitCode::InternalError,
+    };
+    (code, error.to_string())
 }
 
 /// The value to store: from stdin if the user says so, otherwise typed on the terminal.
