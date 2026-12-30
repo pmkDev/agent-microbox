@@ -61,7 +61,7 @@ $inUbuntu = '--distribution Ubuntu-24.04 --cd ~ --exec bash -c'
 function New-Machine([hashtable] $Differences = @{}) {
     Get-ChildItem -LiteralPath $work -Force -Filter '.wslconfig*' | Remove-Item -Force
     $machine = @{
-        Windows       = @{ Build = 26100; Product = 'WinNT'; Processor = 'AMD64'; Hypervisor = $true; Firmware = $false }
+        Windows       = @{ Build = 26100; Product = 'WinNT'; Processor = 'AMD64'; Hypervisor = $true; Firmware = $false; Model = 'Contoso Laptop 5' }
         Wsl           = @{ Service = $true; Version = '2.6.1'; Compute = $true; Platform = 1; SinceBoot = $null }
         # Name: version of WSL, version of Ubuntu, user.
         Distributions = @{ 'Ubuntu-24.04' = @(2, '24.04', 1000) }
@@ -83,7 +83,7 @@ function New-Machine([hashtable] $Differences = @{}) {
 # As Windows 11 comes from the shop.
 function New-FreshMachine {
     New-Machine @{
-        Windows = @{ Build = 26100; Product = 'WinNT'; Processor = 'AMD64'; Hypervisor = $false; Firmware = $true }
+        Windows = @{ Build = 26100; Product = 'WinNT'; Processor = 'AMD64'; Hypervisor = $false; Firmware = $true; Model = 'Contoso Laptop 5' }
         Wsl = @{ Service = $false; Version = $null; Compute = $false; Platform = 2; SinceBoot = $null }
         Distributions = @{}; Microbox = $false; Answers = $null
     }
@@ -190,6 +190,8 @@ Test 'a fresh Windows 11 gets WSL, and after a restart the same command goes on 
     Assert-Said 'RESTART IT YOURSELF'
 
     $machine.Wsl = @{ Service = $true; Version = '2.6.1'; Compute = $true; Platform = 1; SinceBoot = $null }
+    $machine.Windows.Hypervisor = $true
+    $machine.Windows.Firmware = $false
     Start-It $machine
     Assert-Equal $m.Changes @(
         'wsl --install --distribution Ubuntu-24.04 --no-launch'
@@ -287,7 +289,52 @@ Test 'virtualization that cannot be found out is called unknown, and it goes on'
     Assert-Equal $m.Changes 'elevated wsl.exe --install --no-distribution'
 }
 
+Test 'in a virtual machine it says before the first question what the host must allow' {
+    # The names of the first three are in a script of Microsoft's, the others in systemd's.
+    foreach ($model in 'Microsoft Corporation Virtual Machine', 'VMware, Inc. VMware Virtual Platform', 'innotek GmbH VirtualBox',
+        'VMware, Inc. VMware20,1', 'QEMU Standard PC (Q35 + ICH9, 2009)', 'Red Hat KVM', 'Xen HVM domU', 'Parallels International GmbH. Parallels ARM Virtual Machine',
+        'Amazon EC2 m5.large', 'Google Google Compute Engine') {
+        $machine = New-FreshMachine
+        $machine.Windows.Hypervisor = $true
+        $machine.Windows.Firmware = $false
+        $machine.Windows.Model = $model
+        $machine.Answers = @('n')
+        Start-It $machine
+        Assert-Equal $m.Changes @()
+        Assert-Said 'unknown  Virtualization: ', $model, 'nested virtualization', 'Set-VMProcessor -VMName <name> -ExposeVirtualizationExtensions $true'
+        Assert-NotSaid 'ok       Virtualization'
+        if ($script:said.IndexOf('Set-VMProcessor') -gt $script:said.IndexOf('Do it now?')) { throw 'the hint comes after the question' }
+    }
+    # Its processor can also say that virtualization is on. That is the word of the host.
+    $machine.Windows.Firmware = $true
+    Start-It $machine
+    Assert-Said 'unknown  Virtualization: '
+    # A computer whose own hypervisor runs, and a name that shows nothing.
+    foreach ($model in 'Microsoft Corporation Surface Laptop 7', 'ASUSTeK COMPUTER INC. ROG', ' ') {
+        $machine = New-Machine
+        $machine.Windows.Model = $model
+        Start-It $machine
+        Assert-Said 'ok       Virtualization: on'
+        Assert-NotSaid 'Set-VMProcessor'
+    }
+}
+
 # --- WSL ---------------------------------------------------------------------------------------
+
+Test 'without the hypervisor of Windows it says what helps, before Ubuntu is downloaded' {
+    $machine = New-Machine @{ Distributions = @{} }
+    $machine.Windows.Hypervisor = $false
+    $machine.Windows.Firmware = $true
+    Start-It $machine
+    Assert-Equal $m.Changes @()
+    Assert-Equal $m.Asked 0
+    Assert-Said 'MISSING  WSL2', 'hypervisor', 'bcdedit /set hypervisorlaunchtype Auto', 'restart'
+    # What cannot be found out stops nobody.
+    $machine = New-Machine
+    $machine.Windows.Hypervisor = $null
+    Start-It $machine
+    Assert-Equal $m.Changes $setup
+}
 
 Test 'a WSL without the Virtual Machine Platform gets only that' {
     foreach ($code in 0, 3010) {
@@ -326,6 +373,7 @@ Test 'a WSL that works at once needs no restart' {
     $machine = New-FreshMachine
     $machine.Wsl.Compute = $true
     $machine.Wsl.Platform = 1
+    $machine.Windows.Hypervisor = $true
     $machine.AfterElevated = { $m.Wsl.Service = $true; $m.Wsl.Version = '2.6.1' }
     Start-It $machine
     Assert-NotSaid 'RESTART'
@@ -377,7 +425,8 @@ Test 'a distribution with WSL1 is not converted' {
 
 Test 'a failed download and an Ubuntu that does not start end it' {
     Start-It (New-Machine @{ Distributions = @{}; Codes = @{ '--install' = -1 }; Answers = @('y') })
-    Assert-Said 'still not there (exit code -1)', '--no-launch --web-download'
+    Assert-Said 'still not there (exit code -1)', 'https://learn.microsoft.com/windows/wsl/troubleshooting'
+    Assert-NotSaid '--web-download'
     Assert-Equal $m.Changes.Count 1
     Start-It (New-Machine @{ Codes = @{ 'start' = -1 } })
     Assert-Said 'does not start (exit code -1)'
@@ -773,6 +822,9 @@ if ($onWindows) {
         Assert-Equal (@('AMD64', 'ARM64') -contains $windows.Processor) $true 'the processor'
         Assert-Equal ($windows.Hypervisor -is [bool]) $true 'the hypervisor'
         Assert-Equal ($windows.Firmware -is [bool]) $true 'the firmware'
+        Assert-Equal ([bool] $windows.Model.Trim()) $true 'the model'
+        # GitHub's runners are virtual machines on Hyper-V.
+        if ($env:GITHUB_ACTIONS) { Assert-Equal (Test-Guest $windows) $true "a virtual machine: $($windows.Model)" }
     }
     Test 'it finds out what is there of WSL' {
         $wsl = Get-WslFact

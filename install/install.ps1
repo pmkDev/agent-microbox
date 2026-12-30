@@ -97,6 +97,7 @@ function Get-WindowsFact {
         # While a hypervisor runs, Windows calls the firmware's switch off, whatever it is.
         Hypervisor = Get-CimValue 'Win32_ComputerSystem' 'HypervisorPresent'
         Firmware   = Get-CimValue 'Win32_Processor' 'VirtualizationFirmwareEnabled'
+        Model      = "$(Get-CimValue 'Win32_ComputerSystem' 'Manufacturer') $(Get-CimValue 'Win32_ComputerSystem' 'Model')"
     }
 }
 
@@ -195,6 +196,15 @@ function Invoke-Elevated([string] $Name, [string] $Arguments) {
 
 # --- Windows -----------------------------------------------------------------------------------
 
+# Whether this Windows runs in a virtual machine, by the names that these give themselves. Windows
+# only says that a hypervisor runs, and that can be its own or the one of the host. The names are
+# from Microsoft (https://learn.microsoft.com/archive/technet-wiki/942.hyper-v-how-to-detect-if-a-computer-is-a-vm-using-script)
+# and from systemd (src/basic/virt.c). One with another name is not noticed.
+function Test-Guest($Windows) {
+    "$($Windows.Model)" -match ('Virtual Machine|VMware|VirtualBox|innotek|KVM|QEMU|Xen|Parallels|Bochs|BHYVE|' +
+        'KubeVirt|OpenStack|Amazon EC2|Google Compute Engine|Alibaba Cloud ECS')
+}
+
 # Everything that no step here can bring. Changes nothing.
 function Test-Windows {
     $windows = Get-WindowsFact
@@ -204,14 +214,16 @@ function Test-Windows {
     $name = "$name (build $($windows.Build)), processor $($windows.Processor)"
     $supported = $name.StartsWith('Windows 11') -and $windows.Processor -eq 'AMD64'
     # The switch in the firmware does not matter where a hypervisor already runs.
-    $virtualization = if ($windows.Hypervisor -or $windows.Firmware) { 'on' }
-    elseif ($null -eq $windows.Firmware) { 'unknown' }
+    $guest = ($windows.Hypervisor -or $windows.Firmware) -and (Test-Guest $windows)
+    $virtualization = if ($guest) { 'unknown' }
+    elseif ($windows.Hypervisor -or $windows.Firmware) { 'on' }
+    elseif ($null -eq $windows.Firmware -or $null -eq $windows.Hypervisor) { 'unknown' }
     else { 'off' }
 
     Write-Text 'what microbox needs on Windows:'
     Write-Finding $(if ($supported) { 'ok' } else { 'MISSING' }) "Windows: $name"
     Write-Finding $(if ($virtualization -eq 'on') { 'ok' } elseif ($virtualization -eq 'off') { 'MISSING' } else { 'unknown' }) `
-        "Virtualization: $virtualization"
+        "Virtualization: $virtualization$(if ($guest) { ", because this is a virtual machine ($($windows.Model -replace '[^\x20-\x7e]', '?'))" })"
     if (-not $supported) {
         Write-Text ("it needs Windows 11 on an x86_64 processor (AMD64). Nothing was changed. The live demo shows boxes at work without an installation:`n" +
             'https://amp-live-demo.philippkoulen.workers.dev')
@@ -222,6 +234,11 @@ function Test-Windows {
             "https://support.microsoft.com/windows/c5578302-6e43-4b4b-a449-8ced115f58e1`n" +
             "If this Windows runs in a virtual machine, its host must allow nested virtualization.`nNothing was changed. $again")
         return $false
+    }
+    if ($guest) {
+        Write-Text ("WSL2 works in a virtual machine only when the host allows nested virtualization, and that does not show here. Without it, the steps below end with an Ubuntu that does not start. If you are not sure, say no to the first one and look at the host. On Hyper-V it is this command, as administrator and with this machine turned off:`n" +
+            "Set-VMProcessor -VMName <name> -ExposeVirtualizationExtensions `$true`n" +
+            'More: https://learn.microsoft.com/windows/wsl/faq#can-i-run-wsl-2-in-a-virtual-machine-')
     }
     $true
 }
@@ -235,12 +252,21 @@ function Write-Restart {
     Write-Text "Windows has to restart before WSL2 works. RESTART IT YOURSELF, then type the same command again: it looks again and goes on from there. Nothing starts by itself.`nIf you have restarted already: $troubleshooting"
 }
 
-function Install-Wsl {
-    $wsl = Get-WslFact
-    if ($wsl.Service -and (Test-Platform $wsl)) {
-        Write-Finding 'ok' "WSL2: $(if ($wsl.Version) { $wsl.Version } else { 'an older version' })"
+# All parts of WSL2 are there. Without the hypervisor Ubuntu would be downloaded and then not start.
+function Test-Hypervisor([string] $Version) {
+    if ((Get-WindowsFact).Hypervisor -ne $false) {
+        Write-Finding 'ok' "WSL2: $(if ($Version) { $Version } else { 'an older version' })"
         return $true
     }
+    Write-Finding 'MISSING' 'WSL2: the hypervisor of Windows does not run'
+    Write-Text ("WSL2 needs it. If you have not restarted Windows since WSL was installed, do that. Otherwise it is probably turned off, which some do for other programs with virtual machines, such as older versions of VirtualBox and VMware. This script does not change that. In a PowerShell as administrator, this turns it on with the next restart:`n" +
+        "bcdedit /set hypervisorlaunchtype Auto`nMore: $troubleshooting`n$again")
+    $false
+}
+
+function Install-Wsl {
+    $wsl = Get-WslFact
+    if ($wsl.Service -and (Test-Platform $wsl)) { return Test-Hypervisor $wsl.Version }
     Write-Finding 'MISSING' 'WSL2'
     if (-not (Test-Platform $wsl) -and
         ($wsl.Platform -eq 1 -or "$($wsl.SinceBoot)" -match 'VirtualMachinePlatform')) {
@@ -273,10 +299,7 @@ function Install-Wsl {
         return $false
     }
     $wsl = Get-WslFact
-    if ($wsl.Service -and (Test-Platform $wsl)) {
-        Write-Finding 'ok' "WSL2: $($wsl.Version)"
-        return $true
-    }
+    if ($wsl.Service -and (Test-Platform $wsl)) { return Test-Hypervisor $wsl.Version }
     Write-Restart
     $false
 }
@@ -339,7 +362,7 @@ function Install-Ubuntu {
         $code = Invoke-Wsl $command
         $ubuntu = Find-Ubuntu
         if (-not $ubuntu) {
-            Write-Text "Ubuntu 24.04 is still not there (exit code $code). If the download stood still, this can help: wsl $command --web-download`nMore: $troubleshooting`n$again"
+            Write-Text "Ubuntu 24.04 is still not there (exit code $code). What WSL said about it stands above. What helps: $troubleshooting`n$again"
             return
         }
     }
