@@ -7,20 +7,17 @@
 //! tag.
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
-use std::process::Stdio;
-use std::time::{Duration, Instant, SystemTime};
-
-use rustix::io::ioctl_fionread;
+use std::time::{Duration, SystemTime};
 
 use crate::child_env;
 use crate::curl::Request;
 use crate::image::{SIGNATURE_IDENTITY, verify_blob};
 use crate::outcome::ExitCode;
+use crate::quoted::run_quoted;
 use crate::screen::Screen;
-use crate::time::minutes;
 
 mod installation;
 mod memory;
@@ -51,8 +48,6 @@ const PATIENT: Duration = Duration::from_secs(30);
 /// longer than its question can take for a user who asked for something.
 const LOCK_AT_START: Duration = Duration::from_millis(100);
 const LOCK_PATIENT: Duration = Duration::from_secs(3);
-/// How often to look what an installation says and whether it has ended.
-const LOOK: Duration = Duration::from_millis(20);
 /// More than an address or a small file of a release has.
 const MAX_ANSWER: u64 = 64 * 1024;
 const MAX_FILE: u64 = 1024 * 1024;
@@ -257,51 +252,15 @@ impl Updater {
     }
 }
 
-/// Runs the `install.sh` of `version`, and says whether it succeeded. Its words stand behind the mark
-/// of `screen`: neither they nor those of the programs that it starts pass for `microbox`'s own.
+/// Runs the `install.sh` of `version`, and says whether it succeeded.
 fn run_script(script: &File, version: ReleaseVersion, screen: &Screen) -> io::Result<bool> {
-    let (says, words) = io::pipe()?;
-    let mut child = child_env::command("/bin/sh")
-        .arg(path_of(script))
-        .stdin(Stdio::null())
-        // stdout belongs to the command that offered the update.
-        .stdout(words.try_clone()?)
-        .stderr(words)
-        .spawn()?;
-    let started = Instant::now();
-    let mut counted = String::new();
-    let mut said = Vec::new();
-    loop {
-        // Before the look into the pipe: then everything that the script said is in it. Its end is
-        // not the end of the pipe, which a program that it left running can hold for good.
-        let ended = child.try_wait()?;
-        let more = (&says)
-            .take(ioctl_fionread(&says)?)
-            .read_to_end(&mut said)?;
-        if let Some(last) = said.iter().rposition(|byte| *byte == b'\n') {
-            let unfinished = said.split_off(last + 1);
-            let lines = said[..last].split(|byte| *byte == b'\n');
-            lines.for_each(|line| screen.quote(&String::from_utf8_lossy(line)));
-            said = unfinished;
-        }
-        if let Some(status) = ended {
-            if !said.is_empty() {
-                screen.quote(&String::from_utf8_lossy(&said));
-            }
-            screen.end_live_line();
-            return Ok(status.success());
-        }
-        let time = minutes(started.elapsed());
-        let count = format!("[{time}] installing microbox {version}");
-        // What was said took the place of the last one.
-        if screen.is_live() && (more > 0 || count != counted) {
-            screen.live_line(&count);
-            counted = count;
-        }
-        if more == 0 {
-            std::thread::sleep(LOOK);
-        }
-    }
+    let mut command = child_env::command("/bin/sh");
+    command.arg(path_of(script));
+    run_quoted(
+        command,
+        screen,
+        Some(&format!("installing microbox {version}")),
+    )
 }
 
 /// Whether `script` is an `install.sh` that names exactly `version` as the one it installs

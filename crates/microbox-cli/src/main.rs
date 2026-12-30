@@ -6,6 +6,7 @@ mod args;
 mod claude;
 mod demo;
 mod key;
+mod setup;
 mod update;
 
 use std::io::IsTerminal;
@@ -49,6 +50,7 @@ fn main() -> ProcessExitCode {
         Ok(Command::Branch(branch_args)) => branch_command(branch_args),
         Ok(Command::Demo(demo_args)) => demo::command(demo_args),
         Ok(Command::Update(update_args)) => update::run(update_args),
+        Ok(Command::Setup(setup_args)) => setup::run(setup_args),
         // Arguments that do not parse have no `json` field to read; any `--json` among them
         // asks for the error object.
         Err(e) if argv.iter().any(|a| a == "--json") => fail(true, ExitCode::Usage, &e),
@@ -129,32 +131,42 @@ fn worktrees_dir() -> PathBuf {
     std::env::temp_dir().join("microbox-worktrees")
 }
 
+/// Why there is no program to start, and the exit code for that.
+type NotFound = (ExitCode, String);
+
 /// The runtime and `cosign` that `install.sh` put beside this program, if it did (ADR-0018).
-fn private_copies(json: bool) -> Result<Option<PrivateCopies>, ExitCode> {
-    PrivateCopies::of_this_program()
-        .map_err(|e| fail(json, ExitCode::PreflightFailed, &e.to_string()))
+fn private_copies() -> Result<Option<PrivateCopies>, NotFound> {
+    PrivateCopies::of_this_program().map_err(|e| (ExitCode::PreflightFailed, e.to_string()))
 }
 
 /// This installation's `cosign`, else the one on `PATH`.
+fn find_cosign() -> Result<PathBuf, NotFound> {
+    Ok(private_copies()?.map_or_else(|| "cosign".into(), |copies| copies.cosign()))
+}
+
 fn cosign(json: bool) -> Result<PathBuf, ExitCode> {
-    Ok(private_copies(json)?.map_or_else(|| "cosign".into(), |copies| copies.cosign()))
+    find_cosign().map_err(|(code, e)| fail(json, code, &e))
 }
 
 /// The runtime of this installation, with everything of its boxes in `~/.microbox`, else the
 /// host's microsandbox.
-fn runtime(json: bool) -> Result<MicrosandboxRuntime, ExitCode> {
-    let runtime = match private_copies(json)? {
+fn find_runtime() -> Result<MicrosandboxRuntime, NotFound> {
+    let runtime = match private_copies()? {
         None => MicrosandboxRuntime::new(),
         Some(copies) => {
             let home = std::env::var_os("HOME").map(PathBuf::from);
             let Some(home) = home.filter(|home| home.is_absolute()) else {
-                return Err(fail(json, ExitCode::Usage, "HOME is not an absolute path"));
+                return Err((ExitCode::Usage, "HOME is not an absolute path".to_owned()));
             };
             // Not deeper: the runtime puts sockets below it, whose paths have at most 107 bytes.
             MicrosandboxRuntime::with_private_copy(copies.msb(), home.join(".microbox"))
         }
     };
-    runtime.map_err(|e| fail(json, ExitCode::InternalError, &e.to_string()))
+    runtime.map_err(|e| (ExitCode::InternalError, e.to_string()))
+}
+
+fn runtime(json: bool) -> Result<MicrosandboxRuntime, ExitCode> {
+    find_runtime().map_err(|(code, e)| fail(json, code, &e))
 }
 
 /// What `run` and `stop` share: the host-wide state directory and the runtime adapter

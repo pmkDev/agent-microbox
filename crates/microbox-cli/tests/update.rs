@@ -20,6 +20,7 @@ mod pty;
 mod workflow_support;
 use install_support::{Host, STEP, assert_done, assert_stopped};
 use pty::Pty;
+use workflow_support::quiet_git::quiet_git;
 
 /// The version of the binary under test.
 const OURS: &str = env!("CARGO_PKG_VERSION");
@@ -280,6 +281,7 @@ fn nobody_is_asked_and_github_neither_where_a_question_does_not_belong() {
         &["events", "events/x.jsonl"],
         &["branch", "20261201T221500Z-3f9a0c1d2e4b5a69"],
         &["key", "remove", "ANTHROPIC_API_KEY"],
+        &["setup"],
         &["--version"],
         &["--help"],
         &["run", "--bogus"],
@@ -351,7 +353,7 @@ fn claude_offers_it_before_its_own_questions() {
         &["add", "-A"],
         &["commit", "-q", "-m", "base"],
     ] {
-        let done = Command::new("git")
+        let done = quiet_git()
             .current_dir(host.path("repo"))
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(["-c", "commit.gpgsign=false"])

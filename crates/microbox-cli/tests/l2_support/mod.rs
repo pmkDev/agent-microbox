@@ -2,8 +2,13 @@
 //! the real process, the real microsandbox runtime, a published, signed image (mostly
 //! [`IMAGE`]) verified with the real cosign (INV-02 fully on, no `--dev-image`).
 
+#[path = "../../../microbox/tests/support/quiet_git.rs"]
+mod quiet_git;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+use quiet_git::quiet_git;
 
 /// The pinned image the L2 runs of the binary boot (smaller than the default
 /// `microbox-claude`; the CLI path is the same). Only the recorded run and the one that reads
@@ -57,7 +62,7 @@ impl Drop for Dir {
 }
 
 pub fn git(repo: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = quiet_git()
         .arg("-C")
         .arg(repo)
         .args(["-c", "user.name=t", "-c", "user.email=t@invalid"])

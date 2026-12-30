@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use key::ClaudeKey;
-pub(crate) use key::KEY_PROFILES;
+pub(crate) use key::{KEY_PROFILES, STORED_KEY};
 pub use result::DEFAULT_EVENTS_DIR;
 
 use crate::agent::AgentBundle;

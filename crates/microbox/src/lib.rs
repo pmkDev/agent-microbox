@@ -24,10 +24,12 @@ mod patch;
 mod policy;
 mod preflight;
 mod private_copies;
+mod quoted;
 mod run;
 mod runtime;
 mod screen;
 mod secrets;
+mod setup;
 mod shared_lock;
 mod tar;
 mod time;
@@ -82,6 +84,10 @@ pub use screen::{Screen, for_stdout};
 pub use secrets::{
     HostEnv, Keepassxc, KeepassxcUnlock, Keyring, Redactor, SecretBinding, SecretError,
     SecretProviders, SecretValue, Terminal, TerminalError, guest_env,
+};
+pub use setup::{
+    Finding, FindingKind, FindingState, Machine, SetupReport, SetupRequest, Step, ThisMachine,
+    check_machine, setup,
 };
 pub use toolchain::{
     BundleFetcher, PinnedToolchains, PinnedToolchainsError, Toolchain, ToolchainRejection,

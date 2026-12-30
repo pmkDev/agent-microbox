@@ -20,6 +20,7 @@ use crate::policy::{Hostname, SecretEntry, SecretSource};
 pub use env::HostEnv;
 pub use keepassxc::{Keepassxc, KeepassxcUnlock};
 pub use keyring::Keyring;
+pub(crate) use keyring::NoAnswer;
 pub use redactor::Redactor;
 pub use terminal::{Terminal, TerminalError};
 

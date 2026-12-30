@@ -17,7 +17,8 @@
 //! secret store outside the box, values from the credential store and the terminal (INV-20,
 //! INV-22, INV-23), a run of an installation with its own copies of the runtime and `cosign`
 //! beside another microsandbox (INV-03, ADR-0018), `microbox demo`: the three attempts of its
-//! script, each with its event in a real box, and the short form `microbox claude` (INV-16).
+//! script, each with its event in a real box, the short form `microbox claude` (INV-16), and
+//! `microbox setup` on a machine that has everything.
 //! Run: `cargo test -p microbox-cli --features l2 --test binary_l2 -- --test-threads=1`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -693,6 +694,53 @@ fn the_demo_shows_a_real_box_stopping_all_three_attempts() {
     assert_eq!(box_homes(), homes_before, "a box home is left behind");
     let found = grep_value("dummy-secret-demo-key-", &[&msb_home(), &dir.0]);
     assert!(found.is_empty(), "the demo's key is on disk: {found}");
+}
+
+#[test]
+fn setup_finds_a_machine_that_is_ready_and_ends_with_the_demo() {
+    require_kvm();
+    let dir = Dir::new("setup");
+    let cwd = dir.0.join("no-repository");
+    std::fs::create_dir(&cwd).unwrap();
+    let homes_before = box_homes();
+    let setup = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_microbox"));
+        command.current_dir(&cwd).arg("setup").args(args);
+        // Nobody is asked, whoever starts this test.
+        command.stdin(Stdio::null()).env("XDG_STATE_HOME", &dir.0);
+        report(args, command.output().unwrap())
+    };
+
+    let output = setup(&["--check", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let looked: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(looked["status"], "success", "{looked}");
+    assert_eq!(looked["steps"], serde_json::json!([]), "{looked}");
+    let findings = looked["findings"].as_array().unwrap();
+    for name in [
+        "system",
+        "kvm",
+        "runtime",
+        "home_directory",
+        "cosign",
+        "git",
+        "curl",
+    ] {
+        let finding = findings.iter().find(|f| f["finding"] == name).unwrap();
+        assert_eq!(finding["result"], "ok", "{finding}");
+    }
+    assert!(!dir.0.join("microbox").exists(), "a look wrote something");
+
+    let output = setup(&["--yes"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        said.contains("The box stopped all three attempts"),
+        "{said}"
+    );
+    assert!(output.stdout.is_empty());
+    assert_eq!(std::fs::read_dir(&cwd).unwrap().count(), 0);
+    assert_eq!(box_homes(), homes_before, "a box home is left behind");
 }
 
 #[test]

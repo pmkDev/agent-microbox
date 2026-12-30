@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use microbox::{BranchError, BranchRequest, RunOutcome, create_branch, run};
+use support::quiet_git::quiet_git;
 use support::{FakeRuntime, Script, TempDir, fixture_repo, git, kvm_present, request, script};
 
 const MODIFY_LIB: &str = "\
@@ -102,8 +103,7 @@ impl Trapped {
     /// Asserts that the trap works: `git <args>`, as a developer runs it in the repository,
     /// starts the program. Only the repository's config counts, but all of it.
     fn assert_sprung_by(&self, args: &[&str]) {
-        let mut git = Command::new("git");
-        self.assert_sprung(git.args(args));
+        self.assert_sprung(quiet_git().args(args));
     }
 
     fn assert_sprung(&self, command: &mut Command) {

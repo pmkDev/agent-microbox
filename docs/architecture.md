@@ -12,7 +12,7 @@ Run any coding agent on real tasks with full permissions while guaranteeing, fro
 ┌──────────────────────────── host (trusted) ────────────────────────────┐
 │                                                                        │
 │  microbox CLI          run, claude, demo, fetch, stop, events, branch, │
-│   │                    key, update                                     │
+│   │                    key, update, setup                              │
 │   ├─ policy loader     profiles + .microbox.toml from the base commit  │
 │   ├─ approval          the user's yes to that file, for microbox claude│
 │   ├─ secret providers  env, keepassxc, keyring, prompt → memory only   │
@@ -29,6 +29,7 @@ Run any coding agent on real tasks with full permissions while guaranteeing, fro
 │   ├─ patch validator   rejects .git/, .github/workflows/, symlinks, …  │
 │   ├─ branch            a run's patch as a commit, no foreign programs  │
 │   ├─ update            the newest release's install.sh, once verified  │
+│   ├─ setup             looks at the machine; changes it after a yes    │
 │   └─ SandboxRuntime ── microsandbox adapter (only place using the SDK) │
 │                              │                                         │
 │  microsandbox runtime ◄──────┘  egress policy, TLS interception,       │
@@ -57,9 +58,9 @@ A box with a host service also has a process recorder: it reports every program 
 
 | Crate | Role |
 |---|---|
-| `crates/microbox` | Library. Main seam: `run(RunRequest, &dyn SandboxRuntime) -> RunOutcome`. Everything on the host: `policy`, `secrets`, `image`, `toolchain`, `agent`, `packages`, `private_copies`, `tar`, `workspace`, `patch`, `branch`, `claude` (the short form, `claude()`, which calls `run()`), `screen` (messages, and untrusted text made safe for a terminal), `demo`, `clean_checkout`, `hooks`, `events`, `lifecycle`, `limits`, `login_state`, `owner_lock`, `preflight`, `curl`, `update`, and the `SandboxRuntime` interface (`runtime.rs`). No runtime types. |
+| `crates/microbox` | Library. Main seam: `run(RunRequest, &dyn SandboxRuntime) -> RunOutcome`. Everything on the host: `policy`, `secrets`, `image`, `toolchain`, `agent`, `packages`, `private_copies`, `tar`, `workspace`, `patch`, `branch`, `claude` (the short form, `claude()`, which calls `run()`), `screen` (messages, and untrusted text made safe for a terminal), `demo`, `clean_checkout`, `hooks`, `events`, `lifecycle`, `limits`, `login_state`, `owner_lock`, `preflight`, `curl`, `update`, `setup`, and the `SandboxRuntime` interface (`runtime.rs`). No runtime types. |
 | `crates/microbox-microsandbox` | The microsandbox adapter, `MicrosandboxRuntime: SandboxRuntime`. Only `src/sdk.rs` uses SDK types; `plan.rs` (`BoxPlan`), `retry.rs` (when a box start is tried again), `guest.rs` (fixed commands, box names and paths) and `secret_log.rs` are plain data and L1-tested. |
-| `crates/microbox-cli` | The `microbox` binary: argument parsing (standard library only), `--json` output, exit codes. A thin shell over `run()`, `claude()`, `stop_all()`, `create_branch()`, `demo()`, `EventsReport`, `Updater` and, for `microbox key`, `Keyring` and `Terminal`, wired to the adapter. |
+| `crates/microbox-cli` | The `microbox` binary: argument parsing (standard library only), `--json` output, exit codes. A thin shell over `run()`, `claude()`, `stop_all()`, `create_branch()`, `demo()`, `setup()`, `EventsReport`, `Updater` and, for `microbox key`, `Keyring` and `Terminal`, wired to the adapter. |
 | `images/base/recorder` | The process recorder, `microbox-recorder`: not part of the CLI but of `microbox-base`, built with the image. `recording.rs` turns audit records into protocol records, `service.rs` sends them (both L1-tested), `kernel.rs` holds the audit socket and rules, `agent.rs` the agent's control group, `supervisor.rs` runs the agent's command. |
 
 ### `SandboxRuntime`
@@ -158,7 +159,7 @@ create_branch
 
 ## The demo
 
-[`microbox demo`](configuration.md#microbox-demo) calls `demo()`, so that `microbox setup` can call it too. It is `run()` with a request of its own, and a judgement of what the run left:
+[`microbox demo`](configuration.md#microbox-demo) calls `demo()`, and so does [`microbox setup`](#the-setup). It is `run()` with a request of its own, and a judgement of what the run left:
 
 ```
 demo()
@@ -175,6 +176,26 @@ demo()
 The environment of the user's shell plays no part: the demo's `SecretProviders` hold the made-up key and nothing else. An attempt without a record counts as not stopped, so a runtime that stops to log its refusals fails the demo instead of passing it.
 
 The runtime can answer a request that it cut with an HTTP 403 of its own, in the website's place. The script knows that answer by its code (`secret_policy_denied` for a secret, `network_policy_denied` for the network policy) and does not take it for the website's; any other answer, an error page too, counts as "got through". The L1 tests run the real script with stand-ins for `curl` and `getent`, so what it writes and what `demo()` reads cannot drift apart.
+
+## The setup
+
+[`microbox setup`](configuration.md#microbox-setup) calls `setup()`. It keeps no state: every start looks at the machine and goes on from there.
+
+```
+setup()
+  check_machine()    ──► SetupReport: every finding, and the steps that bring what is missing
+  │                      changes nothing; also `--check`
+  for each step          what it changes, how to undo it, its commands; a yes; run them;
+  │                      check_machine() again
+  API key            ──► Keyring, or how a run gets the token of a subscription
+  check_machine()    ──► not ready: what is missing, and the end
+  demo(), claude()       after a yes to each, and with a task that the user types
+```
+
+- **The checks of a run are the ones that count.** KVM, the runtime's version and its host check are the functions that `run()` calls in preflight, so setup cannot find a machine ready that a run refuses, for these.
+- **The machine is behind the interface `Machine`:** reading a file of the system, the output of a program that changes nothing, free space, and running a step's command. The L1 tests put a machine there that does not exist, and count what was changed. `ThisMachine` is the real one.
+- **Only the commands of a step change the machine.** They are fixed in `setup/check.rs`; the user's name is the only part that comes from the machine, as one argument and without a shell. What they print stands behind the mark of `screen`, like the words of `install.sh` in an update.
+- **The credential store is asked with `secret-tool search`**, which does not unlock it. The value that an unlocked store prints there is dropped.
 
 ## Host state and cleanup
 

@@ -21,11 +21,17 @@
 
 #![allow(dead_code)]
 
+// `l3.rs` has it a second time, through `l2_support`.
+#[allow(clippy::duplicate_mod)]
+#[path = "../../../microbox/tests/support/quiet_git.rs"]
+mod quiet_git;
+
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use quiet_git::quiet_git;
 use serde::Deserialize;
 
 /// Default timeout of one check.
@@ -341,7 +347,7 @@ fn copy_tree(from: &Path, to: &Path) {
 }
 
 fn git(repo: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = quiet_git()
         .arg("-C")
         .arg(repo)
         .args([

@@ -225,6 +225,11 @@ report() {
         "$bin" 'export PATH="$HOME/.local/bin:$PATH"'
       ;;
   esac
+  if [ -n "$changed" ]; then
+    # The name of the command, not its output.
+    # shellcheck disable=SC2016
+    printf '\n`microbox setup` looks at what a box needs on this machine, and brings what is missing after you say yes.\n'
+  fi
   printf '\nHow to remove it: https://github.com/pmkDev/agent-microbox/blob/main/docs/install.md#remove-microbox\n'
 }
 
