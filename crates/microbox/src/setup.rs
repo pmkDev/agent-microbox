@@ -61,10 +61,11 @@ pub struct SetupRequest<'a> {
 pub fn setup(request: &SetupRequest, screen: &Arc<Screen>) -> ExitCode {
     if check::is_root_by_sudo(request) {
         screen.say(
-            "setup is for the user who will run the boxes, and `sudo` made it root: your home \
-             directory would get files that belong to root, and it would look at root's groups and \
-             keys. Nothing was changed. Type `microbox setup` without `sudo`: where a step needs \
-             root, it calls `sudo` itself after your yes",
+            "setup is for the user who will run the boxes, and `sudo` made it root: its files \
+             would belong to root, and it would look at root's groups and keys. Nothing was \
+             changed. Type `microbox setup` without `sudo`, and if `sudo` opened this shell, leave \
+             it with `exit` first: where a step needs root, setup calls `sudo` itself after your \
+             yes",
         );
         return ExitCode::Usage;
     }
@@ -337,8 +338,9 @@ impl Setup<'_> {
         if task.is_empty() {
             return Ok(None);
         }
-        // Every answer to a question before is one word. So is a key, so the word is not shown.
-        if !task.contains(char::is_whitespace) {
+        // Every answer to a question before is one word. So is a key, so the word is not shown. A
+        // task in a language that puts no spaces between words is no such word.
+        if task.is_ascii() && !task.contains(char::is_whitespace) {
             self.screen.say("one word is no task. Nothing was started");
             return Ok(None);
         }
