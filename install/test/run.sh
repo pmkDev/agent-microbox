@@ -286,6 +286,43 @@ install 2>&1 | tee /tmp/said
 grep -qF "/dev/kvm is not open to you" /tmp/said
 EOF
 
+scenario "microbox setup: the group for KVM, and the login that it needs"
+machine with-kvm
+echo install | as_user
+docker exec "$name" sh -c 'groupadd kvm && chgrp kvm /dev/kvm && chmod 660 /dev/kvm'
+as_user <<'EOF' &
+# This login stays until the end. The user has no `sudo`, so root runs the command.
+~/.local/bin/microbox setup --check --json > /tmp/looked && exit 1
+grep -qF '"commands":["usermod -aG kvm user"]' /tmp/looked
+# Without an answer it changes nothing, and with `--yes` it cannot.
+~/.local/bin/microbox setup < /dev/null 2> /tmp/said && exit 1
+grep -qF 'microbox setup --yes' /tmp/said
+~/.local/bin/microbox setup --yes 2> /tmp/said && exit 1
+cat /tmp/said
+grep -qF 'run it as root yourself' /tmp/said
+touch /tmp/shown
+until [ -e /tmp/joined ]; do sleep 0.1; done
+~/.local/bin/microbox setup --yes 2> /tmp/said && exit 1
+cat /tmp/said
+grep -qF 'YOU HAVE TO LOG IN AGAIN' /tmp/said
+EOF
+login="$!"
+until docker exec "$name" test -e /tmp/shown; do
+  kill -0 "$login" 2> /dev/null || fail "setup did not show the command"
+  sleep 0.1
+done
+docker exec "$name" usermod -aG kvm user
+docker exec "$name" touch /tmp/joined
+wait "$login"
+# A new login. Now everything is there but the image of the demo.
+as_user <<'EOF'
+~/.local/bin/microbox setup --check | tee /tmp/said
+if grep -E 'MISSING|NEW LOGIN' /tmp/said; then exit 1; fi
+if ~/.local/bin/microbox setup --yes 2> /tmp/said; then exit 1; fi
+cat /tmp/said
+grep -qF 'this machine is ready' /tmp/said
+EOF
+
 scenario "an installation that was killed can be repeated"
 # The server opens the runtime for the download and then waits for somebody to write to it.
 cp -Rl "$work/github" "$work/stuck"

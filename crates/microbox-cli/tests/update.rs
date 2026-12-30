@@ -280,6 +280,7 @@ fn nobody_is_asked_and_github_neither_where_a_question_does_not_belong() {
         &["events", "events/x.jsonl"],
         &["branch", "20261201T221500Z-3f9a0c1d2e4b5a69"],
         &["key", "remove", "ANTHROPIC_API_KEY"],
+        &["setup"],
         &["--version"],
         &["--help"],
         &["run", "--bogus"],

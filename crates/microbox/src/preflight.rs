@@ -61,7 +61,7 @@ pub enum PreflightError {
     HostUnfit { reason: String },
 }
 
-/// Runs every preflight check. The first failing check wins.
+/// Runs every preflight check. The first failing check wins; `microbox setup` runs each on its own.
 pub(crate) fn check(kvm: &KvmProbe, runtime: &dyn SandboxRuntime) -> Result<(), PreflightError> {
     check_kvm(kvm)?;
     check_runtime_version(runtime)?;
@@ -71,7 +71,7 @@ pub(crate) fn check(kvm: &KvmProbe, runtime: &dyn SandboxRuntime) -> Result<(), 
 }
 
 /// KVM is usable when the device exists and can be opened read-write, as the runtime will.
-fn check_kvm(probe: &KvmProbe) -> Result<(), PreflightError> {
+pub(crate) fn check_kvm(probe: &KvmProbe) -> Result<(), PreflightError> {
     let device = probe.device();
     if !device.exists() {
         return Err(PreflightError::KvmMissing {
@@ -89,7 +89,7 @@ fn check_kvm(probe: &KvmProbe) -> Result<(), PreflightError> {
         })
 }
 
-fn check_runtime_version(runtime: &dyn SandboxRuntime) -> Result<(), PreflightError> {
+pub(crate) fn check_runtime_version(runtime: &dyn SandboxRuntime) -> Result<(), PreflightError> {
     let found = runtime
         .version()
         .map_err(|e| PreflightError::RuntimeUnavailable {

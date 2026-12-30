@@ -12,11 +12,13 @@ use microbox::{
 use crate::claude::ClaudeArgs;
 use crate::demo::DemoArgs;
 use crate::key::KeyArgs;
+use crate::setup::SetupArgs;
 use crate::update::UpdateArgs;
 
 pub const USAGE: &str = "\
 Usage:
   microbox claude \"<task>\" [--events-dir <dir>] [--state-dir <dir>] [--json]
+  microbox setup [--yes | --check [--json]]
   microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir <dir>]
                [--keepassxc-db <file>] [--secret-source <NAME>=<source>]...
                [--state-dir <dir>] [--image <name> | --dev-image <reference>]
@@ -35,6 +37,10 @@ Usage:
 claude lets Claude Code work on a copy of the last commit of the current repository, in a box, and
 offers you its changes on a new branch. It takes an API key or your own subscription token, and
 asks before the project policy of a repository applies for the first time.
+
+setup looks at everything that microbox needs on this machine, says what is missing, asks before
+each step that brings it, and offers the demo and a first run. --yes says yes to every step;
+--check only looks and changes nothing.
 
 run runs any command inside a box (microVM). Profiles: offline (default), llm-anthropic
 (Claude subscription token), llm-anthropic-key (Anthropic API key), amp-forwarder.
@@ -77,6 +83,7 @@ pub enum Command {
     Branch(BranchArgs),
     Demo(DemoArgs),
     Update(UpdateArgs),
+    Setup(SetupArgs),
 }
 
 impl Command {
@@ -96,7 +103,9 @@ impl Command {
             | Command::Events(_)
             | Command::Key(_)
             | Command::Branch(_)
-            | Command::Update(_) => false,
+            | Command::Update(_)
+            // The installer that brought this version points to it.
+            | Command::Setup(_) => false,
         }
     }
 }
@@ -181,6 +190,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> 
         Some("branch") => parse_branch(args).map(Command::Branch),
         Some("demo") => crate::demo::parse(args).map(Command::Demo),
         Some("update") => crate::update::parse(args).map(Command::Update),
+        Some("setup") => crate::setup::parse(args).map(Command::Setup),
         Some(other) => Err(format!("unknown command `{other}`")),
     }
 }

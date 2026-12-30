@@ -189,7 +189,7 @@ How a run uses them:
 | `keyring` | desktop | The credential store of the desktop (Secret Service, such as GNOME Keyring), through `secret-tool` from `PATH` (package `libsecret-tools` in Debian and Ubuntu). [`microbox key store <NAME>`](#microbox-key) puts a value there, but never a Claude subscription token. A value is an item with the attributes `service=microbox` and `name=<NAME>`; a line break at its end is dropped. If the store is locked, the desktop asks for its password. A call that takes longer than 120 s is given up. WSL2, a login over SSH and a server usually have no such store: the run then ends with an error that says so. |
 | `prompt` | terminal | The CLI asks for the value in every run, after every other secret was loaded, and names the hosts it is for. It asks on the controlling terminal, never on stdin, and what is typed or pasted is not shown. Backspace and Ctrl-U correct it, Ctrl-C ends the run. The terminal is put back then and after an error, but not after a `kill` from outside ([limits](limits.md#security-limits)). Without a terminal, with `--json` or with the variable `CI` set nobody is asked and the run is rejected. |
 
-**Child processes.** Every process the CLI starts (`git` for the policy, the workspace and patch application, hooks, `keepassxc-cli`, `secret-tool`, `cosign`, `curl`, `install.sh` in an update) gets an empty environment plus at most `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE` and `TMPDIR` (hooks: `PATH` and `HOME` only; `secret-tool` also `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR`, unless a secret was read from them). A secret may not be read from one of these variables (`env:PATH`, or a secret named `HOME` with `source = "env"`, is rejected at load time), so no child ever sees a loaded value.
+**Child processes.** Every process the CLI starts (`git` for the policy, the workspace and patch application, hooks, `keepassxc-cli`, `secret-tool`, `cosign`, `curl`, `install.sh` in an update, what `microbox setup` looks with and the commands of its steps) gets an empty environment plus at most `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE` and `TMPDIR` (hooks: `PATH` and `HOME` only; `secret-tool` also `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR`, unless a secret was read from them). A secret may not be read from one of these variables (`env:PATH`, or a secret named `HOME` with `source = "env"`, is rejected at load time), so no child ever sees a loaded value.
 
 `--secret-source <NAME>=<source>` (repeatable) reads a secret the policy defines from a different source on this host, e.g. `--secret-source CLAUDE_CODE_OAUTH_TOKEN=keepassxc:Dev/Claude` with `--keepassxc-db ~/vault.kdbx`, or `--profile llm-anthropic-key --secret-source ANTHROPIC_API_KEY=keyring`. `<source>` takes the same forms as `source` above. Hosts, headers and reason stay as the policy says. Naming a secret the effective policy does not have rejects the run (exit 4); a malformed value or the same name twice is a usage error (exit 2).
 
@@ -314,10 +314,10 @@ Part of the public interface: numbers never change, new codes are only added. `-
 
 | Code | Name | Meaning |
 |---|---|---|
-| 0 | `success` | The run finished and the agent exited 0; for `stop --all`, every box is gone; for `branch`, the branch exists; for `demo`, all three attempts were stopped; for `update`, the newest release is installed or none is newer; for `events`, `key`, `--version` and `--help`, the command worked. |
-| 1 | `internal_error` | Unexpected failure of the CLI or the runtime (workspace not creatable or removable, e.g. `HEAD` does not resolve or the directory is no git repository; state directory unusable; leftovers not destroyable; box failed to start, copy-in, exec or patch collection failed; runtime log not readable; box could not be destroyed or was stopped by `stop --all`; event file not creatable or writable or, for `events` and `branch`, not readable, empty or not valid; for `branch`, git failed; for `key`, Ctrl-C, or the credential store is missing, locked or failed; for `update`, GitHub did not say which release is the newest, a download failed, a check refused it or another `microbox` is updating; Ctrl-C at the [offer of an update](#microbox-update); `stop --all` could not destroy a box, or found one of another `microbox`). Nothing about the result can be trusted. |
-| 2 | `usage` | The command line could not be parsed (unknown command or option, missing value or `--task`, `stop` without `--all`, both `--image` and `--dev-image`, unknown profile, malformed `--secret-source`, `--toolchain` or run id, one secret or toolchain named twice, `--packages` twice or empty), `key store` got a value it cannot use or does not store, or cannot ask for one, no state directory can be determined (neither `--state-dir` nor `XDG_STATE_HOME` nor `HOME`), `HOME` is not an absolute path although an [installation with its own copies](#the-runtime-and-cosign) keeps its boxes below it (`run`, `claude`, `demo` and `stop --all`), `claude` is not in a git repository with a commit, or has no key or no [yes to the project policy](#the-project-policy-needs-your-yes) and nobody to ask, `events` or `branch` names a run without an event file, or `update` was called in a `microbox` that `install.sh` did not install or that `~/.local/bin/microbox` does not lead to. No run happened. |
-| 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03: the version embedded in the installed microsandbox `msb` binary must be exactly 0.8.7), or the [home directory](#the-runtime-and-cosign) has too long a path for the runtime's sockets. For an [installation with its own copies](#the-runtime-and-cosign), also with `claude`, `demo`, `stop --all`, `fetch` and `update`: the directory of these copies is incomplete or can be changed by other users, so none of them is started. No box was started. |
+| 0 | `success` | The run finished and the agent exited 0; for `stop --all`, every box is gone; for `branch`, the branch exists; for `demo`, all three attempts were stopped; for `update`, the newest release is installed or none is newer; for `setup`, boxes can start on this machine, and the demo and the first run, if you wanted them, went well; for `events`, `key`, `--version` and `--help`, the command worked. |
+| 1 | `internal_error` | Unexpected failure of the CLI or the runtime (workspace not creatable or removable, e.g. `HEAD` does not resolve or the directory is no git repository; state directory unusable; leftovers not destroyable; box failed to start, copy-in, exec or patch collection failed; runtime log not readable; box could not be destroyed or was stopped by `stop --all`; event file not creatable or writable or, for `events` and `branch`, not readable, empty or not valid; for `branch`, git failed; for `key`, Ctrl-C, or the credential store is missing, locked or failed; for `update`, GitHub did not say which release is the newest, a download failed, a check refused it or another `microbox` is updating; Ctrl-C at the [offer of an update](#microbox-update) or while `setup` asks for a key; `stop --all` could not destroy a box, or found one of another `microbox`). Nothing about the result can be trusted. |
+| 2 | `usage` | The command line could not be parsed (unknown command or option, missing value or `--task`, `stop` without `--all`, both `--image` and `--dev-image`, unknown profile, malformed `--secret-source`, `--toolchain` or run id, one secret or toolchain named twice, `--packages` twice or empty), `key store` got a value it cannot use or does not store, or cannot ask for one, no state directory can be determined (neither `--state-dir` nor `XDG_STATE_HOME` nor `HOME`), `HOME` is not an absolute path although an [installation with its own copies](#the-runtime-and-cosign) keeps its boxes below it (`run`, `claude`, `demo`, `setup` and `stop --all`), `setup` would have to ask and [nobody is there](#microbox-setup), `claude` is not in a git repository with a commit, or has no key or no [yes to the project policy](#the-project-policy-needs-your-yes) and nobody to ask, `events` or `branch` names a run without an event file, or `update` was called in a `microbox` that `install.sh` did not install or that `~/.local/bin/microbox` does not lead to. No run happened. |
+| 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03: the version embedded in the installed microsandbox `msb` binary must be exactly 0.8.7), or the [home directory](#the-runtime-and-cosign) has too long a path for the runtime's sockets. For an [installation with its own copies](#the-runtime-and-cosign), also with `claude`, `demo`, `stop --all`, `fetch` and `update`: the directory of these copies is incomplete or can be changed by other users, so none of them is started. No box was started. For `setup`, something is still missing without which no box starts, or it needs a new login. |
 | 4 | `policy_rejected` | A profile or the project policy was rejected at load time, the project policy could not be read from the base commit (`--base` is not a commit), or a secret it references could not be loaded (including a `--secret-source` for a secret the policy does not have), or you said no to it in `microbox claude`, or that command [cannot work with it](#which-key-it-uses). No box was started. |
 | 5 | `limit_reached` | A setup, wall-clock or idle limit was hit. The box was destroyed; there is no patch. |
 | 6 | `patch_rejected` | The patch from the box broke a patch rule (INV-32). A `patch_rejected` event names reason and paths; no patch file is written. `branch` checks the patch file again and ends with this code when it breaks a rule now. |
@@ -350,6 +350,7 @@ microbox run --task <command> [--profile <name>]... [--base <rev>] [--events-dir
              [--image <name> | --dev-image <reference>]
              [--toolchain <name>@<version>]... [--packages <folder>] [--store <dir>] [--json]
 microbox claude <task> [--events-dir <dir>] [--state-dir <dir>] [--json]
+microbox setup [--yes | --check [--json]]
 microbox fetch --store <dir> [--image <name>]... [--toolchain <name>@<version>]... [--json]
 microbox stop --all [--state-dir <dir>] [--json]
 microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
@@ -559,6 +560,69 @@ Only the events that the host wrote can make an attempt count as stopped. What t
 `result` is `stopped`, `not_stopped` (something shows that it got through), `no_record` (nothing shows either) or `unreachable` (only for `key`: nothing shows either, and `example.org` did not answer the box, not even without the placeholder; the demo fails, but this points to the network, not to a hole). `event` is the record that stopped the attempt, else `null`. `checked` says for a stopped `key` what was searched, what was not and what was sent, else `null`. When the demo's run does not succeed, `attempts` is empty and `run_id` can be `null`.
 
 Exit codes: 0 (all three stopped), 15 (`demo_failed`), and the code of the run when the run did not succeed (for example 3 without KVM, 9 when the image is refused, 7 when the script could not run). 1 also when the demo's own files cannot be written or removed, 2 for arguments that do not parse, without a state directory or, in an [installation with its own copies](#the-runtime-and-cosign), when `HOME` is not an absolute path.
+
+### `microbox setup`
+
+Looks at everything that `microbox` needs on this machine, brings what is missing, and ends with the demo and a first run. It changes nothing before you say yes, and a second run changes nothing.
+
+```sh
+microbox setup                  # look, then go through the steps
+microbox setup --check          # only look
+microbox setup --check --json   # the same for a machine
+```
+
+**1. It looks**, and shows everything it found at once:
+
+| Finding | What it looks at | Without it |
+|---|---|---|
+| `system` | processor, glibc, the user; whether this is WSL | another processor than x86_64: no box starts. An older glibc than 2.39: a note |
+| `kvm` | `/dev/kvm`, and whether this user can open it; if not, its group and mode | no box starts (INV-01) |
+| `runtime` | the version of the runtime, as before a run (INV-03) | no box starts |
+| `home_directory` | whether [its path](#the-runtime-and-cosign) is short enough for the runtime | no box starts |
+| `cosign` | whether it can be started | no box starts, because no signature can be checked |
+| `git` | whether it can be started | no box starts |
+| `curl` | whether it can be started | `microbox claude` and `microbox update` do not work |
+| `disk` | free space where boxes and images go, against the [default limit](#default-limits) of a box and 1 GiB | a run can fail when the disk is full |
+| `memory` | what is available, against the default limit of a box | Linux may end a run or another program |
+| `credential_store` | whether [`secret-tool`](#providers) gets an answer. The store is not unlocked for that | no API key can be stored |
+| `key` | the key that [`microbox claude` would use](#which-key-it-uses), never its value | each `microbox claude` asks for one |
+
+Each finding is `ok`, `missing` (no box starts), `new_login` (no box starts before you log in again), `notice` (boxes start, something else may not work) or `unknown` (it could not be found out). Where something is wrong, it says what helps. Without KVM it says what helps on this machine: in a container, in WSL, in a virtual machine or on a computer of its own.
+
+**2. It goes through the steps** for what is missing. Each step says what it changes and how to undo it, shows its commands, and asks. After a yes the commands run with `sudo` in your sight, and setup looks again. There are these steps:
+
+| Step | Commands | Undo |
+|---|---|---|
+| Use KVM | `sudo usermod -aG kvm <user>`, only when `/dev/kvm` belongs to a group of that name | `sudo gpasswd --delete <user> kvm` |
+| Install `git` and `curl`, on Debian, Ubuntu and what is built on them | `sudo apt-get update`, `sudo apt-get install -y git curl` | `sudo apt-get remove git curl` |
+| Store an API key, if you have one and there is a credential store. On a desktop without `secret-tool` it offers to install that first (`libsecret-tools`) | [`microbox key store`](#microbox-key), without a new process | `microbox key remove ANTHROPIC_API_KEY` |
+
+- For a Claude subscription it stores nothing. It says how to make the token (`claude setup-token`) and how a run gets it.
+- When something is missing that no step brings, such as KVM or the runtime, it says so and changes nothing at all.
+- Without `sudo` it shows the commands, and you run them as root.
+- A new group counts from your next login on. Setup says so and ends. Then type `microbox setup` again: it looks again and goes on from there.
+
+**3. It offers the [demo](#microbox-demo)**, once boxes can start here, and then a first run: in a git repository with a commit you type a task, which goes to [`microbox claude`](#microbox-claude). Elsewhere it shows the command.
+
+- Every question takes `y` or `yes` for a yes. Everything else, Enter included, is a no.
+- `--yes`: yes to every step and to the demo, and no question. It chooses no key and starts no run of Claude Code, which can cost money. `sudo` can still ask for your password on a terminal; without one it fails instead of waiting.
+- `--check`: only look. The findings are on stdout.
+- `--json`, only with `--check`: one line of JSON on stdout. Here with line breaks added, one of the findings and one step:
+
+```json
+{"schema_version":1,"status":"preflight_failed","exit_code":3,"error":"no box can start here yet: KVM",
+ "findings":[{"finding":"kvm","result":"missing",
+   "says":"/dev/kvm is there, but you cannot open it: Permission denied (os error 13)",
+   "helps":"It belongs to the group kvm, and you are not in it."}],
+ "steps":[{"solves":["kvm"],
+   "changes":"it adds the user dev to the group kvm, whose members may use KVM. That holds from your next login on",
+   "undo":"`sudo gpasswd --delete dev kvm`, then log in again",
+   "commands":["sudo usermod -aG kvm dev"],"by_hand":false}]}
+```
+
+`error` and `helps` can be `null`. `by_hand`: there is no `sudo`, so you have to run the commands.
+
+Exit codes: 0 (boxes can start here), 3 (something is missing that keeps a box from starting, or a new login is needed; also for `--check`), and the code of the demo or the first run when that did not go well. 2 when it would have to ask and nobody is there: without a terminal, in the background, or with `CI` set. Then use `--yes` or `--check`.
 
 ### `microbox key`
 

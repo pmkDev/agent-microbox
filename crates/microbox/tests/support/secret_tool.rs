@@ -29,6 +29,15 @@ if [ -e no-bus ]; then
   echo 'secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY' >&2
   exit 1
 fi
+if [ "$action" = search ]; then
+  # Without `--unlock` it asks for nothing, and a locked item shows no value.
+  [ -e "store/$4" ] || exit 0
+  echo '[1]'
+  echo "label = microbox: $4"
+  [ -e locked ] || echo "secret = $(cat "store/$4")"
+  echo "attribute.name = $4" >&2
+  exit 0
+fi
 if [ -e locked ]; then
   [ "$action" = store ] && echo "secret-tool: Cannot create an item in a locked collection" >&2
   exit 1

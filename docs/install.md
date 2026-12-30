@@ -17,14 +17,23 @@ You need:
 - A home directory whose path has at most 36 bytes, as in `/home/maximilian.mustermann` (27): the runtime makes sockets below it, and Linux allows only short paths for these.
 - About 270 MB to download and 330 MB on disk, much of it `cosign`.
 
-The installation does not need KVM or `git`, but a run does. To keep an API key in the desktop's credential store, install `secret-tool` too (`sudo apt install libsecret-tools`); without it a run can [ask for the key](configuration.md#providers).
+Then type:
+
+```text
+microbox setup
+```
+
+It looks at what a box needs on this machine, brings what is missing after you say yes to each step, and shows you a box stopping an attack ([what it does](configuration.md#microbox-setup)). `microbox setup --check` only looks.
+
+The installation itself does not need KVM or `git`, but a run does. To keep an API key in the desktop's credential store, install `secret-tool` too (`sudo apt install libsecret-tools`); without it a run can [ask for the key](configuration.md#providers).
 
 ### KVM
 
-Without KVM `microbox` starts no box ([ADR-0007](adr/0007-no-kvm-no-box.md)). The script says so before it downloads anything, and goes on.
+Without KVM `microbox` starts no box, and there is no weaker mode ([ADR-0007](adr/0007-no-kvm-no-box.md)). The script says so before it downloads anything, and goes on. `microbox setup` says what helps on your machine:
 
 - **`/dev/kvm` is missing:** turn on virtualization in the computer's firmware (BIOS or UEFI). In a virtual machine, its host must allow nested virtualization. In WSL2 that is `nestedVirtualization=true` below `[wsl2]` in the file `.wslconfig` in your Windows user directory, then `wsl --shutdown`.
-- **`/dev/kvm` is there but not open to you:** add yourself to its group with `sudo usermod -aG kvm "$USER"`, and log in again.
+- **`/dev/kvm` is there but not open to you:** add yourself to its group with `sudo usermod -aG kvm "$USER"`, and log in again. `microbox setup` does that for you. To undo it: `sudo gpasswd --delete "$USER" kvm`.
+- **Nothing helps:** the lite mode of the [Agent Microbox Platform](https://github.com/pmkDev/agent-microbox-platform) runs agents in containers. They share the kernel of the machine and isolate less than a box.
 
 ## What it puts where
 
@@ -122,6 +131,8 @@ Only a `microbox` from `install.sh`, the one that `~/.local/bin/microbox` leads 
 - **Built from source:** build the new version.
 
 ## Remove microbox
+
+`microbox setup` said how to undo each of its steps; [the list](configuration.md#microbox-setup) says it again.
 
 If you stored an API key with `microbox key store`, remove it while `microbox` is still there: `~/.local/bin/microbox key remove ANTHROPIC_API_KEY`. It is in your desktop's credential store, where the commands below do not reach.
 

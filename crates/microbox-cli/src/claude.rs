@@ -61,47 +61,15 @@ pub fn run(args: ClaudeArgs) -> ExitCode {
         Ok(setup) => setup,
         Err(code) => return code,
     };
-    let pinned = PinnedImages::builtin().map_err(|e| e.to_string());
-    let toolchains = PinnedToolchains::builtin().map_err(|e| e.to_string());
-    let (pinned, toolchains) = match pinned.and_then(|p| Ok((p, toolchains?))) {
-        Ok(pins) => pins,
-        Err(e) => return crate::fail(json, ExitCode::InternalError, &e),
-    };
     // An installation starts only its own copy (ADR-0018).
     let cosign = match crate::cosign(json) {
         Ok(cosign) => cosign,
         Err(code) => return code,
     };
-    let request = ClaudeRequest {
-        task: args.task,
-        repo: PathBuf::from("."),
-        events_dir: args.events_dir,
-        worktrees_dir: crate::worktrees_dir(),
-        state_dir,
-        // Always the real device (INV-01).
-        kvm: KvmProbe::default(),
-        secrets: SecretProviders {
-            env: HostEnv::from_process(),
-            keyring: Keyring::new(),
-            terminal: crate::is_anybody_there(json).then(Terminal::default),
-            ..SecretProviders::default()
-        },
-        image: ImageRequest {
-            choice: ImageChoice::Pinned(IMAGE.to_owned()),
-            pinned,
-            verifier: Arc::new(CosignVerifier::with_program(cosign.clone())),
-            store: None,
-            ci: crate::in_ci(),
-        },
-        toolchains: ToolchainSupply {
-            pinned: toolchains,
-            verifier: Arc::new(CosignVerifier::with_program(cosign.clone())),
-            fetcher: Arc::new(CosignFetcher::with_program(cosign)),
-        },
-        agent: AgentBundle {
-            recipe: CLAUDE_CODE,
-            fetcher: Arc::new(CurlFetcher::new()),
-        },
+    let terminal = crate::is_anybody_there(json).then(Terminal::default);
+    let request = match request(args.task, args.events_dir, state_dir, cosign, terminal) {
+        Ok(request) => request,
+        Err(e) => return crate::fail(json, ExitCode::InternalError, &e),
     };
     let screen = Arc::new(crate::screen(json));
     match claude(request, &runtime, &screen) {
@@ -113,4 +81,46 @@ pub fn run(args: ClaudeArgs) -> ExitCode {
         }
         Err(e) => crate::fail(json, e.exit_code(), &e.to_string()),
     }
+}
+
+/// Claude Code on `task`, in the repository of the current directory. The error is a build without
+/// its pins.
+pub fn request(
+    task: String,
+    events_dir: PathBuf,
+    state_dir: PathBuf,
+    cosign: PathBuf,
+    terminal: Option<Terminal>,
+) -> Result<ClaudeRequest, String> {
+    Ok(ClaudeRequest {
+        task,
+        repo: PathBuf::from("."),
+        events_dir,
+        worktrees_dir: crate::worktrees_dir(),
+        state_dir,
+        // Always the real device (INV-01).
+        kvm: KvmProbe::default(),
+        secrets: SecretProviders {
+            env: HostEnv::from_process(),
+            keyring: Keyring::new(),
+            terminal,
+            ..SecretProviders::default()
+        },
+        image: ImageRequest {
+            choice: ImageChoice::Pinned(IMAGE.to_owned()),
+            pinned: PinnedImages::builtin().map_err(|e| e.to_string())?,
+            verifier: Arc::new(CosignVerifier::with_program(cosign.clone())),
+            store: None,
+            ci: crate::in_ci(),
+        },
+        toolchains: ToolchainSupply {
+            pinned: PinnedToolchains::builtin().map_err(|e| e.to_string())?,
+            verifier: Arc::new(CosignVerifier::with_program(cosign.clone())),
+            fetcher: Arc::new(CosignFetcher::with_program(cosign)),
+        },
+        agent: AgentBundle {
+            recipe: CLAUDE_CODE,
+            fetcher: Arc::new(CurlFetcher::new()),
+        },
+    })
 }

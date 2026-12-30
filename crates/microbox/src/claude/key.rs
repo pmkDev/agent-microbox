@@ -42,6 +42,9 @@ impl Kind {
     }
 }
 
+/// The name under which an API key is stored. A subscription token never is.
+pub(crate) const STORED_KEY: &str = Kind::ApiKey.secret();
+
 const KINDS: [Kind; 2] = [Kind::ApiKey, Kind::Subscription];
 
 /// The key a run uses, and where its value comes from. Never holds the value.
@@ -56,14 +59,8 @@ impl ClaudeKey {
     /// in the environment, an API key in the credential store. The first two in the order Claude
     /// Code itself takes them. `Err` says why the credential store gave none.
     pub fn find(secrets: &SecretProviders) -> Result<Self, String> {
-        for kind in KINDS {
-            if is_set(secrets, kind) {
-                let var = kind.secret().to_owned();
-                return Ok(Self {
-                    kind,
-                    source: SecretSource::Env { var },
-                });
-            }
+        if let Some(key) = Self::in_environment(secrets) {
+            return Ok(key);
         }
         // The value is dropped here; the run reads it again when it needs it.
         match secrets.keyring.read(&secrets.env, Kind::ApiKey.secret()) {
@@ -73,6 +70,16 @@ impl ClaudeKey {
             }),
             Err(e) => Err(e.to_string()),
         }
+    }
+
+    /// The key in the environment, which wins over a stored one.
+    pub(crate) fn in_environment(secrets: &SecretProviders) -> Option<Self> {
+        let kind = KINDS.into_iter().find(|&kind| is_set(secrets, kind))?;
+        let var = kind.secret().to_owned();
+        Some(Self {
+            kind,
+            source: SecretSource::Env { var },
+        })
     }
 
     /// Asks which kind of key the user has. The run asks for the key itself, without showing it,
@@ -116,7 +123,7 @@ impl ClaudeKey {
     }
 
     /// Which key it is and where it comes from, for the user.
-    pub(super) fn describe(&self, secrets: &SecretProviders) -> String {
+    pub(crate) fn describe(&self, secrets: &SecretProviders) -> String {
         let name = self.kind.name();
         let secret = self.secret();
         let from = match self.source {

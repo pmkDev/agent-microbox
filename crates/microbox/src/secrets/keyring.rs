@@ -5,7 +5,7 @@
 //! argument. When the store is locked, the desktop asks the user to unlock it; how long microbox
 //! waits for that is limited.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::mpsc::{self, Receiver};
@@ -25,6 +25,8 @@ const ANTHROPIC_START: &str = "sk-ant-";
 const API_KEYS: [&str; 2] = ["api", "admin"];
 /// Enough for a user to answer the desktop's question for the password of the store.
 const TIMEOUT: Duration = Duration::from_secs(120);
+/// Enough for an answer that needs nobody.
+const QUICK: Duration = Duration::from_secs(10);
 /// How much of each output of `secret-tool` is read.
 const MAX_OUTPUT: u64 = 64 * 1024;
 /// How much of its stderr goes into an error message.
@@ -34,6 +36,24 @@ const BUS_VARIABLES: [&str; 2] = ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"]
 
 const NEEDS: &str = "microbox needs a running, unlocked credential store (Secret Service, such as \
                      GNOME Keyring). WSL2, a login over SSH and a server usually have none";
+
+/// Why the credential store gives no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NoAnswer {
+    /// `secret-tool` is not installed. What it says holds the reason.
+    NoProgram(String),
+    /// The store is not there, or something else went wrong.
+    Failed(String),
+}
+
+impl NoAnswer {
+    /// As the error of an action on the value `name`.
+    fn about(self, name: &str) -> SecretError {
+        match self {
+            Self::NoProgram(why) | Self::Failed(why) => problem(name, &why),
+        }
+    }
+}
 
 /// The credential store of the user's desktop.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,8 +126,15 @@ impl Keyring {
         let value = without_line_break(value);
         check_value(name.as_str(), &value)?;
         let label = format!("--label=microbox: {name}");
-        let (success, output) =
-            self.call(env, &["store", &label], name.as_str(), Some(value.clone()))?;
+        let (success, output) = self
+            .call(
+                env,
+                &["store", &label],
+                name.as_str(),
+                Some(value.clone()),
+                self.timeout,
+            )
+            .map_err(|e| e.about(name.as_str()))?;
         if success {
             return Ok(());
         }
@@ -117,7 +144,9 @@ impl Keyring {
 
     /// Removes the value under `name`. An error when nothing was removed.
     pub fn remove(&self, env: &HostEnv, name: &SecretName) -> Result<(), SecretError> {
-        let (success, output) = self.call(env, &["clear"], name.as_str(), None)?;
+        let (success, output) = self
+            .call(env, &["clear"], name.as_str(), None, self.timeout)
+            .map_err(|e| e.about(name.as_str()))?;
         if success {
             return Ok(());
         }
@@ -133,7 +162,9 @@ impl Keyring {
 
     /// The value under `name`, without a line break at its end.
     pub(crate) fn read(&self, env: &HostEnv, name: &str) -> Result<SecretValue, SecretError> {
-        let (success, output) = self.call(env, &["lookup"], name, None)?;
+        let (success, output) = self
+            .call(env, &["lookup"], name, None, self.timeout)
+            .map_err(|e| e.about(name))?;
         // It is a value only if it is text; no error may say more about it.
         let value = String::from_utf8(output.stdout.clone())
             .map(SecretValue::new)
@@ -160,6 +191,22 @@ impl Keyring {
         Err(failed(name, &output, &redactor))
     }
 
+    /// Whether the store has a value under `name`. It is not unlocked for that, so nobody is asked
+    /// for its password, and a value in a locked one counts too.
+    pub(crate) fn has(&self, env: &HostEnv, name: &str) -> Result<bool, NoAnswer> {
+        let timeout = self.timeout.min(QUICK);
+        let (success, output) = self.call(env, &["search"], name, None, timeout)?;
+        // The number of the item comes first. The value is among what follows, if the store is
+        // unlocked, and is dropped here.
+        if output.stdout.starts_with(b"[") {
+            return Ok(true);
+        }
+        if success {
+            return Ok(false);
+        }
+        Err(NoAnswer::Failed(why(&output, &Redactor::default())))
+    }
+
     /// Runs `secret-tool <args> service microbox name <name>` with `input` on its stdin. Returns
     /// whether it succeeded, and its output.
     fn call(
@@ -168,7 +215,8 @@ impl Keyring {
         args: &[&str],
         name: &str,
         input: Option<SecretValue>,
-    ) -> Result<(bool, Output), SecretError> {
+        timeout: Duration,
+    ) -> Result<(bool, Output), NoAnswer> {
         let mut command = env.command(&self.program);
         for variable in BUS_VARIABLES {
             // Absent when a secret was read from it: the `env` provider takes that away first.
@@ -184,14 +232,15 @@ impl Keyring {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| {
-                let program = self.program.display();
-                problem(
-                    name,
-                    &format!(
-                        "cannot start `{program}` ({e}). Install it (package `libsecret-tools` in \
-                         Debian and Ubuntu, `libsecret` elsewhere). {NEEDS}"
-                    ),
-                )
+                let why = format!(
+                    "cannot start `{}` ({e}). Install it (package `libsecret-tools` in Debian and \
+                     Ubuntu, `libsecret` elsewhere). {NEEDS}",
+                    self.program.display()
+                );
+                match e.kind() {
+                    ErrorKind::NotFound => NoAnswer::NoProgram(why),
+                    _ => NoAnswer::Failed(why),
+                }
             })?;
         if let Some((mut stdin, input)) = child.stdin.take().zip(input) {
             // On a thread, so that a program that reads nothing still runs into the limit. One
@@ -202,7 +251,7 @@ impl Keyring {
         }
         let stdout = read_in_background(child.stdout.take());
         let stderr = read_in_background(child.stderr.take());
-        let deadline = Instant::now() + self.timeout;
+        let deadline = Instant::now() + timeout;
         let success = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status.success(),
@@ -217,10 +266,10 @@ impl Keyring {
                         Ok(_) => format!(
                             "no answer within {} s. Is the credential store waiting to be \
                              unlocked? {NEEDS}",
-                            self.timeout.as_secs_f32()
+                            timeout.as_secs_f32()
                         ),
                     };
-                    return Err(problem(name, &why));
+                    return Err(NoAnswer::Failed(why));
                 }
             }
         };
@@ -256,8 +305,12 @@ fn problem(name: &str, problem: &str) -> SecretError {
     }
 }
 
-/// `secret-tool` failed and said why.
+/// `secret-tool` failed on the value `name` and said why.
 fn failed(name: &str, output: &Output, redactor: &Redactor) -> SecretError {
+    problem(name, &why(output, redactor))
+}
+
+fn why(output: &Output, redactor: &Redactor) -> String {
     let reason: String = redactor
         .redact(&output.stderr)
         .chars()
@@ -269,7 +322,7 @@ fn failed(name: &str, output: &Output, redactor: &Redactor) -> SecretError {
     } else {
         &reason
     };
-    problem(name, &format!("{reason}. {NEEDS}"))
+    format!("{reason}. {NEEDS}")
 }
 
 fn read_in_background(pipe: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {

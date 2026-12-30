@@ -56,7 +56,13 @@ cargo install --locked --path agent-microbox/crates/microbox-cli
 
 ### 3. Check it
 
-At the top of a git repository of your own, with at least one commit. This starts a box without network and without a key:
+```sh
+microbox setup
+```
+
+It looks at everything a box needs on this machine, offers to bring what is missing, and asks before each step ([what it does](docs/configuration.md#microbox-setup)). Then it offers a demo, in which a box stops an attack, and a first run. `microbox setup --check` only looks.
+
+Or by hand, at the top of a git repository of your own, with at least one commit. This starts a box without network and without a key:
 
 ```sh
 microbox run --task 'echo hello'
@@ -111,7 +117,7 @@ git diff "HEAD...microbox/$run"
 
 Read the changes before you switch to that branch or merge it: the box does not protect you from a patch that is [valid but harmful](docs/limits.md#security-limits).
 
-The other commands: `microbox demo` shows a box stopping an attack, `microbox fetch` fills an [image store](docs/configuration.md#image-store) for runs without network, `microbox stop --all` ends every box at once, and `microbox update` installs the newest release over one that [`install.sh`](docs/install.md#update) installed. One that you built yourself you build again.
+The other commands: `microbox setup` looks at the machine again, `microbox demo` shows a box stopping an attack, `microbox fetch` fills an [image store](docs/configuration.md#image-store) for runs without network, `microbox stop --all` ends every box at once, and `microbox update` installs the newest release over one that [`install.sh`](docs/install.md#update) installed. One that you built yourself you build again.
 
 All options are in [configuration](docs/configuration.md).
 

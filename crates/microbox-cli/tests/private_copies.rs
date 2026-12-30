@@ -97,6 +97,8 @@ fn copies_that_others_can_change_start_nothing() {
         &["stop", "--all"],
         &["demo"],
         &["update"],
+        &["setup", "--check"],
+        &["setup", "--yes"],
     ] {
         let done = Command::new(&program)
             .args(command)
@@ -106,7 +108,8 @@ fn copies_that_others_can_change_start_nothing() {
             .unwrap();
         assert_eq!(done.status.code(), Some(3), "{command:?}: {done:?}");
         // Not the same code for a missing /dev/kvm.
-        let error = String::from_utf8_lossy(&done.stderr);
+        let said = [done.stderr, done.stdout].concat();
+        let error = String::from_utf8_lossy(&said);
         assert!(error.contains("can be written by other users"), "{error}");
         assert!(!host.path("home/.microbox").exists());
     }
@@ -126,7 +129,7 @@ fn no_command_takes_the_default_cosign_or_runtime() {
                 assert!(!text.contains(&default), "{}: {default}", path.display());
             }
         }
-        // Only `runtime()` in main.rs makes the runtime.
+        // Only `find_runtime()` in main.rs makes the runtime.
         let runtimes = text.matches("MicrosandboxRuntime::new(").count()
             + text.matches("MicrosandboxRuntime::default(").count();
         let allowed = usize::from(path.ends_with("main.rs"));
