@@ -1,11 +1,12 @@
 //! The fixed commands the adapter runs inside a box, and the names and host paths of boxes.
 //!
 //! Nothing here interpolates a value into a shell script: the agent's task is passed as one
-//! argument, the scripts are constants.
+//! argument, the scripts are constants. The one script that is put together, an agent's launcher,
+//! has only what a recipe compiled into the CLI says.
 
 use std::path::{Path, PathBuf};
 
-use microbox::{AgentCommand, BoxId, CopyIn, RuntimeError, Toolchain};
+use microbox::{AgentCommand, AgentRecipe, BoxId, CopyIn, RuntimeError, Toolchain};
 
 use crate::plan::HostServicePlan;
 
@@ -19,6 +20,9 @@ pub const WORKSPACE: &str = "/workspace";
 /// Every toolchain bundle gets the directory `<name>/<version>` below this one, for itself
 /// alone, so any bundles combine (ADR-0013). A bundle is built for this path.
 pub const TOOLCHAINS: &str = "/opt/microbox/toolchains";
+
+/// Every agent bundle gets the directory `<name>/<version>` below this one (ADR-0017).
+pub const AGENTS: &str = "/opt/microbox/agents";
 
 /// The level the runtime logs at. Denials appear only as debug lines (ADR-0003).
 pub const RUNTIME_LOG_LEVEL: &str = "debug";
@@ -71,19 +75,23 @@ const WITH_TOOLCHAINS_SCRIPT: &str = ". /etc/profile.d/microbox-toolchains.sh
 exec /bin/sh -c \"$1\"
 ";
 
-/// Toolchain copy-in, run as root with the bundle's gzip tar archive on stdin and the bundle's
-/// directory as the first argument (INV-04, ADR-0013). Whatever the archive says, the result
+/// How a toolchain and an agent bundle are unpacked, as root with the gzip tar archive on stdin
+/// and the bundle's directory as the first argument. Whatever the archive says, the result
 /// belongs to root, only root can write it, and nothing in it is set-id; anything but files,
-/// directories and symlinks (a device, for example) fails the copy. The profile script puts
-/// every toolchain on `PATH`; it is a file so that login shells, which reset `PATH`, read it too.
-const COPY_IN_TOOLCHAIN_SCRIPT: &str = r#"set -eu
+/// directories and symlinks (a device, for example) fails the copy.
+const UNPACK_BUNDLE_SCRIPT: &str = r#"set -eu
 umask 022
-mkdir -p "$1" /etc/profile.d
+mkdir -p "$1"
 tar -x -z -o -f - -C "$1"
 special=$(find "$1" ! -type f ! -type d ! -type l)
 [ -z "$special" ] || { echo 'the bundle holds a special file' >&2; exit 1; }
 chown -R -h root:root "$1"
 chmod -R u-s,g-s,go-w "$1"
+"#;
+
+/// Toolchain copy-in, after [`UNPACK_BUNDLE_SCRIPT`] (INV-04, ADR-0013). The profile script puts
+/// every toolchain on `PATH`; it is a file so that login shells, which reset `PATH`, read it too.
+const TOOLCHAIN_PATH_SCRIPT: &str = r#"mkdir -p /etc/profile.d
 cat > /etc/profile.d/microbox-toolchains.sh <<'EOF'
 for dir in /opt/microbox/toolchains/*/*/bin; do
   case ":$PATH:" in
@@ -94,6 +102,25 @@ done
 export PATH
 unset dir
 EOF
+"#;
+
+/// Agent bundle copy-in, after [`UNPACK_BUNDLE_SCRIPT`] (INV-06, ADR-0017): checks that the
+/// program `$2` is there, then writes the launcher `$3` with the content `$4` and the settings
+/// `$5` with the content `$6`. Both belong to root, and everyone can read them and enter their
+/// directories. What the image has in their place goes first: it could be a link that leads
+/// elsewhere. A link in place of a directory fails the copy: the agent might own what is there.
+const AGENT_FILES_SCRIPT: &str = r#"[ -f "$1/$2" ] && [ -x "$1/$2" ] || { echo "the bundle holds no program $2" >&2; exit 1; }
+root_file() {
+  dir=$(dirname "$2")
+  [ ! -L "$dir" ] || { echo "$dir is a link" >&2; exit 1; }
+  install -d -o root -g root -m 0755 "$dir"
+  rm -rf "$2"
+  printf '%s' "$3" > "$2"
+  chown root:root "$2"
+  chmod "$1" "$2"
+}
+root_file 0755 "$3" "$4"
+root_file 0644 "$5" "$6"
 "#;
 
 /// Packages copy-in, run as root with the tar archive on stdin (INV-05). The host wrote the
@@ -110,6 +137,26 @@ if id agent >/dev/null 2>&1; then chown -R -h agent:agent /opt/microbox/packages
 /// The directory of `toolchain` in the box.
 pub fn toolchain_dir(toolchain: &Toolchain) -> String {
     format!("{TOOLCHAINS}/{}/{}", toolchain.name(), toolchain.version())
+}
+
+/// The directory of an agent bundle in the box.
+pub fn agent_dir(recipe: &AgentRecipe) -> String {
+    format!("{AGENTS}/{}/{}", recipe.name, recipe.version)
+}
+
+/// The script that starts the agent's program with the environment of its recipe. A link to the
+/// program would do without one.
+fn launcher(recipe: &AgentRecipe) -> String {
+    let mut script = String::from("#!/bin/sh\n");
+    for (name, value) in recipe.env {
+        script.push_str(&format!("export {name}='{value}'\n"));
+    }
+    script.push_str(&format!(
+        "exec '{}/{}' \"$@\"\n",
+        agent_dir(recipe),
+        recipe.program
+    ));
+    script
 }
 
 /// Copy-in, run as root with the workspace tar archive on stdin (ADR-0009). Keeps the archive
@@ -148,10 +195,23 @@ pub fn copy_in_command(what: CopyIn<'_>) -> GuestCommand {
     match what {
         CopyIn::Workspace => shell(COPY_IN_SCRIPT),
         CopyIn::Toolchain(toolchain) => {
-            let mut command = shell(COPY_IN_TOOLCHAIN_SCRIPT);
+            let mut command = shell(&format!("{UNPACK_BUNDLE_SCRIPT}{TOOLCHAIN_PATH_SCRIPT}"));
             command
                 .args
                 .extend(["sh".to_owned(), toolchain_dir(toolchain)]);
+            command
+        }
+        CopyIn::Agent(recipe) => {
+            let mut command = shell(&format!("{UNPACK_BUNDLE_SCRIPT}{AGENT_FILES_SCRIPT}"));
+            command.args.extend([
+                "sh".to_owned(),
+                agent_dir(recipe),
+                recipe.program.to_owned(),
+                format!("/usr/local/bin/{}", recipe.command),
+                launcher(recipe),
+                recipe.settings.path.to_owned(),
+                recipe.settings.content.to_owned(),
+            ]);
             command
         }
         CopyIn::Packages => shell(COPY_IN_PACKAGES_SCRIPT),

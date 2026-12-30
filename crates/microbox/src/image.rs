@@ -21,6 +21,7 @@ mod cosign;
 mod store;
 
 pub use cosign::{CosignFetcher, CosignVerifier};
+pub(crate) use store::open_regular;
 pub use store::{ArchiveError, FetchReport, Fetched, ImageArchive, ImageStore, StoreError};
 
 /// A container image reference pinned by digest: `<name>@sha256:<64 hex>`, without a tag.

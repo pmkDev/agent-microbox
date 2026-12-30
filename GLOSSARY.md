@@ -21,9 +21,11 @@
 | **Base commit** | The reviewed commit a run starts from. Workspace and project policy come from it. | |
 | **Workspace** | Clean worktree of the base commit, copied into the box. | working dir |
 | **Toolchain bundle** | One signed package holding one language's tools in one exact version (`python@3.13.18`), copied into the box beside the workspace ([ADR-0013](docs/adr/0013-toolchain-bundles.md)). | toolchain image, mount |
+| **Agent bundle** | One agent program in one exact version, downloaded from its maker, checked against a checksum compiled into `microbox`, and copied into the box. Unlike a toolchain bundle, this project does not publish or sign it ([ADR-0017](docs/adr/0017-agent-bundles.md)). | agent image, plugin |
+| **Recipe** | What `microbox` knows about one agent, compiled in: where its bundle comes from and its checksum, root's settings, its profile and its command line. | config, manifest |
 | **Prepared packages** | A folder of packages the caller of a run has already downloaded and checked, copied into the box for an offline installation (INV-05). | package cache, mount |
 | **Image store** | A local directory with signed agent images and toolchain bundles, filled by `microbox fetch`, from which a run starts without network. Nothing in it is trusted; every run checks what it takes ([ADR-0015](docs/adr/0015-image-store.md)). | image cache, mirror |
-| **Copy-in** | Streaming a toolchain bundle, prepared packages or the workspace into the box as a tar archive at start. | mount |
+| **Copy-in** | Streaming a toolchain bundle, an agent bundle, prepared packages or the workspace into the box as a tar archive at start. | mount |
 | **Patch** | The only artefact leaving the box: a diff against the base commit, validated before use. | output, result |
 | **Hook** | External host command run on a lifecycle event (`pre-start`, `on-violation`). | plugin |
 | **Contract test** | L2 test that provokes each denial type and checks the resulting event, so runtime log format changes fail CI. | |

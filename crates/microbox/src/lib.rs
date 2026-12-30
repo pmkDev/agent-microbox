@@ -4,6 +4,7 @@
 //! [`RunRequest`] and a [`SandboxRuntime`] and returns a [`RunOutcome`]. The binary is a thin
 //! shell over it.
 
+mod agent;
 mod child_env;
 mod events;
 mod hooks;
@@ -26,6 +27,10 @@ mod time;
 mod toolchain;
 mod workspace;
 
+pub use agent::{
+    AgentBundle, AgentBundleRejection, AgentFetcher, AgentRecipe, CLAUDE_CODE, CurlFetcher,
+    DownloadError, RecipeFields, RootFile,
+};
 pub use events::{
     Denial, DenialGroup, DenialKind, EVENT_SCHEMA_VERSION, EgressAllowed, EgressEvent,
     EventsReport, EventsReportError, RunId, RuntimeLogParser,

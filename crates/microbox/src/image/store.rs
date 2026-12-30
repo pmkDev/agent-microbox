@@ -403,20 +403,24 @@ fn changed(digest: &str) -> String {
     format!("blob {digest} in the image store has another content: it was changed or is damaged")
 }
 
-/// Opens the blob `digest` of the OCI layout `dir`, and gives the hex part of its digest. Only a
-/// regular file: a link is not followed, and a FIFO does not block the run.
+/// Opens the blob `digest` of the OCI layout `dir`, and gives the hex part of its digest.
 fn open_blob<'a>(dir: &Path, digest: &'a str) -> Result<(&'a str, File), String> {
     // Validated before it becomes part of a path.
     let hex = sha256_hex(digest)
         .ok_or_else(|| format!("`{}` is not a sha256 digest", digest.escape_debug()))?;
     let fail = |e: io::Error| format!("cannot read blob {digest} in the image store: {e}");
-    let file = rustix::fs::open(dir.join("blobs/sha256").join(hex), REGULAR, Mode::empty())
-        .map(File::from)
-        .map_err(|e| fail(e.into()))?;
-    if !file.metadata().map_err(fail)?.is_file() {
-        return Err(fail(io::Error::other("not a regular file")));
-    }
+    let file = open_regular(&dir.join("blobs/sha256").join(hex)).map_err(fail)?;
     Ok((hex, file))
+}
+
+/// Opens `path` for reading if it is a regular file: a link is not followed, and a FIFO does not
+/// block the run.
+pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
+    let file = File::from(rustix::fs::open(path, REGULAR, Mode::empty())?);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    Ok(file)
 }
 
 /// Creates `dir` if it is missing, and fails if another user could change what is in it. A fetch

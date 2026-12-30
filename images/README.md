@@ -2,6 +2,8 @@
 
 Layered, signed OCI images for boxes ([ADR-0008](../docs/adr/0008-signed-layered-images.md)).
 
+An agent can also come without an image of its own, as an agent bundle in `microbox-base` ([ADR-0017](../docs/adr/0017-agent-bundles.md)).
+
 | Image | Content |
 |---|---|
 | `ghcr.io/pmkdev/microbox-base` | Debian trixie slim (pinned by digest), `git`, `curl`, `ca-certificates`, user `agent` (uid 1000), `/workspace`, entrypoint, process recorder |
@@ -114,7 +116,7 @@ The L1 test `crates/microbox-cli/tests/release_artefact.rs` checks that every Do
 
 ## Updating versions
 
-Renovate ([`renovate.json`](../renovate.json)) proposes updates as pull requests, once a release is 3 days old; a fix for a known vulnerability does not wait. Minor and patch updates merge by themselves once CI is green. The exceptions wait for a review: crates, Rust images, the microsandbox runtime, major versions, new digests behind the same version and fixes for known vulnerabilities. CI rebuilds and checks the images. A pull request by hand works the same way.
+Renovate ([`renovate.json`](../renovate.json)) proposes updates as pull requests, once a release is 3 days old; a fix for a known vulnerability does not wait. Minor and patch updates merge by themselves once CI is green. The exceptions wait for a review: the agent bundle, crates, Rust images, the microsandbox runtime, major versions, new digests behind the same version and fixes for known vulnerabilities. CI rebuilds and checks the images. A pull request by hand works the same way.
 
 Few pull requests are open at a time: a new one that waits for a review opens only while fewer than two are open, a new one that merges by itself while fewer than three are. Fixes for known vulnerabilities have no limit. The [dependency dashboard](https://github.com/pmkDev/agent-microbox/issues/69) lists the rest; a tick there opens one at once.
 
@@ -122,6 +124,7 @@ Few pull requests are open at a time: a new one that waits for a review opens on
 |---|---|---|
 | Debian, Rust and Node images (`FROM` lines of `base/` and `claude/`) | Tag and digest | Review Rust and major versions. A new Rust for `base/` needs its toolchain bundle first ([why](../docs/amp.md#versions)), so it arrives only after a tick in the dependency dashboard. A new Debian release (after trixie) is never proposed. |
 | `CLAUDE_CODE_VERSION` | The new version | Nothing for a minor or patch version. The build fails if the installed version differs from the pin. |
+| The agent bundle in `crates/microbox/src/agent/claude_code.rs` | The new version, without checksum and size | [Raise them](#raising-an-agent-bundle), then review. The box tests fail until then. |
 | Images of a toolchain bundle | Only a new digest behind the same version, and new versions of the second image of `rust-1.97`, which only supplies Debian packages | Review. A new toolchain version is a ticket: [Adding a bundle or a version](#adding-a-bundle-or-a-version). |
 | Files checked with `ADD --checksum` (patchelf, npm, TypeScript, rustfmt, clippy) | Nothing | Raise version and hash by hand. |
 | Grype in `toolchains/scan.sh` | The new version | Update `grype_sha256`, or the scan fails. |
@@ -130,6 +133,21 @@ Few pull requests are open at a time: a new one that waits for a review opens on
 | microsandbox runtime | After a tick in the dependency dashboard, one pull request with the crates (`microsandbox`, `microsandbox-image`, `oci-client`, `reqwest`), `MSB_VERSION` in the workflows and `PINNED_RUNTIME_VERSION` (INV-03) | Finish it: `oci-client` and `reqwest` in the versions the new SDK uses, the version in the tests, the runtime-log fixtures, the docs and the review of [ADR-0011](../docs/adr/0011-runtime-channel-msb.md). |
 
 After the merge of an image change, `images.yml` publishes new digests on `main`. `image-digests.json` and `toolchain-digests.json` are not Renovate's: a person copies the digests from the job summary in a second pull request ([Release](#release)).
+
+### Raising an agent bundle
+
+An [agent bundle](../docs/configuration.md#agent-bundles) is no image: the host downloads it from its maker, and only the checksum in its recipe says what may enter a box (INV-06). So version, checksum and size rise together, in one pull request. In the branch of Renovate's pull request, or in one of your own with the version as an argument:
+
+```sh
+images/claude-code-bundle.sh            # the version in the recipe
+images/claude-code-bundle.sh <version>  # another one
+```
+
+The script downloads the archive, compares it with the integrity value of the npm registry and writes version, SHA-256 and size into the recipe. It refuses a version that is less than 3 days old. For a fix for a known vulnerability, `--vulnerability-fix` takes a younger one; the pull request names the advisories.
+
+Review: the same command on the reviewer's machine changes nothing. The L2 test (`contract`, module `agent_bundle`) starts the new version in a box.
+
+`CLAUDE_CODE_VERSION` of the image is a pin of its own. The two can differ.
 
 ## Local build
 

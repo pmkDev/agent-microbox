@@ -5,10 +5,13 @@
 
 use std::path::Path;
 
-use microbox::{AgentCommand, BoxId, CopyIn, OwnerLock, Toolchain};
+use microbox::{
+    AgentCommand, AgentRecipe, BoxId, CLAUDE_CODE, CopyIn, OwnerLock, RecipeFields, RootFile,
+    Toolchain,
+};
 use microbox_microsandbox::{
     ENTRYPOINT, GuestCommand, HostServicePlan, WORKSPACE, abandoned_boxes, agent_command,
-    agent_command_with_toolchains, box_home, box_lock, box_name, collect_patch_command,
+    agent_command_with_toolchains, agent_dir, box_home, box_lock, box_name, collect_patch_command,
     copy_in_command, login_state_command, new_box_name, parse_login_state, runtime_log_path,
     toolchain_dir,
 };
@@ -96,6 +99,61 @@ fn a_toolchain_is_unpacked_into_a_root_owned_directory_of_its_own() {
         "find \"$1\" ! -type f ! -type d ! -type l",
         "chown -R -h root:root \"$1\"",
         "chmod -R u-s,g-s,go-w \"$1\"",
+    ] {
+        assert!(script.contains(step), "{step} missing: {script}");
+    }
+    assert!(!script.contains("/workspace"), "{script}");
+}
+
+#[test]
+fn an_agent_bundle_is_unpacked_like_a_toolchain_and_started_through_a_launcher_of_root() {
+    // INV-06, ADR-0017.
+    let recipe = AgentRecipe::for_tests(RecipeFields {
+        name: "some-agent",
+        version: "1.2.3",
+        program: "package/program",
+        command: "some",
+        env: &[("NO_UPDATE", "1"), ("CERTS", "/etc/ssl/certs/all.crt")],
+        settings: RootFile {
+            path: "/etc/some-agent/settings.json",
+            content: "{\"questions\": false}",
+        },
+        ..*CLAUDE_CODE
+    });
+    assert_eq!(agent_dir(&recipe), "/opt/microbox/agents/some-agent/1.2.3");
+    let cmd = copy_in_command(CopyIn::Agent(&recipe));
+    assert_eq!((cmd.program.as_str(), cmd.cwd.as_str()), ("/bin/sh", "/"));
+    assert_eq!(cmd.args[0], "-c");
+    // Everything of the recipe is an argument, nothing is part of the script.
+    assert_eq!(
+        cmd.args[3..],
+        [
+            "/opt/microbox/agents/some-agent/1.2.3",
+            "package/program",
+            "/usr/local/bin/some",
+            "#!/bin/sh\nexport NO_UPDATE='1'\nexport CERTS='/etc/ssl/certs/all.crt'\n\
+             exec '/opt/microbox/agents/some-agent/1.2.3/package/program' \"$@\"\n",
+            "/etc/some-agent/settings.json",
+            "{\"questions\": false}",
+        ]
+    );
+    let script = &cmd.args[1];
+    assert!(!script.contains("some"), "{script}");
+    // The archive is treated like that of a toolchain, up to the point where that goes on `PATH`.
+    let python = Toolchain::parse("python@3.13.18").unwrap();
+    let toolchain = copy_in_command(CopyIn::Toolchain(&python));
+    let unpack = toolchain.args[1]
+        .split_inclusive("chmod -R u-s,g-s,go-w \"$1\"\n")
+        .next()
+        .unwrap();
+    assert!(script.starts_with(unpack), "{script}");
+    // Root's, and readable for the agent. `agent_contract` (L2) shows the result in a box.
+    for step in [
+        "[ ! -L \"$dir\" ] || { echo \"$dir is a link\" >&2; exit 1; }",
+        "install -d -o root -g root -m 0755 \"$dir\"",
+        "chown root:root \"$2\"",
+        "root_file 0755 \"$3\" \"$4\"",
+        "root_file 0644 \"$5\" \"$6\"",
     ] {
         assert!(script.contains(step), "{step} missing: {script}");
     }

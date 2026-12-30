@@ -16,4 +16,4 @@ The box image is part of the trusted path. A tampered or unpinned image would un
 
 ## Consequences
 
-Adding an agent means one image plus one profile; the CLI does not change.
+Adding an agent means one image plus one profile; the CLI does not change. *Changed since, in [ADR-0017](0017-agent-bundles.md): an agent can also come as an agent bundle, a recipe in the CLI, without an image of its own.*

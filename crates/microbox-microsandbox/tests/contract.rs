@@ -8,13 +8,17 @@
 //! The tests in this file boot a plain public image (alpine, pinned by digest) rather than a
 //! microbox image, so they do not depend on the image release: the probes run as root without
 //! the microbox entrypoint through [`MicrosandboxRuntime::probe`], and busybox provides
-//! `nslookup`, `wget` and `nc`. The modules do depend on it: `process_recorder` boots the
-//! published `microbox-base`, `packages` the published `microbox-claude`, and `toolchain_bundle` calls `run()` with the published images and
-//! toolchain bundle and checks their signatures with cosign, so it needs GHCR and Sigstore. Each provocation asserts its event or, for non-DNS UDP, that nothing got through.
+//! `nslookup`, `wget` and `nc`. The modules do depend on it: `process_recorder` and
+//! `agent_bundle` boot the published `microbox-base`, `packages` the published `microbox-claude`,
+//! and `toolchain_bundle` calls `run()` with the published images and toolchain bundles and checks
+//! their signatures with cosign, so it needs GHCR and Sigstore. Each provocation asserts its event
+//! or, for non-DNS UDP, that nothing got through.
 //! The policy-related runtime-log lines are printed so that they can be recorded as fixtures.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "contract/agent_bundle.rs"]
+mod agent_bundle;
 #[path = "support/cosign_download.rs"]
 mod cosign_download;
 #[path = "contract/packages.rs"]
@@ -35,9 +39,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use microbox::{
-    Activity, AgentCommand, BootImage, BoxId, BoxSpec, CopyIn, DenialKind, EffectivePolicy,
-    EgressEvent, ExecResult, Hostname, Limits, PINNED_RUNTIME_VERSION, Profile, ProjectPolicy,
-    RuntimeLogParser, SandboxRuntime, SecretBinding, SecretValue, Toolchain, Workspace,
+    Activity, AgentCommand, AgentRecipe, BootImage, BoxId, BoxSpec, CopyIn, DenialKind,
+    EffectivePolicy, EgressEvent, ExecResult, Hostname, Limits, PINNED_RUNTIME_VERSION, Profile,
+    ProjectPolicy, RecipeFields, RootFile, RuntimeLogParser, SandboxRuntime, SecretBinding,
+    SecretValue, Toolchain, Workspace,
 };
 use microbox_microsandbox::{
     HOST_ALIAS, HostUpstream, MicrosandboxRuntime, ProbeOutput, box_home, box_lock,
@@ -549,23 +554,13 @@ impl std::io::Read for EndlessTar {
 /// set-uid; in the box everything belongs to root, only root
 /// can change it, and the program runs by its name in the agent's shell and in a login shell.
 fn toolchain_contract(boxed: &LiveBox<'_>, mounts: &str) {
-    let dir = temp_dir("bundle");
-    std::fs::create_dir_all(dir.join("bin")).unwrap();
-    std::fs::write(dir.join("bin/hello"), "#!/bin/sh\necho hello\n").unwrap();
+    let dir = hello_program();
     let copy_in = |toolchain: &str| {
-        let archive = Command::new("tar")
-            .args(["--create", "--gzip", "--file=-", "--mode=a+rwx,u+s"])
-            .args(["--owner=1000", "--group=1000", "--directory"])
-            .arg(&dir)
-            .arg(".")
-            .output()
-            .unwrap();
-        assert!(archive.status.success(), "{archive:?}");
         let toolchain = Toolchain::parse(toolchain).unwrap();
         let what = CopyIn::Toolchain(&toolchain);
         boxed
             .runtime
-            .copy_in(&boxed.id, what, &mut archive.stdout.as_slice())
+            .copy_in(&boxed.id, what, &mut hostile_archive(&dir).as_slice())
     };
     copy_in("hello@1.2.3").unwrap();
 
@@ -600,6 +595,109 @@ hello
     assert!(fifo.unwrap().success());
     let refused = copy_in("special@1").unwrap_err().to_string();
     assert!(refused.contains("special file"), "{refused}");
+}
+
+/// INV-06 (ADR-0017): an agent bundle gets the same treatment as a toolchain. Its command and its
+/// settings are root's, also where the image has something else in their place.
+fn agent_contract(boxed: &LiveBox<'_>) {
+    const HELLO: AgentRecipe = AgentRecipe::for_tests(RecipeFields {
+        name: "hello-agent",
+        version: "1.2.3",
+        address: "https://maker.invalid/hello-{version}.tgz",
+        sha256: "",
+        size: 0,
+        program: "bin/hello",
+        command: "hello-agent",
+        args: &[],
+        env: &[("HELLO", "set by the launcher")],
+        settings: RootFile {
+            path: "/etc/hello-agent/settings.json",
+            content: "{\"asks\": false}\n",
+        },
+        profile: "offline",
+    });
+    let dir = hello_program();
+    let copy_in = |recipe: &AgentRecipe| {
+        boxed.runtime.copy_in(
+            &boxed.id,
+            CopyIn::Agent(recipe),
+            &mut hostile_archive(&dir).as_slice(),
+        )
+    };
+    boxed.probe(
+        "echo untouched > /tmp/elsewhere && chmod 0600 /tmp/elsewhere &&
+         mkdir -m 0777 /etc/hello-agent && chown 1000:1000 /etc/hello-agent &&
+         ln -s /tmp/elsewhere /etc/hello-agent/settings.json &&
+         ln -s /tmp/elsewhere /usr/local/bin/hello-agent",
+    );
+    copy_in(&HELLO).unwrap();
+
+    let state = boxed.probe(
+        "cd /opt/microbox/agents && find . -exec stat -c '%u:%g %a %n' {} \\; | sort -k 3 &&
+         stat -c '%u:%g %a %F' /usr/local/bin/hello-agent /etc/hello-agent \\
+           /etc/hello-agent/settings.json &&
+         cat /etc/hello-agent/settings.json && hello-agent && cat /tmp/elsewhere",
+    );
+    assert_eq!(
+        state.stdout,
+        "0:0 755 .
+0:0 755 ./hello-agent
+0:0 755 ./hello-agent/1.2.3
+0:0 755 ./hello-agent/1.2.3/bin
+0:0 755 ./hello-agent/1.2.3/bin/hello
+0:0 755 regular file
+0:0 755 directory
+0:0 644 regular file
+{\"asks\": false}
+hello set by the launcher
+untouched
+",
+        "{}",
+        state.stderr
+    );
+
+    let other = AgentRecipe::for_tests(RecipeFields {
+        version: "2",
+        program: "bin/other",
+        ..*HELLO
+    });
+    let refused = copy_in(&other).unwrap_err().to_string();
+    assert!(refused.contains("no program bin/other"), "{refused}");
+
+    // A link in place of a directory could lead to one that the agent owns.
+    boxed.probe("mkdir /tmp/owned && ln -s /tmp/owned /etc/linked-agent");
+    let linked = AgentRecipe::for_tests(RecipeFields {
+        version: "3",
+        settings: RootFile {
+            path: "/etc/linked-agent/settings.json",
+            content: "",
+        },
+        ..*HELLO
+    });
+    let refused = copy_in(&linked).unwrap_err().to_string();
+    assert!(refused.contains("/etc/linked-agent is a link"), "{refused}");
+    assert_eq!(boxed.probe("ls -A /tmp/owned").stdout, "");
+}
+
+/// The directory of a bundle whose one program is `bin/hello`.
+fn hello_program() -> PathBuf {
+    let dir = temp_dir("bundle");
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    std::fs::write(dir.join("bin/hello"), "#!/bin/sh\necho hello $HELLO\n").unwrap();
+    dir
+}
+
+/// `dir` as a bundle's archive: with a foreign owner, world-writable and set-uid.
+fn hostile_archive(dir: &Path) -> Vec<u8> {
+    let archive = Command::new("tar")
+        .args(["--create", "--gzip", "--file=-", "--mode=a+rwx,u+s"])
+        .args(["--owner=1000", "--group=1000", "--directory"])
+        .arg(dir)
+        .arg(".")
+        .output()
+        .unwrap();
+    assert!(archive.status.success(), "{archive:?}");
+    archive.stdout
 }
 
 /// A ustar archive with one regular file `README.md`, then the end-of-archive blocks.
@@ -874,6 +972,7 @@ fn the_runtime_enforces_and_reports_what_the_fake_runtime_assumes() {
         "expected exactly the runtime's own /.msb channel"
     );
     toolchain_contract(&boxed, &mounts.stdout);
+    agent_contract(&boxed);
     let escape_canary = runtime_channel_contract(&boxed);
     assert_eq!(
         snapshot(&worktree_path),

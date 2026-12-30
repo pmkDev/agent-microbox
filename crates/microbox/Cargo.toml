@@ -7,6 +7,11 @@ license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# `AgentRecipe::for_tests`: a recipe that is not compiled in. No crate may turn it on but in its
+# dev-dependencies, so no build of the CLI has it (INV-06, `microbox-cli/tests/own_toolchains.rs`).
+test-recipes = []
+
 [dependencies]
 # Opens a prepared packages folder without following links (INV-05); the standard library cannot
 # open a file relative to an open directory. Already in the tree through the microsandbox SDK,
@@ -24,4 +29,6 @@ toml = { version = "1.2.3", default-features = false, features = ["parse", "serd
 workspace = true
 
 [dev-dependencies]
+# Itself, with the feature its own tests need.
+microbox = { path = ".", features = ["test-recipes"] }
 serde_json = "1.0.154"

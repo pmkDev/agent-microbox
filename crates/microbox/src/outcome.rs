@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
+use crate::agent::AgentBundleRejection;
 use crate::events::{EVENT_SCHEMA_VERSION, RunId};
 use crate::hooks::HookCommand;
 use crate::image::ImageRejection;
@@ -51,11 +52,15 @@ pub enum ExitCode {
     /// The packages folder cannot be used, holds a link or a special file, or is larger than the
     /// limit (INV-05). No box was started.
     PackagesRejected,
+    /// The archive of an agent bundle cannot be downloaded, or is not the one with the pinned
+    /// checksum (no box was started), or the run's copy of it was changed after the check (the
+    /// box was destroyed before the agent ran) (INV-06).
+    AgentBundleRejected,
 }
 
 impl ExitCode {
     /// Every exit code, in numeric order.
-    pub const ALL: [ExitCode; 13] = [
+    pub const ALL: [ExitCode; 14] = [
         ExitCode::Success,
         ExitCode::InternalError,
         ExitCode::Usage,
@@ -69,6 +74,7 @@ impl ExitCode {
         ExitCode::LoginStateFound,
         ExitCode::ToolchainRejected,
         ExitCode::PackagesRejected,
+        ExitCode::AgentBundleRejected,
     ];
 
     /// Stable machine-readable name, as documented.
@@ -87,6 +93,7 @@ impl ExitCode {
             ExitCode::LoginStateFound => "login_state_found",
             ExitCode::ToolchainRejected => "toolchain_rejected",
             ExitCode::PackagesRejected => "packages_rejected",
+            ExitCode::AgentBundleRejected => "agent_bundle_rejected",
         }
     }
 
@@ -106,6 +113,7 @@ impl ExitCode {
             ExitCode::LoginStateFound => 10,
             ExitCode::ToolchainRejected => 11,
             ExitCode::PackagesRejected => 12,
+            ExitCode::AgentBundleRejected => 13,
         }
     }
 
@@ -154,6 +162,8 @@ pub enum RunStatus {
     ToolchainRejected(ToolchainRejection),
     /// The packages folder was refused (INV-05); no box was started.
     PackagesRejected(PackagesRejection),
+    /// The agent bundle was refused (INV-06); the agent did not run.
+    AgentBundleRejected(AgentBundleRejection),
     /// Agent login state was found where it must never be (INV-24); the agent did not run.
     LoginStateFound {
         location: LoginStateLocation,
@@ -182,6 +192,7 @@ impl RunStatus {
             RunStatus::ImageRejected(_) => "image_rejected",
             RunStatus::ToolchainRejected(_) => "toolchain_rejected",
             RunStatus::PackagesRejected(_) => "packages_rejected",
+            RunStatus::AgentBundleRejected(_) => "agent_bundle_rejected",
             RunStatus::LoginStateFound { .. } => "login_state_found",
             RunStatus::InternalError(_) => "internal_error",
         }
@@ -200,6 +211,7 @@ impl RunStatus {
             RunStatus::ImageRejected(_) => ExitCode::ImageRejected,
             RunStatus::ToolchainRejected(_) => ExitCode::ToolchainRejected,
             RunStatus::PackagesRejected(_) => ExitCode::PackagesRejected,
+            RunStatus::AgentBundleRejected(_) => ExitCode::AgentBundleRejected,
             RunStatus::LoginStateFound { .. } => ExitCode::LoginStateFound,
             RunStatus::InternalError(_) => ExitCode::InternalError,
         }
@@ -224,6 +236,9 @@ impl RunStatus {
             },
             RunStatus::ImageRejected(r) => RunStatus::ImageRejected(r.redacted(redactor)),
             RunStatus::ToolchainRejected(r) => RunStatus::ToolchainRejected(r.redacted(redactor)),
+            RunStatus::AgentBundleRejected(r) => {
+                RunStatus::AgentBundleRejected(r.redacted(redactor))
+            }
             RunStatus::HookBlocked { hook, reason } => RunStatus::HookBlocked {
                 hook: hook.redacted(redactor),
                 reason: redactor.redact(&reason),
@@ -252,6 +267,7 @@ impl RunStatus {
             RunStatus::ImageRejected(r) => Some(r.to_string()),
             RunStatus::ToolchainRejected(r) => Some(r.to_string()),
             RunStatus::PackagesRejected(r) => Some(r.to_string()),
+            RunStatus::AgentBundleRejected(r) => Some(r.to_string()),
             RunStatus::LoginStateFound {
                 location,
                 paths,

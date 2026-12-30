@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use std::sync::Arc;
 
 use microbox::{
-    Activity, AgentCommand, BaseCommit, BoxId, BoxSpec, BundleFetcher, CopyIn, ExecResult, HostEnv,
-    ImageChoice, ImageRef, ImageRequest, ImageVerifier, KvmProbe, Limits, PINNED_RUNTIME_VERSION,
-    PinnedImages, PinnedToolchains, PolicyRequest, RunRequest, RuntimeError, SandboxRuntime,
+    Activity, AgentBundle, AgentCommand, AgentFetcher, AgentRecipe, BaseCommit, BoxId, BoxSpec,
+    BundleFetcher, CopyIn, DownloadError, ExecResult, HostEnv, ImageChoice, ImageRef, ImageRequest,
+    ImageVerifier, KvmProbe, Limits, PINNED_RUNTIME_VERSION, PinnedImages, PinnedToolchains,
+    PolicyRequest, RecipeFields, RootFile, RunRequest, RuntimeError, SandboxRuntime,
     SecretProviders, SignatureIdentity, Toolchain, ToolchainSupply, UntrustedPatch, VerifyError,
     WorkspaceRequest,
 };
@@ -36,6 +37,7 @@ pub enum ExecMode {
 pub enum SetupHang {
     CopyInToolchain,
     CopyInPackages,
+    CopyInAgent,
     LoginState,
     CopyIn,
 }
@@ -99,6 +101,8 @@ pub enum Call {
     CopyIn,
     /// A toolchain bundle, `<name>@<version>`, with the bytes of its archive.
     CopyInToolchain(String, Vec<u8>),
+    /// An agent bundle, `<name>@<version>`, with the bytes of its archive.
+    CopyInAgent(String, Vec<u8>),
     /// The prepared packages, with the bytes of their archive.
     CopyInPackages(Vec<u8>),
     Exec(AgentCommand),
@@ -117,6 +121,7 @@ impl Call {
             Self::LoginState => "login_state".to_owned(),
             Self::CopyIn => "copy_in".to_owned(),
             Self::CopyInToolchain(toolchain, _) => format!("copy_in {toolchain}"),
+            Self::CopyInAgent(agent, _) => format!("copy_in {agent}"),
             Self::CopyInPackages(_) => "copy_in packages".to_owned(),
             Self::Exec(_) => "exec".to_owned(),
             Self::CollectPatch { .. } => "collect_patch".to_owned(),
@@ -328,6 +333,18 @@ impl SandboxRuntime for FakeRuntime {
             }
             return Ok(());
         }
+        if let CopyIn::Agent(recipe) = what {
+            // Goes on with what it got when the archive cannot be read further, unlike the real
+            // adapter: the run itself has to notice.
+            let mut bytes = Vec::new();
+            let _ = archive.read_to_end(&mut bytes);
+            self.record(Call::CopyInAgent(recipe.to_string(), bytes));
+            if self.script.setup_hang == Some(SetupHang::CopyInAgent) {
+                self.hang_until_destroyed(id);
+                return Err(RuntimeError::new("box destroyed during copy-in"));
+            }
+            return Ok(());
+        }
         if what == CopyIn::Packages {
             let mut bytes = Vec::new();
             archive.read_to_end(&mut bytes).unwrap();
@@ -448,6 +465,7 @@ pub fn request(dir: &TempDir, kvm: KvmProbe) -> RunRequest {
         image: image_request(Arc::new(FakeVerifier::accepting())),
         toolchains: no_toolchains(),
         packages: None,
+        agent: None,
     }
 }
 
@@ -588,6 +606,75 @@ impl Supply {
     /// How often the run fetched a bundle.
     pub fn fetched(&self) -> usize {
         self.fetcher.dirs.lock().unwrap().len()
+    }
+}
+
+/// Stands for the gzip tar archive of [`TEST_AGENT`]; the fake runtime does not unpack it.
+pub const AGENT_ARCHIVE: &[u8] = b"the archive of the test agent";
+/// The agent of the L1 tests. `sha256sum` made its checksum of [`AGENT_ARCHIVE`].
+pub const TEST_AGENT: AgentRecipe = AgentRecipe::for_tests(RecipeFields {
+    name: "test-agent",
+    version: "1.2.3",
+    address: "https://agents.example.org/test-agent-{version}.tgz",
+    sha256: "45666be77a5f59ae19a7ce6007d0fc79991f68c0428f791b5066f6766cbdd090",
+    size: 29,
+    program: "package/agent",
+    command: "test-agent",
+    args: &["--print"],
+    env: &[("NO_UPDATE", "1")],
+    settings: RootFile {
+        path: "/etc/test-agent/settings.json",
+        content: "{}",
+    },
+    profile: "llm-anthropic",
+});
+
+/// Serves the same bytes for every address and notes who asked.
+#[derive(Debug)]
+pub struct FakeDownload {
+    pub served: Vec<u8>,
+    pub error: Option<String>,
+    pub urls: Mutex<Vec<String>>,
+}
+
+impl FakeDownload {
+    pub fn of(served: &[u8]) -> Arc<Self> {
+        Arc::new(Self {
+            served: served.to_vec(),
+            error: None,
+            urls: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub fn failing(served: &[u8], error: &str) -> Arc<Self> {
+        Arc::new(Self {
+            served: served.to_vec(),
+            error: Some(error.to_owned()),
+            urls: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub fn urls(&self) -> Vec<String> {
+        self.urls.lock().unwrap().clone()
+    }
+}
+
+impl AgentFetcher for FakeDownload {
+    fn fetch(&self, url: &str, _size: u64, mut out: std::fs::File) -> Result<(), DownloadError> {
+        use std::io::Write;
+        self.urls.lock().unwrap().push(url.to_owned());
+        out.write_all(&self.served).unwrap();
+        self.error
+            .clone()
+            .map_or(Ok(()), |e| Err(DownloadError::new(e)))
+    }
+}
+
+/// [`TEST_AGENT`], downloaded with `fetcher`.
+pub fn test_agent(fetcher: Arc<FakeDownload>) -> AgentBundle {
+    AgentBundle {
+        recipe: TEST_AGENT,
+        fetcher,
     }
 }
 

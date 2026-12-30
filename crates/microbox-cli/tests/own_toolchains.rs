@@ -1,6 +1,7 @@
 //! L1: a company adds its own toolchains by building its own microbox (ADR-0016), so a run of a
 //! finished one still has no way to bring a bundle (INV-04). A project policy is covered by
-//! `crates/microbox/tests/toolchains.rs`; here are the command line and the environment.
+//! `crates/microbox/tests/toolchains.rs`; here are the command line and the environment. The same
+//! holds for agent bundles, which are compiled in (INV-06, ADR-0017).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -13,7 +14,7 @@ fn no_option_names_a_bundle_a_list_of_bundles_or_a_signer() {
     // Every option that the command line knows. `--toolchain` takes a name and an exact version,
     // no image (`cli.rs`). `--store` takes a directory, whose bundles pass the same checks against
     // the pins of this build (`image_store.rs`). A new option belongs here only if it cannot bring
-    // a toolchain into a box.
+    // a toolchain into a box, nor say what an agent bundle is or where it comes from (INV-06).
     let sources = sources();
     let options: BTreeSet<&str> = sources
         .iter()
@@ -83,7 +84,8 @@ fn the_environment_has_no_say_in_which_bundles_are_allowed() {
     // Every place that reads the environment, when microbox runs or when it is built: whether this
     // is CI, the state directory, what a child process keeps, where the lock for signature checks
     // lies, and the snapshot in which policy secrets are looked up (`env`, and `vars` inside it).
-    // A new one belongs here only if it cannot bring a toolchain into a box.
+    // A new one belongs here only if it cannot bring a toolchain into a box, nor say what an agent
+    // bundle is or where it comes from (INV-06).
     let calls = [
         "env::var",
         "env::{",
@@ -129,4 +131,57 @@ fn the_environment_has_no_say_in_which_bundles_are_allowed() {
             "microbox/src/secrets/env.rs: self.vars.remove(name)",
         ]
     );
+}
+
+#[test]
+fn no_build_of_microbox_can_have_a_recipe_that_is_not_compiled_in() {
+    // INV-06: only the module of the recipes can make one, and nobody can change one; the compiler
+    // says so (the examples of `microbox::AgentRecipe`). Tests make their own with the feature
+    // `test-recipes`. Nothing but dev-dependencies, which no build of the CLI has, may name it.
+    fn mentions(value: &toml::Value, at: &str, found: &mut Vec<String>) {
+        match value {
+            toml::Value::String(text) if text.contains(FEATURE) => found.push(at.to_owned()),
+            toml::Value::Array(values) => {
+                for value in values {
+                    mentions(value, at, found);
+                }
+            }
+            toml::Value::Table(table) => {
+                for (key, value) in table {
+                    let at = format!("{at} {key}");
+                    if key == FEATURE {
+                        found.push(at.clone());
+                    }
+                    if key != "dev-dependencies" {
+                        mentions(value, &at, found);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    const FEATURE: &str = "test-recipes";
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut manifests = vec![crates.join("../Cargo.toml")];
+    for entry in fs::read_dir(&crates).unwrap() {
+        manifests.extend(Some(entry.unwrap().path().join("Cargo.toml")).filter(|m| m.is_file()));
+    }
+    assert!(manifests.len() >= 4, "{manifests:?}");
+    let mut found = Vec::new();
+    for manifest in manifests {
+        let text = fs::read_to_string(&manifest).unwrap();
+        let value = toml::Value::Table(text.parse().unwrap());
+        let name = manifest.strip_prefix(&crates).unwrap();
+        mentions(&value, name.to_str().unwrap(), &mut found);
+    }
+    // Where it is defined.
+    assert_eq!(found, ["microbox/Cargo.toml features test-recipes"]);
+    // And the function that makes them exists only with it.
+    let code = fs::read_to_string(crates.join("microbox/src/agent.rs")).unwrap();
+    let lines: Vec<&str> = code.lines().map(str::trim).collect();
+    let made: Vec<usize> = (0..lines.len())
+        .filter(|&at| lines[at].contains("fn for_tests"))
+        .collect();
+    assert_eq!(made.len(), 1);
+    assert_eq!(lines[made[0] - 1], "#[cfg(feature = \"test-recipes\")]");
 }

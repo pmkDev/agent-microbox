@@ -75,6 +75,7 @@ fn the_workspace_is_copied_in_after_start_and_the_patch_collected_before_destroy
                 Call::LoginState => "login_state",
                 Call::CopyIn => "copy_in",
                 Call::CopyInToolchain(..) => "copy_in toolchain",
+                Call::CopyInAgent(..) => "copy_in agent",
                 Call::Exec(_) => "exec",
                 Call::CollectPatch { .. } => "collect_patch",
                 Call::RuntimeLog => "runtime_log",

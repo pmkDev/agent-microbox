@@ -5,7 +5,7 @@
 //! in its environment and a fake `git` first on `PATH`. The probe performs a full run against the
 //! fake runtime: git reads the project policy and builds the workspace, a `pre-start` and an
 //! `on-violation` hook run, `stty` hides the KeePassXC password prompt, `keepassxc-cli` reads an
-//! entry, `cosign` verifies the image. Every one of these children dumps its environment; the outer test asserts that none of the dumps holds the value.
+//! entry, `cosign` verifies the image, `curl` downloads the agent bundle. Every one of these children dumps its environment; the outer test asserts that none of the dumps holds the value.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -16,12 +16,13 @@ use std::process::Command;
 use std::sync::Arc;
 
 use microbox::{
-    AgentCommand, BaseCommit, CosignVerifier, ExitCode, HostEnv, ImageChoice, ImageRequest,
-    Keepassxc, KeepassxcUnlock, Limits, PolicyRequest, RunRequest, SecretProviders,
-    SecretViolation, WorkspaceRequest, run,
+    AgentBundle, AgentCommand, BaseCommit, CosignVerifier, CurlFetcher, ExitCode, HostEnv,
+    ImageChoice, ImageRequest, Keepassxc, KeepassxcUnlock, Limits, PolicyRequest, RunRequest,
+    SecretProviders, SecretViolation, WorkspaceRequest, run,
 };
 use support::{
-    FakeRuntime, Script, TempDir, base_commit_with_policy, kvm_present, pinned_images, script,
+    AGENT_ARCHIVE, FakeRuntime, Script, TEST_AGENT, TempDir, base_commit_with_policy, kvm_present,
+    pinned_images, script,
 };
 
 const DUMMY: &str = "dummy-secret-0000";
@@ -104,6 +105,14 @@ on_violation = [{{ command = ["{}"] }}]
             cosign_report.display()
         ),
     );
+    write_executable(
+        &dir.path().join("curl"),
+        &format!(
+            "#!/bin/sh\n{}\nprintf '{}'\n",
+            dump("curl.env"),
+            std::str::from_utf8(AGENT_ARCHIVE).unwrap()
+        ),
+    );
     let path = format!(
         "{}:{}",
         bin.display(),
@@ -125,6 +134,7 @@ on_violation = [{{ command = ["{}"] }}]
         "on-violation.env",
         "keepassxc.env",
         "cosign.env",
+        "curl.env",
         "stty.env",
     ] {
         let text = std::fs::read_to_string(dumps.join(name))
@@ -197,6 +207,10 @@ fn probe(dir: &Path) {
         },
         toolchains: support::no_toolchains(),
         packages: None,
+        agent: Some(AgentBundle {
+            recipe: TEST_AGENT,
+            fetcher: Arc::new(CurlFetcher::with_program(dir.join("curl"))),
+        }),
     };
 
     let outcome = run(request, &runtime);

@@ -150,6 +150,8 @@ fn run_command(args: RunArgs) -> ExitCode {
         image,
         toolchains,
         packages: args.packages,
+        // Nothing on the command line of `run` asks for an agent bundle (INV-06).
+        agent: None,
     };
     let outcome = run(request, &runtime);
     if args.json {
