@@ -314,6 +314,10 @@ Test 'in a virtual machine it says before the first question what the host must 
             if ($script:said.IndexOf($hint) -gt $script:said.IndexOf('Do it now?')) { throw "after the question: $hint" }
         }
     }
+    # What the host calls itself cannot change what the terminal shows.
+    $machine.Windows.Model = "QEMU $([char] 0x202e)$([char] 27)[2J$([char] 7)"
+    Start-It $machine
+    Assert-Said '(QEMU ??[2J?)'
     # Its processor can also say that virtualization is on. That is the word of the host.
     $machine.Windows.Firmware = $true
     Start-It $machine
@@ -903,6 +907,23 @@ Test 'it finds out that nobody can answer' {
     }
 }
 
+Test 'it finds out that a policy restricts PowerShell, and does nothing' {
+    $restricted = [PowerShell]::Create()
+    $restricted.Runspace.SessionStateProxy.LanguageMode = 'ConstrainedLanguage'
+    $null = $restricted.AddScript($source).Invoke()
+    $script:said = "$($restricted.Streams.Information)"
+    $restricted.Dispose()
+    Assert-Said 'microbox: it cannot go on: a policy of this machine restricts PowerShell', 'Nothing was changed.'
+}
+
+Test 'it finds out that it runs in a window that is not a console, such as the one of the ISE' {
+    $other = [PowerShell]::Create()
+    $null = $other.AddScript($source.Substring(0, $source.Length - $start.Length) + "`n(Get-SessionFact).Window")
+    $found = $other.Invoke()
+    $other.Dispose()
+    Assert-Equal $found 'Default Host'
+}
+
 Test 'it hands over no argument that Windows would take apart' {
     foreach ($argument in 'a "b"', 'a\') {
         $refused = $false
@@ -917,6 +938,18 @@ Test 'it gives back the exit code of a program that the user sees' {
 }
 
 if ($onWindows) {
+    Test 'a 32-bit PowerShell says so and changes nothing' {
+        $begin = New-Object Diagnostics.ProcessStartInfo (Join-Path $env:SystemRoot 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe'),
+            "-NoProfile -ExecutionPolicy Bypass -File `"$file`""
+        $begin.UseShellExecute = $false
+        $begin.RedirectStandardOutput = $true
+        # The path to the modules of PowerShell 7 is no use to it.
+        $begin.EnvironmentVariables.Remove('PSModulePath')
+        $child = [Diagnostics.Process]::Start($begin)
+        $script:said = $child.StandardOutput.ReadToEnd()
+        $child.WaitForExit()
+        Assert-Said 'microbox: it cannot go on: this is a 32-bit PowerShell', 'Nothing was changed.'
+    }
     # Whatever this machine is. On GitHub's runner: a Windows Server in a virtual machine.
     Test 'it finds out what this Windows is' {
         $windows = Get-WindowsFact
