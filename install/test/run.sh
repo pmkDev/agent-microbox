@@ -1,0 +1,312 @@
+#!/usr/bin/env bash
+# Runs install.sh in a fresh Ubuntu 24.04 as a user does, piped from its address into `sh`
+# (ticket #143). It needs Docker, OpenSSL, curl, jq and network, and leaves only Docker images.
+#
+#   run.sh built <microbox>   install.sh as a release of this checkout would have it, with this
+#                             program. Such a program has no signature of the release workflow, so a
+#                             stand-in for cosign accepts it. What the real one refuses is tested
+#                             here too, with a signature that somebody else made.
+#   run.sh released <dir>     the files of a release, install.sh included, with nothing replaced
+#
+# install.sh has no option and no variable that points it to another server, because whoever
+# could set it could bring other programs. So here the network lies, not the script: the
+# container sits in a network without a way out, where `github.com` is a server of this test, and
+# it trusts the certificate authority that this test makes for itself and throws away. Doing that
+# to a user takes root on the user's machine.
+#
+# DOWNLOADS may name a directory that keeps the runtime and cosign for the next time. install.sh
+# checks them anyway.
+set -euo pipefail
+
+usage() {
+  sed -n '2,/^set /{s/^# \{0,1\}//;/^set /d;p}' "$0" >&2
+  exit 2
+}
+[ "$#" -eq 2 ] || usage
+mode="$1"
+given="$(realpath "$2")"
+cd "$(dirname "$0")/../.."
+
+work="$(mktemp -d)"
+name="microbox-install-test-$$"
+image=microbox-install-test
+clean_up() {
+  docker rm --force "$name-server" "$name" > /dev/null 2>&1 || true
+  docker network rm "$name" > /dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap clean_up EXIT
+
+scenario() { printf '\n== %s\n' "$1"; }
+fail() {
+  printf 'FAILED: %s\n' "$1" >&2
+  exit 1
+}
+
+# --- What github.com serves -------------------------------------------------------------------
+
+pin() { sed -n "s/^$1=\"\(.*\)\"\$/\1/p" install/install.sh; }
+cosign_version="$(pin cosign_version)"
+runtime_version="$(pin runtime_version)"
+cosign_file="sigstore/cosign/releases/download/$cosign_version/cosign-linux-amd64"
+runtime_file="superradcompany/microsandbox/releases/download/v$runtime_version/microsandbox-linux-x86_64.tar.gz"
+latest=pmkDev/agent-microbox/releases/latest/download/install.sh
+
+downloads="${DOWNLOADS:-$work/downloads}"
+# get <path at github.com>
+get() {
+  local file="$downloads/${1##*/}"
+  if [ ! -s "$file" ]; then
+    curl --fail --silent --show-error --location --retry 3 --output "$file.part" "https://github.com/$1"
+    mv "$file.part" "$file"
+  fi
+}
+mkdir -p "$downloads" "$work/dist"
+get "$runtime_file"
+get "$cosign_file"
+get "$cosign_file.sigstore.json"
+
+# github <dir> <directory with the files of a release> <cosign>: what github.com has.
+github() {
+  local version
+  version="$(sed -n "s/^version='\(.*\)'\$/\1/p" "$2/install.sh")"
+  mkdir -p "$1/${cosign_file%/*}" "$1/${runtime_file%/*}" "$1/${latest%/*}" \
+    "$1/pmkDev/agent-microbox/releases/download/v$version"
+  cp "$2/install.sh" "$1/$latest"
+  # Links where possible, because the files are big. None of them is changed in its place.
+  cp -l "$2/microbox" "$2/microbox.sigstore.json" "$1/pmkDev/agent-microbox/releases/download/v$version/"
+  cp -lL "$3" "$1/$cosign_file" 2> /dev/null || cp "$3" "$1/$cosign_file"
+  cp -lL "$downloads/${runtime_file##*/}" "$1/$runtime_file" 2> /dev/null ||
+    cp "$downloads/${runtime_file##*/}" "$1/$runtime_file"
+}
+
+case "$mode" in
+  built)
+    cp "$given" "$work/dist/microbox"
+    chmod 755 "$work/dist/microbox"
+    version="$("$work/dist/microbox" --version)"
+    version="${version#microbox }"
+    echo "no signature: this program is no release" > "$work/dist/microbox.sigstore.json"
+    TAG="v$version" sh .github/scripts/install-script.sh "$work/dist"
+    cosign="$work/cosign"
+    cat > "$cosign" <<'EOF'
+#!/bin/sh
+# Stands in for cosign and accepts everything.
+echo "stand-in for cosign: $1"
+EOF
+    sum="$(sha256sum < "$cosign")"
+    sed -i "s/^cosign_sha256=.*/cosign_sha256=\"${sum%% *}\"/" "$work/dist/install.sh"
+    ;;
+  released)
+    cp "$given/microbox" "$given/microbox.sigstore.json" "$given/install.sh" "$work/dist/"
+    version="$(sed -n "s/^version='\(.*\)'\$/\1/p" "$work/dist/install.sh")"
+    cosign="$downloads/${cosign_file##*/}"
+    ;;
+  *) usage ;;
+esac
+github "$work/github" "$work/dist" "$cosign"
+own="pmkDev/agent-microbox/releases/download/v$version"
+
+# --- The network and the machines --------------------------------------------------------------
+
+mkdir "$work/ca" "$work/tls" "$work/test"
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=install test" \
+  -keyout "$work/ca/ca.key" -out "$work/ca/ca.crt" 2> /dev/null
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=github.com" \
+  -addext "subjectAltName=DNS:github.com" -addext "basicConstraints=critical,CA:FALSE" \
+  -CA "$work/ca/ca.crt" -CAkey "$work/ca/ca.key" \
+  -keyout "$work/tls/server.key" -out "$work/tls/server.crt" 2> /dev/null
+rm "$work/ca/ca.key"
+for system in supported old-glibc no-glibc; do
+  docker build --quiet --file install/test/Dockerfile --target "$system" --tag "$image:$system" \
+    "$work/ca" > /dev/null
+done
+docker network create --internal "$name" > /dev/null
+
+# serve <dir>: from now on this is github.com.
+serve() {
+  docker rm --force "$name-server" > /dev/null 2>&1 || true
+  docker run --detach --name "$name-server" --network "$name" --network-alias github.com \
+    --volume "$1:/srv:ro" --volume "$work/tls:/tls:ro" --workdir /srv "$image:supported" \
+    openssl s_server -quiet -accept 443 -cert /tls/server.crt -key /tls/server.key -WWW > /dev/null
+  # Any answer will do: the server is up.
+  docker run --rm --network "$name" "$image:supported" \
+    curl --silent --retry 20 --retry-delay 1 --retry-all-errors --output /dev/null https://github.com/
+}
+
+# A fresh machine, on which `as_user` runs what stands on its standard input.
+machine() {
+  docker rm --force "$name" > /dev/null 2>&1 || true
+  docker run --detach --init --name "$name" --network "$name" --volume "$work/test:/test:ro" \
+    "$image:supported" sleep infinity > /dev/null
+}
+as_user() {
+  docker exec --interactive --user user --workdir /home/user --env HOME=/home/user \
+    --env "VERSION=$version" --env "RUNTIME_VERSION=$runtime_version" "$name" \
+    bash -euo pipefail -c "$(cat "$work/test/functions.sh"; cat)"
+}
+
+# What the documents tell users to type, both ways.
+documented() {
+  awk -v section="$1" '
+    /^## / { inside = ($0 == "## " section) }
+    inside && /^```sh$/ { code = 1; next }
+    /^```$/ { code = 0 }
+    code' docs/install.md
+}
+documented "Install" > "$work/test/install"
+documented "Remove microbox" > "$work/test/remove"
+grep -qx "curl -fsSL https://github.com/$latest | sh" "$work/test/install" ||
+  fail "docs/install.md does not install from $latest"
+grep -q 'rm ' "$work/test/remove" || fail "docs/install.md does not say how to remove microbox"
+
+cat > "$work/test/functions.sh" <<'EOF'
+root="$HOME/.local/share/microbox"
+install() { sh /test/install; }
+# refused <text>: the installation fails and says so.
+refused() {
+  if install > /tmp/said 2>&1; then
+    cat /tmp/said
+    echo "FAILED: it was installed"
+    exit 1
+  fi
+  cat /tmp/said
+  grep -qF -- "$1" /tmp/said || { echo "FAILED: expected: $1"; exit 1; }
+  rm /tmp/said
+}
+nothing_installed() {
+  [ ! -e "$HOME/.local/bin/microbox" ]
+  [ -z "$(find "$root" -mindepth 1 ! -name .lock)" ]
+}
+files() { find "$@" -printf '%p %y %m %s %T@ %l\n' | sort; }
+EOF
+
+# --- The scenarios ----------------------------------------------------------------------------
+
+serve "$work/github"
+
+scenario "it installs, a second time changes nothing, and removing it leaves nothing"
+machine
+as_user <<'EOF'
+# All that this user can see; what is only root's is nothing that this user made.
+everything() {
+  { find / -xdev \( -path /proc -o -path /sys -o -path /dev \) -prune -o -print 2> /dev/null || true; } |
+    sort
+}
+touch /tmp/before /tmp/after
+everything > /tmp/before
+install
+# The next login has it on its PATH, as Ubuntu's own profile does it.
+[ "$(bash -lc 'microbox --version')" = "microbox $VERSION" ]
+[ "$("$root/$VERSION/microbox-private/msb" --version)" = "msb $RUNTIME_VERSION" ]
+files "$root" "$HOME/.local/bin" > /tmp/first
+install
+files "$root" "$HOME/.local/bin" | diff /tmp/first -
+rm /tmp/first
+# What runs leave, as docs/install.md lists it. This machine has no KVM to run a box.
+mkdir -p ~/.microbox/mb/x ~/.local/state/microbox/slots /tmp/microbox-worktrees/x
+echo "Removing it:"
+cat /test/remove
+PATH="$HOME/.local/bin:$PATH" sh -eu /test/remove
+everything > /tmp/after
+# Directories that belong to no program, and that were not there on this machine.
+printf '%s\n' ~/.local ~/.local/bin ~/.local/share ~/.local/state | sort > /tmp/shared
+diff <(comm -13 /tmp/before /tmp/after) /tmp/shared
+EOF
+
+scenario "an installation that was killed can be repeated"
+# The server opens the runtime for the download and then waits for somebody to write to it.
+cp -rl "$work/github" "$work/stuck"
+rm "$work/stuck/$runtime_file"
+mkfifo "$work/stuck/$runtime_file"
+serve "$work/stuck"
+machine
+as_user <<'EOF'
+# The pattern does not find itself in the command line of this shell.
+setsid sh /test/install &
+until grep -qsa '[m]icrosandbox-linux' /proc/[0-9]*/cmdline; do sleep 0.1; done
+kill -KILL -- "-$!"
+wait "$!" || true
+[ -n "$(find "$root" -name '.install-*')" ]
+[ ! -e ~/.local/bin/microbox ] && [ ! -e "$root/$VERSION" ]
+EOF
+serve "$work/github"
+as_user <<'EOF'
+install
+[ "$(~/.local/bin/microbox --version)" = "microbox $VERSION" ]
+[ -z "$(find "$root" -name '.install-*')" ]
+EOF
+
+scenario "another microsandbox and another cosign on the machine are neither used nor changed"
+machine
+as_user <<'EOF'
+mkdir -p ~/.microsandbox/bin ~/.microsandbox/sandboxes/theirs ~/other
+echo '{"theirs": true}' > ~/.microsandbox/config.json
+for program in ~/.microsandbox/bin/msb ~/other/msb ~/other/cosign; do
+  printf '#!/bin/sh\ntouch /tmp/started\n' > "$program"
+  chmod 755 "$program"
+done
+export PATH="$HOME/.local/bin:$HOME/other:$PATH"
+files ~/.microsandbox ~/other > /tmp/theirs
+install
+microbox stop --all
+# Without network it cannot fetch an image, but it starts a cosign to try.
+if microbox fetch --image microbox-base --store ~/store; then exit 1; fi
+# Without KVM it starts no box, but it looks at the runtime first or right after.
+if microbox run --task true; then exit 1; fi
+files ~/.microsandbox ~/other | diff /tmp/theirs -
+[ ! -e /tmp/started ]
+EOF
+
+for changed in "$own/microbox" "$own/microbox.sigstore.json" "$cosign_file" "$runtime_file"; do
+  scenario "one byte more in ${changed##*/}: refused"
+  rm -rf "$work/changed"
+  cp -rl "$work/github" "$work/changed"
+  rm "$work/changed/$changed"
+  { cat "$work/github/$changed"; echo; } > "$work/changed/$changed"
+  serve "$work/changed"
+  machine
+  as_user <<EOF
+refused "https://github.com/$changed is not the file that this release was made with"
+nothing_installed
+EOF
+done
+rm -rf "$work/changed" "$work/stuck"
+
+scenario "a genuine signature that somebody else made: refused by the real cosign"
+# cosign itself serves as the program: its makers sign it the same way.
+mkdir "$work/foreign"
+cp "$downloads/cosign-linux-amd64" "$work/foreign/microbox"
+cp "$downloads/cosign-linux-amd64.sigstore.json" "$work/foreign/microbox.sigstore.json"
+TAG="v$version" sh .github/scripts/install-script.sh "$work/foreign"
+github "$work/foreign-github" "$work/foreign" "$downloads/cosign-linux-amd64"
+serve "$work/foreign-github"
+machine
+as_user <<'EOF'
+refused "the signature of microbox is not the one of its release workflow"
+nothing_installed
+EOF
+# The control: only the name of the signer was wrong. With the right one it gets to the next
+# check, where cosign is not microbox.
+sed -i -e 's|--certificate-identity "[^"]*"|--certificate-identity keyless@projectsigstore.iam.gserviceaccount.com|' \
+  -e 's|--certificate-oidc-issuer [^ ]*|--certificate-oidc-issuer https://accounts.google.com|' \
+  "$work/foreign-github/$latest"
+as_user <<'EOF'
+refused "microbox does not start on this system"
+nothing_installed
+EOF
+
+for system in old-glibc no-glibc; do
+  scenario "a system that is not supported ($system): refused, and nothing changes"
+  docker rm --force "$name" > /dev/null
+  if docker run --interactive --name "$name" --network none "$image:$system" sh \
+    < "$work/dist/install.sh" > "$work/said" 2>&1; then
+    fail "it was installed"
+  fi
+  cat "$work/said"
+  grep -qF https://amp-live-demo.philippkoulen.workers.dev "$work/said" || fail "no live demo named"
+  changes="$(docker diff "$name")"
+  [ -z "$changes" ] || fail "it changed: $changes"
+done
+
+printf '\nAll scenarios passed (%s, microbox %s).\n' "$mode" "$version"

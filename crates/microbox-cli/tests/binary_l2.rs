@@ -13,8 +13,9 @@
 //! the base commit after the agent edited it (INV-11), `stop --all` of a running box and of one
 //! that is just ending (INV-41), a run recorded by the process recorder (INV-60), what the agent
 //! may do with Claude Code's managed settings, an image download that breaks off, and runs from
-//! an image store on a host without network (INV-02, INV-04, ADR-0015), and the refusal of a
-//! secret store outside the box (INV-23).
+//! an image store on a host without network (INV-02, INV-04, ADR-0015), the refusal of a
+//! secret store outside the box (INV-23), and a run of an installation with its own copies of the
+//! runtime and `cosign` beside another microsandbox (INV-03, ADR-0018).
 //! Run: `cargo test -p microbox-cli --features l2 --test binary_l2 -- --test-threads=1`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -611,6 +612,100 @@ fn path_with_cosign() -> &'static str {
         );
         format!("{}:{}", cosign.display(), std::env::var("PATH").unwrap())
     })
+}
+
+/// `$1` becomes an installation as `install/install.sh` makes it, with its pinned runtime and the
+/// cosign in `$3`, and the home directory of a user who has another microsandbox and another
+/// cosign, which note that they were started. A shell does it for the reason in
+/// `cosign_download.rs`.
+const OWN_COPIES: &str = r#"
+. /dev/stdin
+own="$1/.local/share/microbox/0/microbox-private"
+mkdir -p "$own" "$1/.microsandbox/bin"
+curl --fail --silent --show-error --location --retry 3 --output "$1/runtime.tar.gz" \
+    "https://github.com/superradcompany/microsandbox/releases/download/v$runtime_version/microsandbox-linux-x86_64.tar.gz"
+echo "$runtime_sha256  $1/runtime.tar.gz" | sha256sum --check --strict
+tar -xzf "$1/runtime.tar.gz" -C "$own" --no-same-owner msb "$runtime_library"
+cp "$2" "$own/../microbox"
+cp "$3" "$own/cosign"
+chmod -R go-w "$own/.."
+echo '{"theirs": true}' > "$1/.microsandbox/config.json"
+for program in msb cosign; do
+    printf '#!/bin/sh\ntouch "%s/started"\nexit 1\n' "$1" > "$1/.microsandbox/bin/$program"
+    chmod +x "$1/.microsandbox/bin/$program"
+done
+"#;
+
+/// INV-03 with an installation's own copies: a real box boots with them, its files are below
+/// `~/.microbox`, and what the user has of another microsandbox is neither started nor changed.
+#[test]
+fn an_installation_runs_a_box_with_its_own_copies_beside_another_microsandbox() {
+    // Short, because the runtime's sockets are below it.
+    let dir = Dir(PathBuf::from(format!("/tmp/mbx{}", std::process::id())));
+    let home = dir.0.clone();
+    std::fs::create_dir(&home).unwrap();
+    path_with_cosign();
+    let cosign = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cosign-v3.1.7/real");
+    let pins: String = std::fs::read_to_string("../../install/install.sh")
+        .unwrap()
+        .lines()
+        .filter(|line| line.starts_with("runtime_"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let pins_file = home.join("pins");
+    std::fs::write(&pins_file, pins).unwrap();
+    let made = Command::new("sh")
+        .args(["-euc", OWN_COPIES, "sh"])
+        .args([
+            home.as_path(),
+            Path::new(env!("CARGO_BIN_EXE_microbox")),
+            &cosign,
+        ])
+        .stdin(std::fs::File::open(&pins_file).unwrap())
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let theirs = || {
+        let listed = Command::new("find")
+            .arg(home.join(".microsandbox"))
+            .args(["-printf", "%p %m %s %T@\n"])
+            .output()
+            .unwrap();
+        String::from_utf8(listed.stdout).unwrap()
+    };
+    let before = theirs();
+
+    require_kvm();
+    let repo = repo(&dir, &[]);
+    let other = home.join(".microsandbox/bin");
+    let mut command = Command::new(home.join(".local/share/microbox/0/microbox"));
+    command
+        .current_dir(&repo)
+        .args(["run", "--json", "--image", IMAGE])
+        .args(["--task", "echo changed > README.md"])
+        .arg("--events-dir")
+        .arg(dir.events())
+        .arg("--state-dir")
+        .arg(dir.state())
+        .env("HOME", &home)
+        .env(
+            "PATH",
+            format!("{}:{}", other.display(), std::env::var("PATH").unwrap()),
+        );
+    let output = report(&["with its own copies"], command.output().unwrap());
+
+    let summary = summary(&output, (0, "succeeded"));
+    let patch = std::fs::read_to_string(summary["patch_file"].as_str().unwrap()).unwrap();
+    assert!(patch.contains("+changed"), "{patch}");
+    assert!(
+        !home.join("started").exists(),
+        "another program was started"
+    );
+    assert_eq!(theirs(), before);
+    // The box was here, and nothing of it is left (INV-23).
+    assert!(home.join(".microbox").is_dir());
+    let boxes = std::fs::read_dir(home.join(".microbox/mb")).map_or(0, Iterator::count);
+    assert_eq!(boxes, 0);
 }
 
 /// `microbox fetch` of [`IMAGE`] and [`PYTHON`] into `store`: what it did with each.

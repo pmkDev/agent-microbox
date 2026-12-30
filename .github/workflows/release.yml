@@ -3,8 +3,9 @@
 # ghcr.io/pmkdev/microbox-cli (FROM scratch, the binary and the licences of the
 # crates in it), push it, attach SBOM and provenance attestations, sign it keyless
 # with cosign (GitHub OIDC), and publish a GitHub release. The release holds the
-# same binary as a download, with its SHA-256 and its own keyless signature, and
-# its notes start with release-notes/<tag>.md (.github/scripts/release-notes.sh).
+# same binary as a download, with its SHA-256 and its own keyless signature,
+# install.sh, which holds the checksums of exactly these files (docs/install.md), and
+# notes that start with release-notes/<tag>.md (.github/scripts/release-notes.sh).
 #
 # Consumers verify the signature identity of this workflow on the release tag, for
 # the image and for the binary:
@@ -12,14 +13,15 @@
 # issued by https://token.actions.githubusercontent.com.
 #
 # Manual dispatch is a dry run on any ref: it builds and checks the binary, the image,
-# the checksum and the notes, and pushes, attests, signs and releases nothing. A keyless
+# the checksum, the installation and the notes, and pushes, attests, signs and releases nothing. A keyless
 # signature cannot be made without an entry in Sigstore's public transparency log, so a
 # dry run does not sign.
 #
 # The binary is compiled in `build`, which has read access only: third-party
 # build scripts never run in a job that can mint an OIDC token or write packages.
 # `publish` packages and signs the exact bytes (sha256 checked) and is the only job
-# with id-token, packages and attestations write access; `release` is the only job
+# with id-token, packages and attestations write access; `installation` installs what
+# `publish` signed, in a container, with read access only; `release` is the only job
 # with contents write access.
 name: release
 
@@ -178,6 +180,11 @@ jobs:
             cat "$RUNNER_TEMP/notes.md"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Everything about the installation that needs no signature of a release, before anything
+      # is published.
+      - name: Install this program in a fresh Ubuntu
+        run: install/test/run.sh built dist/microbox
+
       - name: Keep the binary, its checksum, the licences and the SBOM for publish
         if: steps.version.outputs.release == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -245,6 +252,9 @@ jobs:
           sudo unshare --net -- "$(command -v cosign)" verify-blob \
             --trusted-root "$HOME/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json" \
             "${verify[@]}" dist/microbox
+
+      - name: Write install.sh with the checksums of the program and its signature
+        run: sh .github/scripts/install-script.sh dist
 
       - name: Log in to GHCR
         env:
@@ -331,6 +341,7 @@ jobs:
         with:
           name: release
           path: |
+            dist/install.sh
             dist/microbox
             dist/microbox.sha256
             dist/microbox.sigstore.json
@@ -339,12 +350,33 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The GitHub release for the tag: the program, its checksum and signature, the licences, and
+  # What users will do, with exactly the files they will get: the real cosign checks the real
+  # signature in a fresh Ubuntu. If it fails, there is no release.
+  installation:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+
+      - name: Install the release in a fresh Ubuntu
+        run: install/test/run.sh released dist
+
+  # The GitHub release for the tag: install.sh, the program, its checksum and signature, the licences, and
   # the notes of `publish`. The only job with contents write access; of the repository's code it
   # runs only .github/scripts/release.sh. The release is a draft until every file it offers was
   # compared with the one made here. The job can run again after a failure.
   release:
-    needs: [build, publish]
+    needs: [build, publish, installation]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

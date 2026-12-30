@@ -159,6 +159,13 @@ fn the_image_part_stays_as_the_platform_knows_it() {
 }
 
 #[test]
+fn the_notes_install_this_version_in_one_line() {
+    let commands = commands(&notes_for(WRITTEN));
+    let line = "curl -fsSL https://github.com/pmkDev/agent-microbox/releases/download/v9.9.9/install.sh | sh";
+    assert!(commands.iter().any(|c| c == line), "{commands:#?}");
+}
+
+#[test]
 fn the_notes_say_how_to_verify_the_program_with_and_without_network() {
     let notes = notes_for(WRITTEN);
     let commands = commands(&notes);
