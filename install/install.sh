@@ -24,6 +24,9 @@ runtime_library="libkrunfw.so.5.6.1"
 cosign_version="v3.1.7"
 cosign_sha256="51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe"
 
+# In bytes. It follows from the paths of the runtime (LONGEST_BOXES_DIR in the adapter).
+home_limit=36
+
 # The keys that Sigstore signs with, so that the signature is checked without network and without
 # asking anybody but this script.
 trusted_root() {
@@ -70,7 +73,7 @@ check_system() {
 
 # Everything that can stop the installation and is known before it changes anything.
 check_user() {
-  for tool in curl find flock gzip sha256sum tar; do
+  for tool in curl find flock gzip sha256sum tar wc; do
     command -v "$tool" > /dev/null ||
       stop "it needs the program \`$tool\`, which is not here. Nothing was changed."
   done
@@ -78,6 +81,11 @@ check_user() {
     /*) [ -d "$HOME" ] || stop "HOME is no directory: $HOME" ;;
     *) stop "HOME is not an absolute path" ;;
   esac
+  # microbox keeps its boxes in ~/.microbox, and the runtime makes sockets below that. Linux
+  # allows 107 bytes for the path of a socket; microbox itself has the same limit.
+  length="$(($(printf '%s' "$HOME" | wc -c)))"
+  [ "$length" -le "$home_limit" ] ||
+    stop "your home directory has too long a path: $HOME has $length bytes, and microbox can start boxes only below one of at most $home_limit bytes. Nothing was changed."
   root="$HOME/.local/share/microbox"
   bin="$HOME/.local/bin"
   link="$bin/microbox"

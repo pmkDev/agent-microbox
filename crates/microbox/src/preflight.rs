@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::runtime::SandboxRuntime;
+
 /// The microsandbox version this CLI is built and tested against (ADR-0002).
 pub const PINNED_RUNTIME_VERSION: &str = "0.8.7";
 
@@ -55,15 +57,17 @@ pub enum PreflightError {
     RuntimeVersionMismatch { found: String, pinned: String },
     #[error("cannot determine the microsandbox runtime version: {reason}")]
     RuntimeUnavailable { reason: String },
+    #[error("{reason}")]
+    HostUnfit { reason: String },
 }
 
 /// Runs every preflight check. The first failing check wins.
-pub(crate) fn check(
-    kvm: &KvmProbe,
-    runtime_version: impl FnOnce() -> Result<String, String>,
-) -> Result<(), PreflightError> {
+pub(crate) fn check(kvm: &KvmProbe, runtime: &dyn SandboxRuntime) -> Result<(), PreflightError> {
     check_kvm(kvm)?;
-    check_runtime_version(runtime_version)
+    check_runtime_version(runtime)?;
+    runtime.check_host().map_err(|e| PreflightError::HostUnfit {
+        reason: e.to_string(),
+    })
 }
 
 /// KVM is usable when the device exists and can be opened read-write, as the runtime will.
@@ -85,11 +89,12 @@ fn check_kvm(probe: &KvmProbe) -> Result<(), PreflightError> {
         })
 }
 
-fn check_runtime_version(
-    runtime_version: impl FnOnce() -> Result<String, String>,
-) -> Result<(), PreflightError> {
-    let found =
-        runtime_version().map_err(|reason| PreflightError::RuntimeUnavailable { reason })?;
+fn check_runtime_version(runtime: &dyn SandboxRuntime) -> Result<(), PreflightError> {
+    let found = runtime
+        .version()
+        .map_err(|e| PreflightError::RuntimeUnavailable {
+            reason: e.to_string(),
+        })?;
     if found.trim() == PINNED_RUNTIME_VERSION {
         Ok(())
     } else {

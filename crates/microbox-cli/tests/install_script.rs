@@ -155,10 +155,17 @@ impl Host {
 
     /// `curl ... | sh`, with `script` as what arrived.
     fn pipe(&self, script: &[u8], path: &str) -> Output {
+        self.pipe_at(script, path, &self.path("home"))
+    }
+
+    /// The same for a user with this home directory.
+    fn pipe_at(&self, script: &[u8], path: &str, home: &Path) -> Output {
         let mut shell = Command::new("sh")
             .env_clear()
             .env("PATH", path)
-            .env("HOME", self.path("home"))
+            .env("HOME", home)
+            // One in which a character can have more than one byte.
+            .env("LC_ALL", "C.UTF-8")
             .env("HOST", self.path(""))
             .env("REAL", "/usr/bin")
             // It must not reach cosign.
@@ -502,12 +509,43 @@ fn an_unsupported_system_is_refused_before_anything_changes() {
     }
 }
 
+/// The runtime's sockets are below it. The adapter has the same limit (`private_runtime`).
+#[test]
+fn a_home_directory_that_is_too_long_for_a_box_is_refused_before_anything_changes() {
+    let host = Host::new();
+    let script = fs::read(host.path("install.sh")).unwrap();
+    for (bytes, letter, fits) in [
+        (37, "m", false),
+        (90, "m", false),
+        (37, "ä", false),
+        (36, "m", true),
+    ] {
+        let mut home = host.path("").display().to_string();
+        while home.len() < bytes {
+            home.push_str(letter);
+        }
+        fs::create_dir(&home).unwrap();
+
+        let done = host.pipe_at(&script, &host.dir.search_path(), Path::new(&home));
+
+        if fits {
+            assert_done(&done);
+            continue;
+        }
+        assert_stopped(&done, "at most 36 bytes");
+        assert_stopped(&done, &home);
+        assert_stopped(&done, "Nothing was changed");
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
+        assert_eq!(host.addresses(), Vec::<String>::new());
+        fs::remove_dir(&home).unwrap();
+    }
+}
+
 #[test]
 fn a_missing_tool_is_named_before_anything_changes() {
     let host = Host::new();
     // A `PATH` with everything the script needs but one program.
-    let tools =
-        "cat chmod cp env find flock grep gzip id ln mkdir mktemp mv readlink rm sh sha256sum tar";
+    let tools = "cat chmod cp env find flock grep gzip id ln mkdir mktemp mv readlink rm sh sha256sum tar wc";
     for tool in tools.split_whitespace() {
         let real = PathBuf::from("/usr/bin").join(tool);
         fs::create_dir_all(host.path("few")).unwrap();

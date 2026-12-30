@@ -112,7 +112,7 @@ fn stop_all_reports_the_box_of_another_microbox_and_does_not_forget_it() {
     with_private_copies(&host);
     let theirs = host.path("home/.microsandbox/mb/0123456789abcdef");
     fs::create_dir_all(&theirs).unwrap();
-    let own = host.path("home/.microbox/mb/fedcba9876543210");
+    let own = host.path("home/.microbox/fedcba9876543210");
     let records = [
         (
             "live",

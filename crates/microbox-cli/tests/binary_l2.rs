@@ -640,8 +640,12 @@ done
 /// `~/.microbox`, and what the user has of another microsandbox is neither started nor changed.
 #[test]
 fn an_installation_runs_a_box_with_its_own_copies_beside_another_microsandbox() {
-    // Short, because the runtime's sockets are below it.
-    let dir = Dir(PathBuf::from(format!("/tmp/mbx{}", std::process::id())));
+    // The longest home directory that `install.sh` accepts: the runtime's sockets are below it.
+    let dir = Dir(PathBuf::from(format!(
+        "/tmp/mbx-{:0>27}",
+        std::process::id()
+    )));
+    assert_eq!(dir.0.as_os_str().len(), 36);
     let home = dir.0.clone();
     std::fs::create_dir(&home).unwrap();
     path_with_cosign();
@@ -702,10 +706,12 @@ fn an_installation_runs_a_box_with_its_own_copies_beside_another_microsandbox() 
         "another program was started"
     );
     assert_eq!(theirs(), before);
-    // The box was here, and nothing of it is left (INV-23).
-    assert!(home.join(".microbox").is_dir());
-    let boxes = std::fs::read_dir(home.join(".microbox/mb")).map_or(0, Iterator::count);
-    assert_eq!(boxes, 0);
+    // The box was here, and nothing of it is left (INV-23) but the image cache.
+    let left: Vec<_> = std::fs::read_dir(home.join(".microbox"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["cache"]);
 }
 
 /// `microbox fetch` of [`IMAGE`] and [`PYTHON`] into `store`: what it did with each.

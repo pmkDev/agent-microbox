@@ -13,7 +13,8 @@ The address is the one of the newest release. The script of a release installs t
 You need:
 
 - Linux on x86_64 with glibc 2.39 or newer, for example Ubuntu 24.04, also in WSL2. On another system the script says why it stops, and changes nothing. The [live demo](https://amp-live-demo.philippkoulen.workers.dev) runs in a browser.
-- `curl`, `tar`, `gzip`, `find`, `flock` and `sha256sum`. Ubuntu has them; its small container images lack `curl`.
+- `curl`, `tar`, `gzip`, `find`, `flock`, `sha256sum` and `wc`. Ubuntu has them; its small container images lack `curl`.
+- A home directory whose path has at most 36 bytes, as in `/home/maximilian.mustermann` (27): the runtime makes sockets below it, and Linux allows only short paths for these.
 - About 270 MB to download and 330 MB on disk, much of it `cosign`.
 
 The installation does not need KVM or `git`, but a box does: without KVM `microbox` starts none ([ADR-0007](adr/0007-no-kvm-no-box.md)).

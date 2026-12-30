@@ -36,7 +36,7 @@ use oci_client::errors::OciDistributionError;
 use tokio::sync::watch;
 
 use crate::guest::{
-    self, GuestCommand, RUNTIME_LOG_LEVEL, abandoned_boxes, agent_command,
+    self, GuestCommand, LONGEST_BOXES_DIR, RUNTIME_LOG_LEVEL, abandoned_boxes, agent_command,
     agent_command_with_toolchains, box_home, box_lock, box_name, collect_patch_command,
     copy_in_command, login_state_command, new_box_name, parse_login_state, runtime_log_path,
 };
@@ -168,8 +168,8 @@ impl MicrosandboxRuntime {
     }
 
     /// As [`MicrosandboxRuntime::new`], but with microbox's own copy of the runtime (ADR-0018):
-    /// the program `msb` with its library beside it, and everything that belongs to boxes below
-    /// `home`. Another microsandbox on the host is neither used nor changed.
+    /// the program `msb` with its library beside it, and everything that belongs to boxes in
+    /// `home`: each box in a directory of its own, the image cache and the runtime's settings. Another microsandbox on the host is neither used nor changed.
     ///
     /// `msb` is an absolute path without links. One process can use only one copy.
     pub fn with_private_copy(msb: PathBuf, home: PathBuf) -> Result<Self, RuntimeError> {
@@ -214,7 +214,7 @@ impl MicrosandboxRuntime {
 
     /// The runtime home of box `name`.
     fn home_of(&self, name: &str) -> Result<PathBuf, RuntimeError> {
-        Ok(box_home(&self.installation.home()?, name))
+        Ok(box_home(&self.installation.boxes()?, name))
     }
 
     /// Runs `script` with `/bin/sh -c` as the image's start user (root), **without** the
@@ -321,12 +321,42 @@ impl RuntimeInstallation {
         }
     }
 
-    /// Every box home and the shared image cache lie below it.
-    fn home(&self) -> Result<PathBuf, RuntimeError> {
+    /// The directory of all box homes.
+    fn boxes(&self) -> Result<PathBuf, RuntimeError> {
         match &self.source {
-            RuntimeSource::Host => Ok(host_config()?.home()),
+            // Away from what belongs to microsandbox itself.
+            RuntimeSource::Host => Ok(host_config()?.home().join("mb")),
             RuntimeSource::Private { home, .. } => Ok(home.clone()),
         }
+    }
+
+    /// Refuses a directory whose boxes could not start. The runtime would refuse each of them,
+    /// but only when everything is downloaded, and with advice that is wrong for private copies.
+    fn check_length(&self) -> Result<(), RuntimeError> {
+        let boxes = self.boxes()?;
+        let too_much = boxes.as_os_str().len().saturating_sub(LONGEST_BOXES_DIR);
+        if too_much == 0 {
+            return Ok(());
+        }
+        let (what, place) = match &self.source {
+            RuntimeSource::Host => (
+                "MSB_HOME, or else the home directory,",
+                host_config()?.home(),
+            ),
+            RuntimeSource::Private { home, .. } => (
+                "the home directory",
+                home.parent().unwrap_or(home).to_path_buf(),
+            ),
+        };
+        let has = place.as_os_str().len();
+        Err(RuntimeError::new(format!(
+            "microbox cannot start a box in {}, because the runtime makes sockets below it and \
+             Linux allows only short paths for them: {what} may have at most {} bytes, but {} \
+             has {has}",
+            boxes.display(),
+            has.saturating_sub(too_much),
+            place.display(),
+        )))
     }
 
     /// The program and its library.
@@ -492,13 +522,13 @@ impl MicrosandboxRuntime {
     fn start_once(&self, spec: &BoxSpec) -> Result<BoxId, StartError> {
         let name = new_box_name();
         let plan = BoxPlan::new(spec, &name)?;
-        let msb_home = self.installation.home()?;
-        let home = box_home(&msb_home, &name);
+        let boxes = self.installation.boxes()?;
+        let home = box_home(&boxes, &name);
         if let Some(parent) = home.parent() {
             create_private_dir(parent)?;
         }
         // Locked before the home exists, so no other run ever takes it for a leftover.
-        let lock_path = box_lock(&msb_home, &name);
+        let lock_path = box_lock(&boxes, &name);
         let home_lock = OwnerLock::create(&lock_path)
             .map_err(|e| RuntimeError::new(format!("cannot lock {}: {e}", lock_path.display())))?;
         if let Err(e) = create_private_dir(&home) {
@@ -638,6 +668,10 @@ impl SandboxRuntime for MicrosandboxRuntime {
                 RuntimeError::new(format!("{} carries no version", runtime.msb_path.display()))
             })?;
         Ok(version.to_string())
+    }
+
+    fn check_host(&self) -> Result<(), RuntimeError> {
+        self.installation.check_length()
     }
 
     /// Tries again when the image download breaks off, each time with a new box: what the failed
@@ -780,11 +814,11 @@ impl SandboxRuntime for MicrosandboxRuntime {
     }
 
     fn leftovers(&self) -> Result<Vec<BoxId>, RuntimeError> {
-        let msb_home = self.installation.home()?;
-        let abandoned = abandoned_boxes(&msb_home).map_err(|e| {
+        let boxes = self.installation.boxes()?;
+        let abandoned = abandoned_boxes(&boxes).map_err(|e| {
             RuntimeError::new(format!(
                 "cannot list the box homes in {}: {e}",
-                msb_home.join("mb").display()
+                boxes.display()
             ))
         })?;
         let live = self.boxes.lock().unwrap_or_else(|e| e.into_inner());
@@ -796,15 +830,13 @@ impl SandboxRuntime for MicrosandboxRuntime {
 
     fn box_home(&self, id: &BoxId) -> Result<PathBuf, RuntimeError> {
         let name = box_name(id)?;
-        let msb_home = self.installation.home()?;
+        let boxes = self.installation.boxes()?;
         // The same for every process, however it was told the way to it.
-        let msb_home = msb_home
+        let boxes = boxes
             .canonicalize()
-            .or_else(|_| std::path::absolute(&msb_home))
-            .map_err(|e| {
-                RuntimeError::new(format!("cannot resolve {}: {e}", msb_home.display()))
-            })?;
-        Ok(box_home(&msb_home, name))
+            .or_else(|_| std::path::absolute(&boxes))
+            .map_err(|e| RuntimeError::new(format!("cannot resolve {}: {e}", boxes.display())))?;
+        Ok(box_home(&boxes, name))
     }
 
     fn destroy(&self, id: &BoxId) -> Result<(), RuntimeError> {
@@ -817,13 +849,13 @@ impl SandboxRuntime for MicrosandboxRuntime {
         {
             live.destroyed.send_replace(true);
         }
-        let msb_home = self.installation.home()?;
-        let home = box_home(&msb_home, &name);
+        let boxes = self.installation.boxes()?;
+        let home = box_home(&boxes, &name);
         if home.exists() {
             destroy_home(&self.tokio, &self.installation, &name, &home)?;
         }
         // Last: until the home is gone, the lock file marks it for the next startup cleanup.
-        let lock = box_lock(&msb_home, &name);
+        let lock = box_lock(&boxes, &name);
         match std::fs::remove_file(&lock) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

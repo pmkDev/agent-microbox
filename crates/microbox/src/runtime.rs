@@ -163,6 +163,12 @@ pub trait SandboxRuntime: Sync {
     /// Version of the runtime installed on the host, compared against the pinned one (INV-03).
     fn version(&self) -> Result<String, RuntimeError>;
 
+    /// Why no box can start on this host, if there is a reason besides KVM and the version. Part
+    /// of preflight, so before anything is downloaded. By default there is none.
+    fn check_host(&self) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
     /// Boots a box for `spec`. The run's setup limit counts from this call; it is not
     /// interrupted, but a box returned after the limit ran out is destroyed at once. An
     /// implementation may try more than once within that limit. After an error nothing of a box

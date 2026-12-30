@@ -12,7 +12,8 @@ pub fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// An empty temporary directory, removed on drop.
+/// An empty temporary directory, removed on drop. Its path is short: a home directory in it
+/// must not be too long for `install.sh`.
 pub struct Scratch(PathBuf);
 
 impl Drop for Scratch {
@@ -25,7 +26,7 @@ impl Scratch {
     pub fn new() -> Scratch {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("microbox-scratch-{}-{n}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mb-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         Scratch(dir)

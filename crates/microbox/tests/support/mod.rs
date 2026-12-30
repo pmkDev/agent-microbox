@@ -46,6 +46,7 @@ pub enum SetupHang {
 #[derive(Debug, Clone)]
 pub struct Script {
     pub version: Result<String, String>,
+    pub check_host: Result<(), String>,
     pub start: Result<(), String>,
     pub copy_in: Result<(), String>,
     pub exec_exit_code: Result<i32, String>,
@@ -76,6 +77,7 @@ impl Default for Script {
     fn default() -> Self {
         Self {
             version: Ok(PINNED_RUNTIME_VERSION.to_owned()),
+            check_host: Ok(()),
             start: Ok(()),
             copy_in: Ok(()),
             exec_exit_code: Ok(0),
@@ -258,6 +260,10 @@ impl FakeRuntime {
 impl SandboxRuntime for FakeRuntime {
     fn version(&self) -> Result<String, RuntimeError> {
         self.script.version.clone().map_err(RuntimeError::new)
+    }
+
+    fn check_host(&self) -> Result<(), RuntimeError> {
+        self.script.check_host.clone().map_err(RuntimeError::new)
     }
 
     fn start(&self, spec: &BoxSpec) -> Result<BoxId, RuntimeError> {

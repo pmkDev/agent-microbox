@@ -21,6 +21,8 @@ const OTHER: &str = "3.3.3";
 const ASK: &str = "MICROBOX_TEST_ASK";
 /// Set for it when it is not to ask for the version but to destroy boxes.
 const LOSES: &str = "MICROBOX_TEST_LOSES";
+/// Set for it when it is only to look whether a box could start here.
+const FITS: &str = "MICROBOX_TEST_FITS";
 
 struct Host(PathBuf);
 
@@ -106,6 +108,13 @@ fn asks_the_adapter() {
         _ => return,
     }
     .unwrap();
+    if std::env::var_os(FITS).is_some() {
+        match adapter.check_host() {
+            Ok(()) => println!("a box fits"),
+            Err(e) => println!("refused: {e}"),
+        }
+        return;
+    }
     if let Some(program) = std::env::var_os(LOSES) {
         for id in ["microbox-0123456789abcdef", "microbox-fedcba9876543210"] {
             let id = BoxId::new(id);
@@ -200,4 +209,39 @@ fn a_box_is_destroyed_also_when_the_runtime_disappeared_during_the_run() {
         assert_eq!(said.matches("destroyed: ").count(), 2, "{which}: {said}");
         assert!(!program.exists());
     }
+}
+
+/// The numbers come from the runtime: it puts `<box home>/run/sandboxes/<24 hex digits>/` before
+/// `control.sock`, and the path of a socket has at most 107 bytes. `binary_l2` boots a box in a
+/// home of 36 bytes. `install.sh` has the same limit (`install_script`).
+#[test]
+fn a_home_directory_that_is_too_long_for_a_box_is_refused_in_our_words() {
+    let host = Host::new("length");
+    for (which, below, most) in [("own", ".microbox", 36), ("host", ".microsandbox", 29)] {
+        for (bytes, fits) in [(most, true), (most + 1, false), (80, false)] {
+            let home = format!("/home/{}", "m".repeat(bytes - "/home/".len()));
+            let own_home = Path::new(&home).join(below);
+            let said = said(&host.version(
+                which,
+                &[
+                    (FITS, Path::new("1")),
+                    ("HOME", Path::new(&home)),
+                    ("OWN_HOME", &own_home),
+                ],
+            ));
+            assert_eq!(said.contains("a box fits"), fits, "{which} {bytes}: {said}");
+            if which == "own" && !fits {
+                assert!(said.contains(&home), "{said}");
+                assert!(said.contains("at most 36 bytes"), "{said}");
+                // It would change nothing.
+                assert!(!said.contains("MSB_HOME"), "{said}");
+            }
+        }
+    }
+    // The other one can be told a shorter directory.
+    let home = format!("/home/{}", "m".repeat(80));
+    let long = &[(FITS, Path::new("1")), ("HOME", Path::new(&home))];
+    assert!(said(&host.version("host", long)).contains("MSB_HOME"));
+    let short = [long, &[("MSB_HOME", Path::new("/srv/msb"))][..]].concat();
+    assert!(said(&host.version("host", &short)).contains("a box fits"));
 }
