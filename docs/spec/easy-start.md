@@ -150,7 +150,7 @@ x86_64 Linux with KVM and glibc 2.39 or newer, natively or in WSL2. The installa
 
 ### Windows
 
-- `install.ps1` checks Windows' version, virtualization, WSL2 and Ubuntu 24.04. With one question per step it installs what is missing and adds `nestedVirtualization=true` to `.wslconfig`, after making a copy of that file and without touching other entries. It then starts `install.sh` in Ubuntu.
+- `install.ps1` checks Windows' version, virtualization, WSL2 and Ubuntu 24.04. With one question per step it installs what is missing Nested virtualization is on by default, so it changes `.wslconfig` only if nested virtualization does not work in WSL or is turned off there. It then adds or corrects `nestedVirtualization=true`, after making a copy of that file and without touching other entries. It then starts `install.sh` in Ubuntu.
 - It asks before `wsl --shutdown`, because that ends everything in every WSL distribution.
 
 ## Testing Decisions
