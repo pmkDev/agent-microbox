@@ -425,14 +425,15 @@ The first one that is there. An empty variable counts as not set. The command pr
 
 So a subscription token in the environment wins over a stored API key, and an API key in the environment wins over both and costs money. `microbox` does not store a subscription token.
 
-A project policy cannot change this. If it selects one of the two profiles, your kind of key still decides. If it has a secret for one of the two variables, or takes away the host `api.anthropic.com`, the command ends with `policy_rejected` (exit 4).
+A project policy cannot change this. If it selects one of the two profiles, your kind of key still decides. If it has a secret for one of the two variables, or takes away the host `api.anthropic.com`, the command ends with `policy_rejected` (exit 4). So it does for a secret from a KeePassXC database, because this command has no option that names one.
 
 #### The project policy needs your yes
 
 A project policy can name [programs that run on your machine](#hooks), outside of the box. So before the policy of a repository applies for the first time, and again after the file changed, the command shows what it allows and asks. No ends it with exit 4. ([ADR-0019](adr/0019-a-yes-before-a-project-policy-applies.md), INV-16)
 
 - The yes is kept in `<state-dir>/approvals/` and holds for exactly this content of the file. To take it back, delete the files there.
-- It holds for one repository with all its worktrees. A clone of it asks again.
+- It holds for one repository with all its worktrees, told by the path of its git directory. A clone of it asks again. Another repository that you later put at the same path does not, if its file is exactly the same.
+- Changed limits are shown beside those of a run without the file.
 - A repository without `.microbox.toml` in `HEAD` asks nothing.
 - A file of more than 64 KiB is refused (exit 4).
 - `microbox run` never asks: with `--base` you name the commit whose policy applies.
@@ -442,6 +443,8 @@ A project policy can name [programs that run on your machine](#hooks), outside o
 The terminal shows the elapsed time, what is happening and how many requests were refused, all from the host. It names the first 20 refused destinations. The output of Claude Code is not shown. The first run downloads Claude Code (166 MB) and shows how far that is.
 
 **Silence does not end the run.** A build or a test inside Claude Code can print nothing for longer than the idle limit of `microbox run`. So the idle limit is one minute above the wall-clock limit here, and a stuck agent ends at the wall-clock limit: 30 min, or what the project policy sets. If a project policy sets `idle` itself, that applies.
+
+**Ctrl-C ends the command at once,** without a patch, a summary or an offer of a branch, and the box ends too. The next run removes what is left on the disk ([limits](limits.md#credential-limits)). Ctrl-C at a question starts nothing, or, at the offer of a branch, makes none.
 
 #### At the end
 

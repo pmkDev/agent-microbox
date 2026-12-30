@@ -8,7 +8,7 @@ use super::ClaudeRequest;
 use super::progress::minutes;
 use crate::branch::{BranchError, BranchRequest, RunBranch, create_branch, read_file};
 use crate::events::EventsReport;
-use crate::outcome::RunOutcome;
+use crate::outcome::{RunOutcome, RunStatus};
 use crate::patch::{UntrustedPatch, ValidatedPatch, validate_patch};
 use crate::screen::{Screen, message, visible};
 use crate::secrets::Terminal;
@@ -35,6 +35,9 @@ pub(super) fn review(
             "run {run_id} {}: {error}",
             outcome.exit_code().name().replace('_', " ")
         )),
+    }
+    if let Some(hint) = hint(&outcome.status) {
+        screen.say(hint);
     }
     if let Some(file) = &outcome.events_file {
         if let Some(refused) = refused(file) {
@@ -87,6 +90,29 @@ pub(super) fn review(
         }
     }
     Some(made)
+}
+
+/// What the error of a run does not say by itself.
+fn hint(status: &RunStatus) -> Option<&'static str> {
+    match status {
+        // Claude Code's own words stay in the box.
+        RunStatus::AgentFailed { .. } => Some(
+            "if that was right at the start, look at the key: a wrong or expired one, or an \
+             account without credit, ends Claude Code like this",
+        ),
+        RunStatus::PolicyRejected(_)
+        | RunStatus::PreflightFailed(_)
+        | RunStatus::HookBlocked { .. }
+        | RunStatus::ImageRejected(_)
+        | RunStatus::ToolchainRejected(_)
+        | RunStatus::PackagesRejected(_)
+        | RunStatus::AgentBundleRejected(_)
+        | RunStatus::LoginStateFound { .. } => Some("Claude Code did not start"),
+        RunStatus::Succeeded
+        | RunStatus::LimitReached(_)
+        | RunStatus::PatchRejected(_)
+        | RunStatus::InternalError(_) => None,
+    }
 }
 
 /// Asks what to do with the changes, and shows them as often as the user wants. A terminal that is

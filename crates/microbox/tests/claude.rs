@@ -207,20 +207,46 @@ fn without_a_terminal_a_missing_key_is_an_error_that_says_what_to_do() {
 
 #[test]
 fn a_user_who_chooses_no_key_starts_nothing() {
-    let dir = TempDir::new("claude-stop");
+    // Enter, and the end of input.
+    for keys in ["\n", "\u{4}"] {
+        let dir = TempDir::new("claude-stop");
+        let pty = Pty::new();
+        let mut request = claude_request(&dir, "task", []);
+        request.secrets.terminal = Some(Terminal::at(&pty.device));
+        let runtime = FakeRuntime::new(Script::default());
+
+        let error = std::thread::scope(|scope| {
+            let run = scope.spawn(|| claude(request, &runtime, &Written::default().live()));
+            pty.answer("Enter to stop] ", keys);
+            run.join().unwrap().unwrap_err()
+        });
+
+        assert!(matches!(error, ClaudeError::NoKeyChosen), "{error}");
+        assert!(!runtime.started());
+        // Why there is none, without a way out that this command does not have.
+        assert!(pty.screen().contains("cannot start"), "{}", pty.screen());
+        assert!(!pty.screen().contains("source"), "{}", pty.screen());
+    }
+}
+
+#[test]
+fn ctrl_c_while_the_key_is_typed_says_that_nothing_started() {
+    let dir = TempDir::new("claude-interrupted");
     let pty = Pty::new();
     let mut request = claude_request(&dir, "task", []);
     request.secrets.terminal = Some(Terminal::at(&pty.device));
     let runtime = FakeRuntime::new(Script::default());
-
-    let error = std::thread::scope(|scope| {
-        let run = scope.spawn(|| claude(request, &runtime, &Written::default().live()));
-        pty.answer("Enter to stop] ", "\n");
-        run.join().unwrap().unwrap_err()
+    let screen = Written::default();
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| claude(request, &runtime, &screen.live()));
+        pty.answer("Enter to stop] ", "1\n");
+        pty.answer("not shown while you type): ", "\u{3}");
+        run.join().unwrap().unwrap()
     });
-
-    assert!(matches!(error, ClaudeError::NoKeyChosen), "{error}");
     assert!(!runtime.started());
+    let text = screen.text();
+    assert!(text.contains("interrupted"), "{text}");
+    assert!(text.contains("Claude Code did not start"), "{text}");
 }
 
 #[test]
@@ -573,7 +599,11 @@ fn without_a_terminal_nothing_is_asked_and_the_next_command_is_named() {
 fn an_agent_that_changes_nothing_or_fails_offers_no_branch() {
     for (exit_code, says, code) in [
         (0, "Claude Code changed no file", ExitCode::Success),
-        (1, "agent exited with code 1", ExitCode::AgentFailed),
+        (
+            1,
+            "agent exited with code 1\nmicrobox: if that was right at the start, look at the key",
+            ExitCode::AgentFailed,
+        ),
     ] {
         let dir = TempDir::new("claude-nothing");
         let pty = Pty::new();

@@ -22,6 +22,7 @@ use crate::branch::read_file;
 use crate::events::RunId;
 use crate::hooks::{HookCommand, HookKind};
 use crate::image::hex_digest;
+use crate::limits::Limits;
 use crate::screen::{visible, wrapped};
 use crate::toolchain::private_dir;
 use crate::workspace::{WorkspaceError, repository};
@@ -154,9 +155,10 @@ impl PolicyReview {
         &self.policy
     }
 
-    /// What the policy allows, for a terminal of `columns` columns. Whatever the file says stands
+    /// What the policy allows, for a terminal of `columns` columns. `without` are the limits of a
+    /// run without the file. Whatever the file says stands
     /// behind a gutter, escaped and in full, so none of it looks like a word of `microbox`.
-    pub(crate) fn describe(&self, columns: usize) -> String {
+    pub(crate) fn describe(&self, columns: usize, without: &Limits) -> String {
         let mut page = Page {
             columns,
             lines: Vec::new(),
@@ -190,7 +192,7 @@ impl PolicyReview {
             policy
                 .limits
                 .iter()
-                .map(|limit| (limit.describe(), limit.reason())),
+                .map(|limit| (limit.describe(without), limit.reason())),
         );
         page.section(
             "Profiles of microbox:",
@@ -218,16 +220,20 @@ impl PolicyReview {
     }
 
     /// The same in one line, to stand next to the question: a long list can have left the screen.
-    pub(crate) fn summary(&self) -> String {
+    pub(crate) fn summary(&self, without: &Limits) -> String {
         let policy = &self.policy;
         let programs: usize = HOOKS.iter().map(|(k, _)| policy.hooks.get(*k).len()).sum();
-        let raised = policy.limits.iter().filter(|l| l.is_raised()).count();
+        let raised = policy.limits.iter().filter(|l| l.raises(without)).count();
+        let lowered = policy.limits.iter().filter(|l| l.lowers(without)).count();
         let counts = [
             (programs, "program(s) on this machine"),
             (policy.egress_allow.len(), "host(s)"),
             (policy.secrets.len(), "secret(s)"),
             (raised, "raised limit(s)"),
             (policy.profiles.len(), "profile(s)"),
+            (policy.toolchains.len(), "toolchain(s)"),
+            (lowered, "lowered limit(s)"),
+            (policy.egress_exclude.len(), "host(s) taken away"),
         ];
         let named: Vec<String> = counts
             .iter()

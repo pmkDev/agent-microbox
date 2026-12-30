@@ -35,13 +35,13 @@ use crate::limits::Limits;
 use crate::outcome::{ExitCode, RunOutcome};
 use crate::policy::{
     Approval, ApprovalError, ApprovedPolicy, BaseCommit, EffectivePolicy, PROJECT_POLICY_FILE,
-    PolicyError, PolicyRequest, PolicyReview,
+    PolicyError, PolicyRequest, PolicyReview, SecretEntry, SecretSource,
 };
 use crate::preflight::KvmProbe;
 use crate::run::{RunRequest, WorkspaceRequest, run};
 use crate::runtime::SandboxRuntime;
-use crate::screen::Screen;
-use crate::secrets::{SecretProviders, Terminal, TerminalError};
+use crate::screen::{Screen, wrapped};
+use crate::secrets::{SecretProviders, TerminalError};
 use crate::toolchain::ToolchainSupply;
 use crate::workspace::{WorkspaceError, check, git, git_command, io_err, repository, resolve_base};
 use progress::{Progress, WatchedFetcher, WatchedRuntime};
@@ -115,6 +115,11 @@ pub enum ClaudeError {
     )]
     KeyInPolicy { secret: String },
     #[error(
+        "the project policy ({PROJECT_POLICY_FILE}) takes the secret `{secret}` from a KeePassXC \
+         database, which `microbox claude` cannot open. Use `microbox run` with `--keepassxc-db`"
+    )]
+    NeedsKeepassxc { secret: String },
+    #[error(
         "the project policy ({PROJECT_POLICY_FILE}) takes away the host that Claude Code reaches \
          its model at"
     )]
@@ -134,9 +139,11 @@ impl ClaudeError {
             | Self::ApprovalMissing { .. }
             | Self::NoKey(_)
             | Self::NoKeyChosen => ExitCode::Usage,
-            Self::Policy(_) | Self::Declined | Self::KeyInPolicy { .. } | Self::NoModel => {
-                ExitCode::PolicyRejected
-            }
+            Self::Policy(_)
+            | Self::Declined
+            | Self::KeyInPolicy { .. }
+            | Self::NeedsKeepassxc { .. }
+            | Self::NoModel => ExitCode::PolicyRejected,
             Self::Approval(_) | Self::Terminal(_) | Self::Workspace(_) => ExitCode::InternalError,
         }
     }
@@ -197,7 +204,7 @@ pub fn claude(
     };
     let policy = PolicyRequest {
         profiles: vec![key.profile().to_owned()],
-        approved: approved_policy(&base, &key, &request.state_dir, terminal.as_ref())?,
+        approved: approved_policy(&base, &key, &request)?,
         ..PolicyRequest::default()
     };
     let effective = EffectivePolicy::resolve(&policy)?.limits_over(Limits::default());
@@ -215,12 +222,8 @@ pub fn claude(
             kvm: request.kvm.clone(),
             secrets,
             state_dir: request.state_dir.clone(),
-            // The policy's limits come on top. Without one of its own for it, no silence ends the
-            // run before the wall-clock limit does.
-            limits: Limits {
-                idle: effective.wall_clock.saturating_add(ABOVE_WALL_CLOCK),
-                ..Limits::default()
-            },
+            // The policy's limits come on top.
+            limits: own_limits(&effective),
             workspace: WorkspaceRequest {
                 base,
                 worktrees_dir: request.worktrees_dir.clone(),
@@ -248,30 +251,46 @@ pub fn claude(
     Ok(ClaudeReport { outcome, branch })
 }
 
+/// The limits of the short form itself, for a run that has the limits `effective`. No silence ends it
+/// before the wall-clock limit does.
+fn own_limits(effective: &Limits) -> Limits {
+    Limits {
+        idle: effective.wall_clock.saturating_add(ABOVE_WALL_CLOCK),
+        ..Limits::default()
+    }
+}
+
 /// The project policy of `base` as it applies to this run, once the user said yes to it.
 fn approved_policy(
     base: &BaseCommit,
     key: &ClaudeKey,
-    state_dir: &Path,
-    terminal: Option<&Terminal>,
+    request: &ClaudeRequest,
 ) -> Result<Option<ApprovedPolicy>, ClaudeError> {
-    let Some(review) = PolicyReview::read(base, state_dir)? else {
+    let Some(review) = PolicyReview::read(base, &request.state_dir)? else {
         return Ok(None);
     };
     // What cannot be used anyway is not worth a question.
     key::leave_keys_alone(review.policy())?;
+    if request.secrets.keepassxc.is_none() {
+        let from_there = |s: &&SecretEntry| matches!(s.source, SecretSource::Keepassxc { .. });
+        if let Some(entry) = review.policy().secrets().iter().find(from_there) {
+            let secret = entry.name.clone();
+            return Err(ClaudeError::NeedsKeepassxc { secret });
+        }
+    }
     let ours = [key.profile().to_owned()];
     let effective = EffectivePolicy::build(&ours, Some(review.policy()))?;
     if !effective.secrets().iter().any(|s| s.name == key.secret()) {
         return Err(ClaudeError::NoModel);
     }
-    let approved = match (review.approval(), terminal) {
+    let approved = match (review.approval(), &request.secrets.terminal) {
         (Approval::Given(approved), _) => *approved,
         (before, None) => {
             let changed = matches!(before, Approval::ForAnother);
             return Err(ClaudeError::ApprovalMissing { changed });
         }
         (before, Some(terminal)) => {
+            let without = own_limits(&effective.limits_over(Limits::default()));
             terminal.show(&format!(
                 "microbox: {}\nThe file {PROJECT_POLICY_FILE} in the last commit says what a run may \
                  do. It allows:\n\n{}\n",
@@ -280,14 +299,17 @@ fn approved_policy(
                         "The rules of this repository changed since you said yes to them.",
                     _ => "You have not used the rules of this repository on this machine yet.",
                 },
-                review.describe(terminal.columns())
+                review.describe(terminal.columns(), &without)
             ))?;
+            let in_short = format!("In short: {}.", review.summary(&without));
             let question = format!(
-                "In short: {}.\nSay yes only if you trust who wrote this file.\n\
+                "{}\nSay yes only if you trust who wrote this file.\n\
                  Use these rules, now and until they change? [y/N] ",
-                review.summary()
+                wrapped("", &in_short, terminal.columns()).join("\n")
             );
-            match terminal.ask(&question)?.to_lowercase().as_str() {
+            // The end of input, or a terminal that is gone, is no yes.
+            let answer = terminal.ask(&question).unwrap_or_default();
+            match answer.to_lowercase().as_str() {
                 "y" | "yes" => review.approve()?,
                 _ => return Err(ClaudeError::Declined),
             }

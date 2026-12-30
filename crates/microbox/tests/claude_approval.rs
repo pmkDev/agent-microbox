@@ -350,7 +350,7 @@ python = {{ version = "3.13.18", reason = "tests" }}
         "vcpus 1 (default",
         "amp-forwarder: opens port 8443 of this machine",
         "python@3.13.18",
-        "2 program(s) on this machine, 1 host(s), 1 secret(s), 1 raised limit(s), 1 profile(s)",
+        "2 program(s) on this machine, 1 host(s), 1 secret(s), 1 raised limit(s), 1 profile(s), 1 toolchain(s), 1 lowered limit(s)",
     ] {
         assert!(
             compact(&text).contains(&compact(part)),
@@ -377,6 +377,50 @@ python = {{ version = "3.13.18", reason = "tests" }}
             "{lines:?}"
         );
     }
+}
+
+#[test]
+fn the_line_beside_the_question_counts_everything_and_compares_with_a_run_without_the_file() {
+    for (policy, listed, counted) in [
+        (
+            "[toolchains]\npython = { version = \"3.13.18\", reason = \"tests\" }\n",
+            "python@3.13.18",
+            "In short: 1 toolchain(s).",
+        ),
+        // Here a run has no idle limit that it could reach, so any that it can is a lower one.
+        (
+            "[limits]\nidle = { value = \"10m\", reason = \"slow tests\" }\n",
+            "idle 10m (default 31m)\r\n",
+            "In short: 1 lowered limit(s).",
+        ),
+        ("# nothing\n", "", "In short: nothing more than without"),
+    ] {
+        let dir = TempDir::new("approval-short");
+        base_commit_with_policy(&dir, policy);
+        let (_, terminal, _) = on_terminal(&claude_request(&dir, "task", KEY), Some("n"));
+        assert!(terminal.contains(listed), "{policy}: {terminal}");
+        assert!(terminal.contains(counted), "{policy}: {terminal}");
+    }
+}
+
+#[test]
+fn the_end_of_input_at_the_question_is_a_no() {
+    let dir = TempDir::new("approval-end");
+    base_commit_with_policy(&dir, "profiles = [\"offline\"]\n");
+    let request = claude_request(&dir, "task", KEY);
+    let pty = Pty::new();
+    let mut asking = request.clone();
+    asking.secrets.terminal = Some(Terminal::at(&pty.device));
+    let runtime = FakeRuntime::new(Script::default());
+    let error = std::thread::scope(|scope| {
+        let run = scope.spawn(|| claude(asking, &runtime, &Written::default().live()));
+        pty.answer(QUESTION, "\u{4}");
+        run.join().unwrap().unwrap_err()
+    });
+    assert!(matches!(error, ClaudeError::Declined), "{error}");
+    assert_eq!(error.exit_code(), ExitCode::PolicyRejected);
+    assert!(!runtime.started());
+    assert!(without_terminal(&request).0.is_err());
 }
 
 #[test]
@@ -471,6 +515,13 @@ fn a_policy_that_cannot_work_is_refused_without_a_question() {
             "takes away the host",
         ),
         ("profiles = [\"no-such-profile\"]\n", "unknown profile"),
+        (
+            // There is no option for a database here.
+            "[egress]\nallow = [{ host = \"files.example.org\", reason = \"r\" }]\n\
+             [secrets.TOKEN]\nsource = \"keepassxc:dev/token\"\nhosts = [\"files.example.org\"]\n\
+             headers = [\"X-Token\"]\nreason = \"r\"\n",
+            "`microbox run` with `--keepassxc-db`",
+        ),
         ("nonsense", "TOML"),
         (&format!("# {}\n", "x".repeat(70_000)), "too much to show"),
     ] {

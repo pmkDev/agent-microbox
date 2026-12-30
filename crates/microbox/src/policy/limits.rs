@@ -118,8 +118,9 @@ pub(super) struct LimitSetting {
 }
 
 impl LimitSetting {
-    /// Name and value for people, with the default beside it.
-    pub(super) fn describe(&self) -> String {
+    /// Name and value for people, beside the one of `without`, the limits that apply without this
+    /// setting.
+    pub(super) fn describe(&self, without: &Limits) -> String {
         let shown = |value: u64| match self.name {
             LimitName::Setup | LimitName::WallClock | LimitName::Idle => match value {
                 ms if ms % 3_600_000 == 0 => format!("{}h", ms / 3_600_000),
@@ -132,13 +133,17 @@ impl LimitSetting {
             "{} {} (default {}){}",
             self.name.as_str(),
             shown(self.value),
-            shown(self.name.get(&Limits::default())),
-            if self.is_raised() { ", RAISED" } else { "" }
+            shown(self.name.get(without)),
+            if self.raises(without) { ", RAISED" } else { "" }
         )
     }
 
-    pub(super) fn is_raised(&self) -> bool {
-        self.value > self.name.get(&Limits::default())
+    pub(super) fn raises(&self, without: &Limits) -> bool {
+        self.value > self.name.get(without)
+    }
+
+    pub(super) fn lowers(&self, without: &Limits) -> bool {
+        self.value < self.name.get(without)
     }
 
     pub(super) fn reason(&self) -> Option<&str> {

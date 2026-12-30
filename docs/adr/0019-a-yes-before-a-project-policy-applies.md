@@ -15,7 +15,7 @@ With `microbox run` the user names the commit whose policy applies (`--base`). W
 - **The file is read once, from the commit.** What is shown, what the yes is tied to and what the run applies are the same bytes.
 - **The yes is tied to the content:** the SHA-256 of the whole file. A changed comment asks again too. That is simpler than to decide which changes matter, and it cannot be wrong.
 - **The yes is kept in the state directory,** one file per repository, `<state_dir>/approvals/<hash>`. The repository can never bring a yes of its own. Only the newest yes counts, so a return to an older version of the file asks again.
-- **A repository is recognised by its git directory,** the one all its worktrees share. A second clone, or the same repository after it was moved, asks once more. Its address or its first commit would not do: whoever makes a repository chooses both.
+- **A repository is recognised by its git directory,** the one all its worktrees share. A second clone, or the same repository after it was moved, asks once more. Its address or its first commit would not do: whoever makes a repository chooses both. The price: another repository that is later put at the same path, with exactly the same file, is not asked about ([limits](../limits.md#security-limits)).
 - **Text from the file cannot deceive the terminal.** Control characters and characters that turn or hide text are shown as codes. Long lines are broken, never cut, and every line from the file stands behind a mark that `microbox` does not use for its own words. A file over 64 KiB is refused, because nobody reads it.
 - **`microbox run` stays as it is.** Scripts and the Platform name the commit and answer for it.
 

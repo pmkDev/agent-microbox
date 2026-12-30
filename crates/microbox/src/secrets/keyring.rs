@@ -33,8 +33,7 @@ const REASON_CHARS: usize = 600;
 const BUS_VARIABLES: [&str; 2] = ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"];
 
 const NEEDS: &str = "microbox needs a running, unlocked credential store (Secret Service, such as \
-                     GNOME Keyring). WSL2, a login over SSH and a server usually have none: take \
-                     the source `prompt` or `env` there";
+                     GNOME Keyring). WSL2, a login over SSH and a server usually have none";
 
 /// The credential store of the user's desktop.
 #[derive(Debug, Clone, PartialEq, Eq)]

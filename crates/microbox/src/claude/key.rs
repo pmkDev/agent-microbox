@@ -88,11 +88,11 @@ impl ClaudeKey {
             message("", why, Some(terminal.columns()))
         ))?;
         let kind = match terminal
-            .ask("Which one? You type the key itself later. [1/2, Enter to stop] ")?
-            .as_str()
+            .ask("Which one? You type the key itself later. [1/2, Enter to stop] ")
+            .as_deref()
         {
-            "1" => Kind::ApiKey,
-            "2" => Kind::Subscription,
+            Ok("1") => Kind::ApiKey,
+            Ok("2") => Kind::Subscription,
             _ => return Err(ClaudeError::NoKeyChosen),
         };
         Ok(Self {
