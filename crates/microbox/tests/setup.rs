@@ -655,6 +655,7 @@ fn without_kvm_it_says_what_helps_here_and_that_there_is_no_weaker_mode() {
     };
     let guest = "flags : fpu hypervisor\n";
     let release = "/proc/sys/kernel/osrelease";
+    let container = "/run/systemd/container";
     for (machine, helps) in [
         (
             FakeMachine::ready().without_kvm(),
@@ -674,6 +675,23 @@ fn without_kvm_it_says_what_helps_here_and_that_there_is_no_weaker_mode() {
         (
             bare().file("/proc/cpuinfo", guest).file(release, WSL2),
             "nestedVirtualization=true",
+        ),
+        // systemd notes there what it runs in. WSL gives it the name `wsl`.
+        (
+            bare().file(release, WSL2).file(container, "wsl\n"),
+            "nestedVirtualization=true",
+        ),
+        // Containers in WSL2.
+        (
+            bare().file(release, WSL2).file(container, "lxc\n"),
+            "--device /dev/kvm",
+        ),
+        (
+            bare()
+                .file(release, WSL2)
+                .file(container, "wsl\n")
+                .file("/.dockerenv", ""),
+            "--device /dev/kvm",
         ),
         (
             bare().file(release, "4.4.0-26100-Microsoft\n"),
