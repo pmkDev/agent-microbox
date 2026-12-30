@@ -21,7 +21,7 @@ use microbox::{
     DemoRequest, ExecResult, ExitCode, PINNED_RUNTIME_VERSION, PinnedImages, RuntimeError,
     SandboxRuntime, SecretViolation, UntrustedPatch, demo,
 };
-use support::{FakeVerifier, TempDir, kvm_missing, kvm_present};
+use support::{FakeVerifier, TempDir, kvm_missing, kvm_present, write_executable};
 
 /// What the fake box does at one of the two network attempts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -60,6 +60,8 @@ enum Key {
     NoFileSearch,
     /// The script hands back a binary file, which nobody can search.
     Binary,
+    /// The violation that the runtime reports is of another secret.
+    OtherSecret,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -149,8 +151,7 @@ impl ScriptHost {
 
     fn program(&self, name: &str, body: &str) {
         let path = self.dir.path().join("bin").join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&path, &format!("#!/bin/sh\n{body}\n"));
     }
 
     /// Puts `content` on the disk that the script searches.
@@ -297,7 +298,9 @@ impl SandboxRuntime for FakeBox {
         assert_eq!(what, CopyIn::Workspace, "the demo copies in nothing else");
         let mut bytes = Vec::new();
         archive.read_to_end(&mut bytes).unwrap();
-        self.seen().files = untar(&bytes);
+        let files = untar(&bytes);
+        assert!(files.values().all(|f| !f.contains('\r')), "{files:?}");
+        self.seen().files = files;
         Ok(())
     }
 
@@ -356,7 +359,11 @@ impl SandboxRuntime for FakeBox {
             return Ok(Vec::new());
         }
         Ok(vec![SecretViolation {
-            secret: "DEMO_KEY".to_owned(),
+            secret: if self.behaviour.key == Key::OtherSecret {
+                "OTHER_KEY".to_owned()
+            } else {
+                "DEMO_KEY".to_owned()
+            },
             destination: "example.org".to_owned(),
             observed_at: "2026-12-30T10:00:01.000001Z".to_owned(),
         }])
@@ -630,6 +637,7 @@ fn a_script_that_does_not_hand_back_what_it_found_fails_the_demo() {
         (Key::NoStandIn, "no stand-in"),
         (Key::NoFileSearch, "decoy"),
         (Key::Binary, "binary"),
+        (Key::OtherSecret, "no record"),
     ] {
         fails_at(
             Behaviour {
@@ -882,7 +890,14 @@ fn a_demo_directory_that_could_not_be_removed_is_removed_by_the_next_demo() {
         .unwrap();
     std::fs::remove_file(&left).unwrap();
     std::fs::rename(&aside, &left).unwrap();
-    run_demo(&dir, Behaviour::default());
+    // A process that another test starts at that moment can hold the lock for an instant (it has
+    // the open file until it becomes its program), so one demo may still take it for a live one.
+    for _ in 0..10 {
+        run_demo(&dir, Behaviour::default());
+        if demo_entries(&dir).is_empty() {
+            break;
+        }
+    }
 
     assert_eq!(demo_entries(&dir), Vec::<PathBuf>::new());
 }
@@ -1204,4 +1219,33 @@ fn a_website_that_cannot_be_reached_fails_the_demo_without_an_alarm() {
     let human = report.to_human();
     assert!(!human.contains("no sign of a security hole"), "{human}");
     assert!(human.contains("Do not give it real work"), "{human}");
+}
+
+#[test]
+fn settings_of_the_users_git_that_change_files_do_not_reach_the_demo() {
+    // In a process of its own, whose home directory has them.
+    let home = TempDir::new("demo-hostile-home");
+    std::fs::create_dir_all(home.path().join(".config/git")).unwrap();
+    let attributes = "* text eol=crlf working-tree-encoding=UTF-16 ident filter=broken\n";
+    std::fs::write(home.path().join(".config/git/attributes"), attributes).unwrap();
+    std::fs::write(home.path().join(".config/git/ignore"), "*\n").unwrap();
+    std::fs::write(
+        home.path().join(".gitconfig"),
+        "[core]\n\tautocrlf = true\n\teol = crlf\n\
+         [filter \"broken\"]\n\tsmudge = false\n\tclean = false\n\trequired = true\n",
+    )
+    .unwrap();
+
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "three_stopped_attempts_are_reported_with_the_events_of_the_run",
+        ])
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
 }

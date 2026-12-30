@@ -33,12 +33,8 @@ pub struct RunId(String);
 impl RunId {
     /// A new identifier: UTC start time plus 64 random bits, e.g. `20261201T221500Z-3f9a…`.
     pub fn generate() -> Self {
-        use std::hash::{BuildHasher, RandomState};
-        // RandomState is seeded from the OS once per thread and then incremented, so this yields
-        // a distinct value for every call.
-        let random = RandomState::new().hash_one(std::process::id());
         let ts = crate::time::now_compact();
-        Self(format!("{ts}-{random:016x}"))
+        Self(format!("{ts}-{}", random_hex()))
     }
 
     /// `s` as the identifier of an earlier run, if it has the shape of one. Such a text is safe
@@ -64,6 +60,14 @@ impl RunId {
                 .iter()
                 .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
     }
+}
+
+/// 64 random bits as 16 hex digits, for a value that only has to be new.
+pub(crate) fn random_hex() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    // RandomState is seeded from the OS once per thread and then incremented, so this yields a
+    // distinct value for every call.
+    format!("{:016x}", RandomState::new().hash_one(std::process::id()))
 }
 
 impl fmt::Display for RunId {

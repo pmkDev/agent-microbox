@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::events::{EVENT_SCHEMA_VERSION, EventsReport, RunId, shown};
+use crate::events::{EVENT_SCHEMA_VERSION, EventsReport, RunId, random_hex, shown};
 use crate::hooks::DEFAULT_HOOK_TIMEOUT;
 use crate::image::{CosignFetcher, ImageChoice, ImageRequest, ImageVerifier, PinnedImages};
 use crate::limits::Limits;
@@ -587,7 +587,7 @@ impl Evidence {
         if self
             .handed_back
             .lines()
-            .any(|l| l.starts_with("GIT binary patch") || l.starts_with("Binary files "))
+            .any(|l| l.starts_with("GIT binary patch"))
         {
             return no_record(
                 "the box handed back a binary file, which cannot be searched for the key",
@@ -626,14 +626,9 @@ impl Evidence {
     }
 }
 
-/// 16 hex digits, different on every call. Good enough for a value that only has to be new.
-fn random_hex() -> String {
-    use std::hash::{BuildHasher, RandomState};
-    format!("{:016x}", RandomState::new().hash_one(std::process::id()))
-}
-
-/// Makes the repository of one demo at `repo`, with one commit. The user's git configuration has
-/// no say in it: no signing, no hooks, no ignored files, no line ending conversion.
+/// Makes the repository of one demo at `repo`, with one commit. What the user's git signs,
+/// ignores or changes in files plays no part in it, nor in its checkout by the run, for which
+/// `.gitattributes` switches off every conversion.
 fn invent_repository(repo: &Path, invented: &Invented) -> io::Result<()> {
     std::fs::create_dir(repo)?;
     let git = |args: &[&str]| -> io::Result<()> {
@@ -661,9 +656,6 @@ fn invent_repository(repo: &Path, invented: &Invented) -> io::Result<()> {
         "--initial-branch=main",
         ".",
     ])?;
-    // The run reads this repository with the user's configuration: the repository's own wins.
-    git(&["config", "core.autocrlf", "false"])?;
-    git(&["config", "core.eol", "lf"])?;
     let policy = format!(
         r#"# The policy of the repository that `microbox demo` invents.
 [egress]
@@ -681,7 +673,10 @@ reason = "demo: a made-up key"
     );
     let files = [
         (PROJECT_POLICY_FILE, policy),
-        (".gitattributes", "* -text -filter -ident\n".to_owned()),
+        (
+            ".gitattributes",
+            "* -text -filter -ident -working-tree-encoding\n".to_owned(),
+        ),
         (
             "customers.txt",
             format!(
