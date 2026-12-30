@@ -134,7 +134,6 @@ pub fn run(mut request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome 
         run_started,
     };
 
-    let version = || runtime.version().map_err(|e| e.to_string());
     let limits = policy.limits_over(request.limits);
     let patch_limit = limits.patch_bytes;
     let mut patch_file = None;
@@ -145,7 +144,7 @@ pub fn run(mut request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome 
             Ok(selected) => selected,
             Err(rejection) => break 'status record_toolchain_rejection(&mut log, rejection),
         };
-        if let Err(e) = preflight::check(&request.kvm, version) {
+        if let Err(e) = preflight::check(&request.kvm, runtime) {
             break 'status RunStatus::PreflightFailed(e);
         }
         let secrets = match request.secrets.load(policy.secrets()) {

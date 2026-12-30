@@ -21,7 +21,8 @@ const TAG: &str = "v9.9.9";
 const PROGRAM: &str = "the program\n";
 /// `printf 'the program\n' | sha256sum`
 const PROGRAM_SHA256: &str = "221dd9a75970db077b86f8a4b7a3ea9645dad8c532e27f8cae0fbd940674fa0f";
-const FILES: [&str; 4] = [
+const FILES: [&str; 5] = [
+    "install.sh",
     "microbox",
     "microbox.sha256",
     "microbox.sigstore.json",
@@ -110,6 +111,7 @@ impl Release {
             "dist/microbox.sha256",
             &format!("{PROGRAM_SHA256}  microbox\n"),
         );
+        dir.write("dist/install.sh", "#!/bin/sh\n");
         dir.write("dist/microbox.sigstore.json", "{\"signature\": true}\n");
         dir.write("dist/THIRD-PARTY-LICENSES.txt", "licences\n");
         dir.write("dist/notes.md", "## What is new\n\n- `a` \"b\"\n");

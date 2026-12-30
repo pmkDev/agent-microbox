@@ -293,7 +293,13 @@ fn a_dry_run_builds_and_checks_everything_and_publishes_nothing() {
     // Skipped with `publish`.
     let release = job(RELEASE_WORKFLOW, "release");
     assert_eq!(field(&release, "if"), None);
-    assert_eq!(field(&release, "needs").unwrap(), "[build, publish]");
+    assert_eq!(
+        field(&release, "needs").unwrap(),
+        "[build, publish, installation]"
+    );
+    let installation = job(RELEASE_WORKFLOW, "installation");
+    assert_eq!(field(&installation, "if"), None);
+    assert_eq!(field(&installation, "needs").unwrap(), "publish");
 
     let build = job_text("build");
     for publishing in [
@@ -313,6 +319,7 @@ fn a_dry_run_builds_and_checks_everything_and_publishes_nothing() {
         "sha256sum microbox > microbox.sha256",
         "sh .github/scripts/release-notes.sh ",
         "images/check-cli-image.sh ",
+        "install/test/run.sh built dist/microbox",
     ] {
         assert!(build.contains(made), "build does not run `{made}`");
     }
@@ -472,6 +479,7 @@ fn the_program_is_checked_and_signed_before_anything_is_pushed_and_then_released
     let steps = [
         "echo \"$SHA256  dist/microbox\" | sha256sum -c -",
         "- name: Sign the program (keyless), and verify it as the release notes say",
+        "sh .github/scripts/install-script.sh dist",
         "docker push",
         "- name: The CLI image holds the program of the release, byte for byte",
         "- name: Keep what the release is made of",
@@ -499,6 +507,7 @@ fn the_program_is_checked_and_signed_before_anything_is_pushed_and_then_released
             .map(|line| line.trim())
             .collect::<Vec<_>>(),
         [
+            "dist/install.sh",
             "dist/microbox",
             "dist/microbox.sha256",
             "dist/microbox.sigstore.json",
@@ -515,6 +524,23 @@ fn commands(id: &str) -> Vec<String> {
         .filter_map(|line| line.trim().trim_start_matches("- ").strip_prefix("run: "))
         .map(str::to_owned)
         .collect()
+}
+
+/// The signature of a release exists only in the release itself, so this is where the installation
+/// is tried with the real one, by a job that can write nothing.
+#[test]
+fn a_release_is_installed_before_it_is_published() {
+    assert_eq!(
+        commands("installation"),
+        ["install/test/run.sh released dist"]
+    );
+    let lines = job(RELEASE_WORKFLOW, "installation");
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    assert_eq!(block(&lines, "    permissions:"), ["      contents: read"]);
+    // What `release` attaches: the same artefact.
+    for id in ["installation", "release"] {
+        assert!(job_text(id).contains("          name: release\n"), "{id}");
+    }
 }
 
 /// Of the repository's code, the job that can write releases runs only the script that makes one.

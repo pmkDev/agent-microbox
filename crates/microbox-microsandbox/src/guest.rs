@@ -281,7 +281,9 @@ fn shell(script: &str) -> GuestCommand {
     }
 }
 
-/// A fresh sandbox name: `microbox-` and 16 lowercase hex digits.
+/// A fresh sandbox name: `microbox-` and 8 lowercase hex digits. That is enough to tell boxes
+/// apart that exist at the same time, and more would make every path below [`box_home`] longer.
+/// If a name is in use after all, the box does not start: its lock file is there already.
 pub fn new_box_name() -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
@@ -300,15 +302,16 @@ pub fn new_box_name() -> String {
             .unwrap_or_default(),
     );
     hasher.write_u32(std::process::id());
-    format!("{BOX_NAME_PREFIX}{:016x}", hasher.finish())
+    format!("{BOX_NAME_PREFIX}{:08x}", hasher.finish() >> 32)
 }
 
 /// The sandbox name behind `id`. Only names this adapter hands out are accepted: an id read
-/// back from the state directory must not lead to another sandbox or another path.
+/// back from the state directory must not lead to another sandbox or another path. Up to 0.4.0
+/// a name had 16 digits; what such a version left is still cleaned up.
 pub fn box_name(id: &BoxId) -> Result<&str, RuntimeError> {
     let name = id.as_str();
     let valid = name.strip_prefix(BOX_NAME_PREFIX).is_some_and(|hex| {
-        hex.len() == 16
+        [8, 16].contains(&hex.len())
             && hex
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -323,28 +326,34 @@ pub fn box_name(id: &BoxId) -> Result<&str, RuntimeError> {
     }
 }
 
-/// The runtime home of the box `name` (a name from [`box_name`]): `<msb home>/mb/<hex>`. Each
+/// The runtime home of the box `name` (a name from [`box_name`]): `<boxes>/<hex>`. Each
 /// box gets its own catalog database, sandbox directory and TLS CA there, so that all of it,
 /// the secret values the runtime persists included, goes away with the box (INV-23). Kept
-/// short because the runtime derives Unix socket paths from it.
-pub fn box_home(msb_home: &Path, name: &str) -> PathBuf {
+/// short because the runtime derives Unix socket paths from it ([`LONGEST_BOXES_DIR`]).
+pub fn box_home(boxes: &Path, name: &str) -> PathBuf {
     let hex = name.strip_prefix(BOX_NAME_PREFIX).unwrap_or(name);
-    msb_home.join("mb").join(hex)
+    boxes.join(hex)
 }
 
-/// The lock file guarding the runtime home of box `name`: `<msb home>/mb/<hex>.lock`. The
+/// How many bytes the path of the directory of all box homes can have. The longest socket path
+/// that the runtime makes from it is `<boxes>/<box>/run/sandboxes/<24 hex digits>/control.sock`,
+/// and Linux allows 107 bytes for one.
+pub const LONGEST_BOXES_DIR: usize =
+    107 - "/01234567/run/sandboxes/0123456789abcdef01234567/control.sock".len();
+
+/// The lock file guarding the runtime home of box `name`: `<boxes>/<hex>.lock`. The
 /// adapter creates and locks it before it creates the home and holds it while the box lives in
 /// this process ([`microbox::OwnerLock`]).
-pub fn box_lock(msb_home: &Path, name: &str) -> PathBuf {
+pub fn box_lock(boxes: &Path, name: &str) -> PathBuf {
     let hex = name.strip_prefix(BOX_NAME_PREFIX).unwrap_or(name);
-    msb_home.join("mb").join(format!("{hex}.lock"))
+    boxes.join(format!("{hex}.lock"))
 }
 
-/// Boxes whose runtime home (or lock file) exists under `msb_home` but whose lock no live
+/// Boxes whose runtime home (or lock file) exists in `boxes` but whose lock no live
 /// process holds: what a killed CLI left behind (INV-23). Only names of this adapter count;
-/// anything else under `mb/` is ignored. In name order.
-pub fn abandoned_boxes(msb_home: &Path) -> std::io::Result<Vec<BoxId>> {
-    let entries = match std::fs::read_dir(msb_home.join("mb")) {
+/// anything else in there is ignored. In name order.
+pub fn abandoned_boxes(boxes: &Path) -> std::io::Result<Vec<BoxId>> {
+    let entries = match std::fs::read_dir(boxes) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
@@ -364,7 +373,7 @@ pub fn abandoned_boxes(msb_home: &Path) -> std::io::Result<Vec<BoxId>> {
     let mut abandoned = Vec::new();
     for name in names {
         // Claimed only to look; the lock goes again at once. Destroy removes the lock file.
-        if microbox::OwnerLock::claim_abandoned(&box_lock(msb_home, &name))?.is_some() {
+        if microbox::OwnerLock::claim_abandoned(&box_lock(boxes, &name))?.is_some() {
             abandoned.push(BoxId::new(name));
         }
     }

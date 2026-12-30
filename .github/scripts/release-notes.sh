@@ -3,8 +3,8 @@
 #
 # They start with what is new, what breaks and how to update, which a person writes in
 # release-notes/$TAG.md: exactly those three sections, in that order, none of them empty. Without
-# them nothing is written and the release fails. Then come the download of the program, the CLI
-# image and the agent images that the program pins.
+# them nothing is written and the release fails. Then come the installation, the download of the
+# program, the CLI image and the agent images that the program pins.
 #
 # Usage: release-notes.sh <output file>, from the repository's root, with TAG, REPOSITORY, IMAGE,
 # DIGEST (of the pushed CLI image), SHA256 and GLIBC (of the program) and RUSTC set.
@@ -64,6 +64,16 @@ issuer="https://token.actions.githubusercontent.com"
   cat <<EOF
 
 Only the newest 0.x release gets fixes.
+
+## Install
+
+On Linux x86_64 with glibc 2.39 or newer, for one user and without \`sudo\`, together with the runtime and \`cosign\` that it needs:
+
+\`\`\`sh
+curl -fsSL $download/install.sh | sh
+\`\`\`
+
+What the script checks and how to remove it: [docs/install.md](https://github.com/$REPOSITORY/blob/$TAG/docs/install.md).
 
 ## The program
 
