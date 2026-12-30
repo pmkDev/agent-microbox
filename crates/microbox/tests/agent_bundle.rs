@@ -114,6 +114,7 @@ fn the_archive_is_downloaded_once_and_every_run_copies_it_into_its_box() {
                 "run_started",
                 "image_verified",
                 "agent_bundle_verified",
+                "workspace_created",
                 "agent_bundle_copied",
                 "run_finished"
             ]
@@ -124,9 +125,9 @@ fn the_archive_is_downloaded_once_and_every_run_copies_it_into_its_box() {
             "https://agents.example.org/test-agent-1.2.3.tgz"
         );
         assert_eq!(events[2]["sha256"], TEST_AGENT.sha256);
-        assert_eq!(events[3]["agent"], AGENT);
-        assert_eq!(events[3]["bytes"], AGENT_ARCHIVE.len());
-        assert!(events[3]["duration_ms"].is_u64());
+        assert_eq!(events[4]["agent"], AGENT);
+        assert_eq!(events[4]["bytes"], AGENT_ARCHIVE.len());
+        assert!(events[4]["duration_ms"].is_u64());
 
         // Nothing but the archive stays on the host.
         assert_eq!(
@@ -277,12 +278,13 @@ fn a_change_to_the_runs_own_copy_ends_the_run_before_the_changed_bytes_reach_the
                 "run_started",
                 "image_verified",
                 "agent_bundle_verified",
+                "workspace_created",
                 "hook_result",
                 "agent_bundle_rejected",
                 "run_finished"
             ]
         );
-        let reason = events[4]["reason"].as_str().unwrap();
+        let reason = events[5]["reason"].as_str().unwrap();
         assert!(reason.contains("changed after the check"), "{reason}");
     }
 }

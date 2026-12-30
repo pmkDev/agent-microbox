@@ -76,8 +76,8 @@ pub struct WorkspaceRequest {
 /// load the secrets, destroy leftovers of earlier runs, resolve the pinned image digest and check
 /// its signature identity, take the run's own copy of the packages, scanned for login state,
 /// fetch and check the toolchain bundles and the agent bundle, wait for a parallel slot, create
-/// the workspace and scan it, run the `pre-start` hooks, start the box, copy the toolchains, the
-/// agent bundle, the packages and the workspace in, run the agent under the wall-clock and idle
+/// and record the workspace and scan it, run the `pre-start` hooks, start the box, copy the
+/// toolchains, the agent bundle, the packages and the workspace in, run the agent under the wall-clock and idle
 /// limits, collect the patch of a successful agent, record egress events, destroy the box, notify
 /// the `on-violation` hooks, remove the workspace, validate the patch against the patch size
 /// limit, record `run_finished`. From the secrets on, every event, every hook input and the
@@ -594,7 +594,8 @@ fn with_workspace(
             )));
         }
     };
-    let result = refuse_login_state(&workspace, log)
+    let result = record_workspace(&workspace, log)
+        .and_then(|()| refuse_login_state(&workspace, log))
         .and_then(|()| pre_start(hooks, log))
         .and_then(|()| drive_box(request, run_id, contents, &workspace, runtime, hooks, log));
     let removed = workspace
@@ -612,6 +613,23 @@ fn with_workspace(
             path.display()
         ))),
     }
+}
+
+/// Records `workspace_created`: what the patch of this run belongs to.
+fn record_workspace(workspace: &Workspace, log: &mut EventLog) -> Result<(), RunStatus> {
+    let repository = workspace
+        .repository()
+        .map_err(|e| RunStatus::InternalError(format!("cannot name the repository: {e}")))?;
+    let event = Event::WorkspaceCreated {
+        repository: repository.to_string_lossy().into_owned(),
+        base_commit: workspace.base().as_str().to_owned(),
+    };
+    log.write(&event).map(drop).map_err(|e| {
+        RunStatus::InternalError(format!(
+            "cannot write event file {}: {e}",
+            log.path().display()
+        ))
+    })
 }
 
 /// Scans the workspace copy for agent login state before any box starts (INV-24).

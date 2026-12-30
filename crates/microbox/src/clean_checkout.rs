@@ -1,0 +1,241 @@
+//! A clean checkout to apply a validated patch in, for a repository that nobody vouches for
+//! (INV-33).
+//!
+//! Git starts programs that a repository's config names: hooks, filters, merge drivers, signing
+//! programs, transports for missing objects. The list grows with git's versions, so this module
+//! does not try to switch each of them off. It gives git another git directory, made for this one
+//! use, whose config this program wrote. Of the user's repository only two things are linked into
+//! it: the objects and the references. Its config, hooks, attributes, index and files are never
+//! read here, and neither is the user's own or the system's git config.
+//!
+//! The checkout is an index without files. So no file is converted by a filter, no name in the
+//! patch reaches the file system, and nothing has to be deleted that a patch named.
+
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use crate::events::RunId;
+use crate::owner_lock::OwnerLock;
+use crate::patch::ValidatedPatch;
+use crate::workspace::{
+    CommitId, WorkspaceError, check, git, git_command, io_err, output_with_stdin, repository,
+    worktree_lock,
+};
+
+/// Who made a commit, as git knows the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Identity {
+    pub(crate) name: Vec<u8>,
+    pub(crate) email: Vec<u8>,
+}
+
+/// The git directory, removed on drop. What a killed process leaves is removed by the next run,
+/// like a worktree: it lies in the same directory, under a run id of its own with a lock file.
+pub(crate) struct CleanCheckout {
+    path: PathBuf,
+    base: CommitId,
+    lock: Option<OwnerLock>,
+}
+
+impl CleanCheckout {
+    /// Prepares a git directory below `worktrees_dir` for the repository of the checkout `repo`
+    /// and `base`, one of its commits. `None` when the repository does not have that commit.
+    pub(crate) fn create(
+        repo: &Path,
+        base: &CommitId,
+        worktrees_dir: &Path,
+    ) -> Result<Option<Self>, WorkspaceError> {
+        let common_dir = repository(repo)?;
+        let refs = RefFormat::of(repo)?;
+        std::fs::create_dir_all(worktrees_dir).map_err(io_err("create the worktrees directory"))?;
+        let id = RunId::generate();
+        let lock = OwnerLock::create(&worktree_lock(worktrees_dir, id.as_str()))
+            .map_err(io_err("lock the clean checkout"))?;
+        // Everything from here on is undone by the drop.
+        let checkout = Self {
+            path: worktrees_dir.join(id.as_str()),
+            base: base.clone(),
+            lock: Some(lock),
+        };
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&checkout.path)
+            .map_err(io_err("create the clean checkout"))?;
+        checkout.init(refs)?;
+        checkout
+            .link(&common_dir, refs)
+            .map_err(io_err("link the repository's objects and references"))?;
+        let commit = format!("{}^{{commit}}", base.as_str());
+        if !checkout.git(&["cat-file", "-e", &commit])?.status.success() {
+            return Ok(None);
+        }
+        checkout
+            .git(&["read-tree", base.as_str()])
+            .and_then(|out| check(out, "read-tree"))?;
+        Ok(Some(checkout))
+    }
+
+    fn init(&self, refs: RefFormat) -> Result<(), WorkspaceError> {
+        let objects = match self.base.as_str().len() {
+            64 => "--object-format=sha256",
+            _ => "--object-format=sha1",
+        };
+        // No template: it could bring hooks and a config. The branch only fills `HEAD`, which
+        // nothing here uses.
+        let mut args = vec!["init", "--quiet", "--bare", "--template=", objects];
+        args.push("--initial-branch=none");
+        args.extend(refs.init_option());
+        args.push(".");
+        self.git(&args).and_then(|out| check(out, "init"))
+    }
+
+    /// Replaces the empty objects and references with links to the repository's.
+    fn link(&self, common_dir: &Path, refs: RefFormat) -> io::Result<()> {
+        for name in std::iter::once("objects").chain(refs.names().iter().copied()) {
+            let own = self.path.join(name);
+            match std::fs::remove_dir_all(&own) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => symlink(common_dir.join(name), &own)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the repository has the reference `name`, given in full.
+    pub(crate) fn has_ref(&self, name: &str) -> Result<bool, WorkspaceError> {
+        let out = self.git(&["show-ref", "--verify", "--quiet", name])?;
+        Ok(out.status.success())
+    }
+
+    /// Applies `patch` to the base commit. The inner error is git's reason why it does not apply.
+    pub(crate) fn apply(
+        &self,
+        patch: &ValidatedPatch,
+    ) -> Result<Result<(), String>, WorkspaceError> {
+        let mut apply = self.command();
+        apply.args(["apply", "--cached", "--whitespace=nowarn", "-"]);
+        match check(output_with_stdin(apply, patch.as_bytes())?, "apply") {
+            Err(WorkspaceError::Git { message, .. }) => Ok(Err(message)),
+            other => other.map(Ok),
+        }
+    }
+
+    /// Commits what was applied, on top of the base commit, by `author`, unsigned. No reference
+    /// leads to the commit yet.
+    pub(crate) fn commit(
+        &self,
+        author: &Identity,
+        message: &str,
+    ) -> Result<CommitId, WorkspaceError> {
+        let tree = object_id(self.git(&["write-tree"])?, "write-tree")?;
+        let (name, email) = (os(&author.name), os(&author.email));
+        let mut commit = self.command();
+        commit
+            .args(["commit-tree", tree.as_str(), "-p", self.base.as_str()])
+            .env("GIT_AUTHOR_NAME", name)
+            .env("GIT_AUTHOR_EMAIL", email)
+            .env("GIT_COMMITTER_NAME", name)
+            .env("GIT_COMMITTER_EMAIL", email);
+        object_id(
+            output_with_stdin(commit, message.as_bytes())?,
+            "commit-tree",
+        )
+    }
+
+    /// Creates the reference `name` for `commit`. Fails if it exists: git compares and writes in
+    /// one step, under the same lock as every other git in the repository.
+    pub(crate) fn create_ref(&self, name: &str, commit: &CommitId) -> Result<(), WorkspaceError> {
+        let missing = "0".repeat(commit.as_str().len());
+        self.git(&["update-ref", "--no-deref", name, commit.as_str(), &missing])
+            .and_then(|out| check(out, "update-ref"))
+    }
+
+    /// Git in this directory, which is named, so that git looks for no other, and with no config
+    /// but the one written here.
+    fn command(&self) -> Command {
+        let mut cmd = git_command(&self.path);
+        cmd.env_remove("HOME")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            // Replacement references could swap the base commit for another one.
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            // The validator knows `.git` as Linux and Windows read it, git also as macOS does.
+            .args(["-c", "core.protectHFS=true", "-c", "core.protectNTFS=true"])
+            .arg("--git-dir=.");
+        cmd
+    }
+
+    fn git(&self, args: &[&str]) -> Result<Output, WorkspaceError> {
+        self.command()
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(io_err("run git"))
+    }
+}
+
+impl Drop for CleanCheckout {
+    fn drop(&mut self) {
+        // Removes the links, not what they lead to.
+        let _ = std::fs::remove_dir_all(&self.path);
+        if let Some(lock) = self.lock.take() {
+            let _ = lock.release();
+        }
+    }
+}
+
+/// How a repository stores its references.
+#[derive(Clone, Copy)]
+enum RefFormat {
+    Files,
+    /// `Files`, in a git before 2.44, which has no other format and no option that names one.
+    OnlyFiles,
+    Reftable,
+}
+
+impl RefFormat {
+    fn of(repo: &Path) -> Result<Self, WorkspaceError> {
+        let out = git(repo, &["rev-parse", "--show-ref-format"])?;
+        let format = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        check(out, "rev-parse --show-ref-format")?;
+        match format.as_str() {
+            "files" => Ok(Self::Files),
+            "reftable" => Ok(Self::Reftable),
+            // An old git prints an option it does not know.
+            "--show-ref-format" => Ok(Self::OnlyFiles),
+            _ => Err(WorkspaceError::UnknownRefFormat(format)),
+        }
+    }
+
+    fn init_option(self) -> Option<&'static str> {
+        match self {
+            Self::Files => Some("--ref-format=files"),
+            Self::OnlyFiles => None,
+            Self::Reftable => Some("--ref-format=reftable"),
+        }
+    }
+
+    /// What holds the references in a git directory.
+    fn names(self) -> &'static [&'static str] {
+        match self {
+            Self::Files | Self::OnlyFiles => &["refs", "packed-refs"],
+            Self::Reftable => &["reftable"],
+        }
+    }
+}
+
+fn object_id(out: Output, action: &'static str) -> Result<CommitId, WorkspaceError> {
+    let id = CommitId::parse(String::from_utf8_lossy(&out.stdout).trim());
+    check(out, action)?;
+    id.ok_or(WorkspaceError::Git {
+        action,
+        message: "no object id in its output".to_owned(),
+    })
+}
+
+fn os(bytes: &[u8]) -> &std::ffi::OsStr {
+    std::os::unix::ffi::OsStrExt::from_bytes(bytes)
+}

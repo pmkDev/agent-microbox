@@ -166,7 +166,15 @@ fn a_dev_image_boots_unverified_and_every_event_of_the_run_is_tagged() {
     );
     let events = read_events(&outcome.events_file.unwrap());
     let types: Vec<&str> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
-    assert_eq!(types, ["run_started", "image_unverified", "run_finished"]);
+    assert_eq!(
+        types,
+        [
+            "run_started",
+            "image_unverified",
+            "workspace_created",
+            "run_finished"
+        ]
+    );
     assert_eq!(events[1]["image"], "microbox-claude:dev");
     for event in &events {
         assert_eq!(event["dev_image"], true, "{event}");

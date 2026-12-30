@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use microbox::{
-    AgentCommand, BaseCommit, ImageChoice, PolicyRequest, SecretSource, Toolchain, profile_names,
+    AgentCommand, BaseCommit, ImageChoice, PolicyRequest, RunId, SecretSource, Toolchain,
+    profile_names,
 };
 
 pub const USAGE: &str = "\
@@ -17,6 +18,7 @@ Usage:
   microbox fetch --store <dir> [--image <name>]... [--toolchain <name>@<version>]... [--json]
   microbox stop --all [--state-dir <dir>] [--json]
   microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
+  microbox branch <run-id> [--events-dir <dir>] [--json]
   microbox --version [--json]
   microbox --help
 
@@ -32,6 +34,8 @@ fetch puts pinned images and toolchains into an image store; --store runs from i
 nothing from the network.
 --secret-source reads a policy secret from another source on this host (env:<VAR>,
 keepassxc:<entry>); --keepassxc-db names the database for keepassxc sources.
+branch commits the changes of a run, unsigned, to the new branch microbox/<run-id> of the current
+repository. Your checkout stays as it is.
 Exit codes: docs/configuration.md.
 ";
 
@@ -47,6 +51,7 @@ pub enum Command {
     Fetch(FetchArgs),
     StopAll(StopArgs),
     Events(EventsArgs),
+    Branch(BranchArgs),
 }
 
 #[derive(Debug)]
@@ -96,6 +101,13 @@ pub struct EventsArgs {
     pub json: bool,
 }
 
+#[derive(Debug)]
+pub struct BranchArgs {
+    pub run_id: RunId,
+    pub events_dir: PathBuf,
+    pub json: bool,
+}
+
 impl EventsArgs {
     /// The event file to read: `run` itself if it names an existing file, otherwise
     /// `<events_dir>/<run>.jsonl`.
@@ -117,6 +129,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> 
         Some("fetch") => parse_fetch(args).map(Command::Fetch),
         Some("stop") => parse_stop(args).map(Command::StopAll),
         Some("events") => parse_events(args).map(Command::Events),
+        Some("branch") => parse_branch(args).map(Command::Branch),
         Some(other) => Err(format!("unknown command `{other}`")),
     }
 }
@@ -314,6 +327,34 @@ fn parse_events(mut args: impl Iterator<Item = String>) -> Result<EventsArgs, St
     Ok(EventsArgs {
         run,
         types,
+        events_dir,
+        json,
+    })
+}
+
+fn parse_branch(mut args: impl Iterator<Item = String>) -> Result<BranchArgs, String> {
+    let mut run_id = None;
+    let mut events_dir = PathBuf::from(DEFAULT_EVENTS_DIR);
+    let mut json = false;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--events-dir" => {
+                events_dir = PathBuf::from(args.next().ok_or("`--events-dir` needs a value")?);
+            }
+            "--json" => json = true,
+            other if other.starts_with('-') => {
+                return Err(format!("unknown option `{other}` for `branch`"));
+            }
+            other if run_id.is_none() => {
+                run_id = Some(RunId::parse(other).ok_or(format!(
+                    "`{other}` is not a run id (like 20261201T221500Z-3f9a0c1d2e4b5a69)"
+                ))?);
+            }
+            other => return Err(format!("unexpected argument `{other}` for `branch`")),
+        }
+    }
+    Ok(BranchArgs {
+        run_id: run_id.ok_or("`branch` needs a run id")?,
         events_dir,
         json,
     })

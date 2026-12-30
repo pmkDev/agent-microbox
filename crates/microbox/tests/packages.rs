@@ -98,13 +98,14 @@ fn the_folder_is_copied_into_the_box_before_the_workspace_and_an_event_says_so()
         [
             "run_started",
             "image_verified",
+            "workspace_created",
             "packages_copied",
             "run_finished"
         ]
     );
-    assert_eq!(events[2]["files"], 2);
-    assert_eq!(events[2]["bytes"], 17);
-    assert!(events[2]["duration_ms"].is_u64());
+    assert_eq!(events[3]["files"], 2);
+    assert_eq!(events[3]["bytes"], 17);
+    assert!(events[3]["duration_ms"].is_u64());
     // The folder is the caller's: it stays as it was, and no copy stays on the host.
     assert_eq!(
         list_tree(&folder),

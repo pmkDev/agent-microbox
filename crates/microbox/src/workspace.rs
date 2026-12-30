@@ -36,6 +36,8 @@ pub enum WorkspaceError {
         action: &'static str,
         message: String,
     },
+    #[error("the repository's references are in a format this build does not know: {0}")]
+    UnknownRefFormat(String),
     #[error("{action}: {source}")]
     Io {
         action: &'static str,
@@ -44,7 +46,7 @@ pub enum WorkspaceError {
     },
 }
 
-fn io_err(action: &'static str) -> impl FnOnce(io::Error) -> WorkspaceError {
+pub(crate) fn io_err(action: &'static str) -> impl FnOnce(io::Error) -> WorkspaceError {
     move |source| WorkspaceError::Io { action, source }
 }
 
@@ -53,6 +55,12 @@ fn io_err(action: &'static str) -> impl FnOnce(io::Error) -> WorkspaceError {
 pub struct CommitId(String);
 
 impl CommitId {
+    /// `s` as a full object id (SHA-1 or SHA-256), as git writes it.
+    pub(crate) fn parse(s: &str) -> Option<Self> {
+        let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        (matches!(s.len(), 40 | 64) && s.bytes().all(hex)).then(|| Self(s.to_owned()))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -88,6 +96,11 @@ impl Workspace {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The repository of this worktree, see [`repository`].
+    pub(crate) fn repository(&self) -> Result<PathBuf, WorkspaceError> {
+        repository(&self.repo)
     }
 
     /// The directories the repository's files belong to, without links in their paths. The worktree
@@ -199,12 +212,9 @@ pub fn apply_in_clean_checkout(
     if patch.is_empty() {
         return Ok(());
     }
-    let applied = git_with_stdin(
-        dest,
-        &["apply", "--index", "--whitespace=nowarn", "-"],
-        patch.as_bytes(),
-    )
-    .and_then(|out| check(out, "apply"));
+    let mut apply = git_command(dest);
+    apply.args(["apply", "--index", "--whitespace=nowarn", "-"]);
+    let applied = output_with_stdin(apply, patch.as_bytes()).and_then(|out| check(out, "apply"));
     if let Err(e) = applied {
         let _ = remove_worktree(repo, dest);
         return Err(e);
@@ -234,11 +244,7 @@ fn resolve_base(repo: &Path, base: &str) -> Result<CommitId, WorkspaceError> {
     if !out.status.success() {
         return Err(unknown());
     }
-    let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    if id.len() < 40 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(unknown());
-    }
-    Ok(CommitId(id))
+    CommitId::parse(String::from_utf8_lossy(&out.stdout).trim()).ok_or_else(unknown)
 }
 
 fn add_worktree(repo: &Path, base: &CommitId, path: &Path) -> Result<(), WorkspaceError> {
@@ -375,6 +381,14 @@ fn common_dir(repo: &Path) -> Result<PathBuf, WorkspaceError> {
     Ok(path)
 }
 
+/// What tells the repository of the checkout `repo` from others: the git directory all its
+/// worktrees share, without links in its path.
+pub(crate) fn repository(repo: &Path) -> Result<PathBuf, WorkspaceError> {
+    common_dir(repo)?
+        .canonicalize()
+        .map_err(io_err("resolve the repository's path"))
+}
+
 /// Removes the entries of runs that were killed together with their `git worktree add` before
 /// it had filled `commondir`. Every later `add` would fail on such an entry, and `prune` keeps
 /// it, because git marks an unfinished entry as locked. Call with the lock held, so that the
@@ -408,7 +422,7 @@ const REDIRECTING_ENV: [&str; 7] = [
     "GIT_NAMESPACE",
 ];
 
-fn git_command(dir: &Path) -> Command {
+pub(crate) fn git_command(dir: &Path) -> Command {
     // No inherited environment: a secret in the CLI's environment never reaches git.
     let mut cmd = crate::child_env::command("git");
     cmd.arg("-C").arg(dir).args([
@@ -423,7 +437,7 @@ fn git_command(dir: &Path) -> Command {
     cmd
 }
 
-fn git<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Result<Output, WorkspaceError> {
+pub(crate) fn git<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Result<Output, WorkspaceError> {
     git_command(dir)
         .args(args)
         .stdin(Stdio::null())
@@ -431,9 +445,9 @@ fn git<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Result<Output, WorkspaceError
         .map_err(io_err("run git"))
 }
 
-fn git_with_stdin(dir: &Path, args: &[&str], input: &[u8]) -> Result<Output, WorkspaceError> {
-    let mut child = git_command(dir)
-        .args(args)
+/// Runs `git`, a command from [`git_command`], with `input` on its stdin.
+pub(crate) fn output_with_stdin(mut git: Command, input: &[u8]) -> Result<Output, WorkspaceError> {
+    let mut child = git
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -448,7 +462,7 @@ fn git_with_stdin(dir: &Path, args: &[&str], input: &[u8]) -> Result<Output, Wor
     Ok(out)
 }
 
-fn check(out: Output, action: &'static str) -> Result<(), WorkspaceError> {
+pub(crate) fn check(out: Output, action: &'static str) -> Result<(), WorkspaceError> {
     if out.status.success() {
         Ok(())
     } else {
