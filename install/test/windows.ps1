@@ -55,6 +55,7 @@ function Assert-NotSaid([string] $Text) {
 
 $config = Join-Path $work '.wslconfig'
 $installIt = 'set -o pipefail; curl -fsSL https://github.com/pmkDev/agent-microbox/releases/latest/download/install.sh | sh'
+$documented = 'powershell -NoProfile -Command "irm https://github.com/pmkDev/agent-microbox/releases/latest/download/install.ps1 | iex"'
 $inUbuntu = '--distribution Ubuntu-24.04 --cd ~ --exec bash -c'
 
 # A Windows 11 on which everything is ready, with the changes of $Differences.
@@ -62,7 +63,7 @@ function New-Machine([hashtable] $Differences = @{}) {
     Get-ChildItem -LiteralPath $work -Force -Filter '.wslconfig*' | Remove-Item -Force
     $machine = @{
         Windows       = @{ Build = 26100; Product = 'WinNT'; Processor = 'AMD64'; Hypervisor = $true; Firmware = $false; Model = 'Contoso Laptop 5' }
-        Wsl           = @{ Service = $true; Version = '2.6.1'; Compute = $true; Platform = 1; SinceBoot = $null }
+        Wsl           = @{ Service = $true; Version = '2.6.1'; Compute = $true; Network = $true; Platform = 1; SinceBoot = $null; Default = $null }
         # Name: version of WSL, version of Ubuntu, user.
         Distributions = @{ 'Ubuntu-24.04' = @(2, '24.04', 1000) }
         Running       = @()
@@ -84,7 +85,7 @@ function New-Machine([hashtable] $Differences = @{}) {
 function New-FreshMachine {
     New-Machine @{
         Windows = @{ Build = 26100; Product = 'WinNT'; Processor = 'AMD64'; Hypervisor = $false; Firmware = $true; Model = 'Contoso Laptop 5' }
-        Wsl = @{ Service = $false; Version = $null; Compute = $false; Platform = 2; SinceBoot = $null }
+        Wsl = @{ Service = $false; Version = $null; Compute = $false; Network = $false; Platform = 2; SinceBoot = $null; Default = $null }
         Distributions = @{}; Microbox = $false; Answers = $null
     }
 }
@@ -146,7 +147,10 @@ function Invoke-Wsl([string[]] $Arguments) {
     $code = if ($m.Codes.ContainsKey($Arguments[0])) { $m.Codes[$Arguments[0]] } else { 0 }
     if ($code -ne 0) { return $code }
     switch -Wildcard ($command) {
-        '--install *' { $m.Distributions['Ubuntu-24.04'] = @(2, '24.04', 0) }
+        '--install *' {
+            $version = if ($m.Wsl.Default -eq 1 -and -not $command.EndsWith('--version 2')) { 1 } else { 2 }
+            $m.Distributions['Ubuntu-24.04'] = @($version, '24.04', 0)
+        }
         '--update' { $m.Wsl.Version = '2.6.1' }
         '--shutdown' { $m.Nested = & $m.NestedLater }
         '--distribution Ubuntu-24.04' { $m.Distributions['Ubuntu-24.04'][2] = 1000 }
@@ -178,10 +182,11 @@ $setup = "wsl $inUbuntu ~/.local/bin/microbox setup"
 Test 'a fresh Windows 11 gets WSL, and after a restart the same command goes on to the end' {
     $machine = New-FreshMachine
     # Only the restart brings what the feature needs.
-    $machine.AfterElevated = { $m.Wsl = @{ Service = $true; Version = '2.6.1'; Compute = $false; Platform = 1; SinceBoot = 'VirtualMachinePlatform' } }
+    $machine.AfterElevated = { $m.Wsl = @{ Service = $true; Version = '2.6.1'; Compute = $false; Network = $false; Platform = 1; SinceBoot = 'VirtualMachinePlatform'; Default = $null } }
     Start-It $machine
     Assert-Equal $m.Changes 'elevated wsl.exe --install --no-distribution'
-    Assert-Said 'RESTART IT YOURSELF', 'type the same command again', 'Nothing starts by itself'
+    # The window is gone after the restart, and with it the command.
+    Assert-Said 'RESTART IT YOURSELF', 'type the same command again', "`n  | $documented`n", 'Nothing starts by itself'
 
     # Too early: it changes nothing and says it again.
     Start-It $machine
@@ -189,7 +194,7 @@ Test 'a fresh Windows 11 gets WSL, and after a restart the same command goes on 
     Assert-Equal $m.Asked 0
     Assert-Said 'RESTART IT YOURSELF'
 
-    $machine.Wsl = @{ Service = $true; Version = '2.6.1'; Compute = $true; Platform = 1; SinceBoot = $null }
+    $machine.Wsl = @{ Service = $true; Version = '2.6.1'; Compute = $true; Network = $true; Platform = 1; SinceBoot = $null; Default = $null }
     $machine.Windows.Hypervisor = $true
     $machine.Windows.Firmware = $false
     Start-It $machine
@@ -218,8 +223,8 @@ Test 'on a machine that is ready it asks nothing, changes nothing and starts set
 # Each machine lacks one thing that a step brings.
 $steps = [ordered] @{
     'WSL'                      = { New-FreshMachine }
-    'the Virtual Machine Platform' = { New-Machine @{ Wsl = @{ Service = $true; Version = '2.6.1'; Compute = $false; Platform = 2; SinceBoot = $null } } }
-    'a newer WSL'              = { New-Machine @{ Distributions = @{}; Wsl = @{ Service = $true; Version = '2.3.26'; Compute = $true; Platform = 1; SinceBoot = $null } } }
+    'the Virtual Machine Platform' = { New-Machine @{ Wsl = @{ Service = $true; Version = '2.6.1'; Compute = $false; Network = $false; Platform = 2; SinceBoot = $null; Default = $null } } }
+    'a newer WSL'              = { New-Machine @{ Distributions = @{}; Wsl = @{ Service = $true; Version = '2.3.26'; Compute = $true; Network = $true; Platform = 1; SinceBoot = $null; Default = $null } } }
     'Ubuntu'                   = { New-Machine @{ Distributions = @{} } }
     'a user'                   = { New-Machine @{ Distributions = @{ 'Ubuntu-24.04' = @(2, '24.04', 0) } } }
     'the entry in .wslconfig'  = { $machine = New-Machine @{ Nested = $false }; Set-Config "[wsl2]`nnestedVirtualization=false`n"; $machine }
@@ -351,6 +356,43 @@ Test 'a WSL without the Virtual Machine Platform gets only that' {
     $machine.Answers = @('n')
     Start-It $machine
     Assert-Said 'MISSING  WSL2'
+    # There this can look finished at once. Windows says with 3010 that it is not, and later the
+    # network of the virtual machines is still missing.
+    $machine.AfterElevated = { $m.Wsl.Platform = 1; $m.Wsl.Network = $true }
+    $machine.Codes['dism.exe'] = 3010
+    $machine.Answers = @('y')
+    Start-It $machine
+    Assert-Said 'RESTART IT YOURSELF'
+    Assert-Equal $m.Changes.Count 1
+    $machine.Wsl.Network = $false
+    Start-It $machine
+    Assert-Said 'RESTART IT YOURSELF'
+    Assert-Equal $m.Changes @()
+}
+
+Test 'a feature that WSL turned on since the last start of Windows needs a restart, whatever else is there' {
+    $machine = New-Machine @{ Distributions = @{} }
+    $machine.Wsl.SinceBoot = 'VirtualMachinePlatform'
+    Start-It $machine
+    Assert-Equal $m.Changes @()
+    Assert-Said 'RESTART IT YOURSELF'
+}
+
+Test 'before the feature is turned on it says that older VirtualBox and VMware can stop working' {
+    foreach ($missing in 'WSL', 'the Virtual Machine Platform') {
+        $machine = & $steps[$missing]
+        $machine.Answers = @('n')
+        Start-It $machine
+        Assert-Said 'VirtualBox', 'VMware'
+    }
+}
+
+Test 'Ubuntu gets WSL2 also where WSL1 is the default' {
+    $machine = New-Machine @{ Distributions = @{}; Microbox = $false; Answers = $null }
+    $machine.Wsl.Default = 1
+    Start-It $machine
+    Assert-Equal $m.Changes[0] 'wsl --install --distribution Ubuntu-24.04 --no-launch --version 2'
+    Assert-Equal $m.Changes[-1] $setup
 }
 
 Test 'a refused permission and a failure change nothing more' {
@@ -372,6 +414,7 @@ Test 'a refused permission and a failure change nothing more' {
 Test 'a WSL that works at once needs no restart' {
     $machine = New-FreshMachine
     $machine.Wsl.Compute = $true
+    $machine.Wsl.Network = $true
     $machine.Wsl.Platform = 1
     $machine.Windows.Hypervisor = $true
     $machine.AfterElevated = { $m.Wsl.Service = $true; $m.Wsl.Version = '2.6.1' }
@@ -612,7 +655,7 @@ Test 'a script that arrived only in part does nothing' {
 }
 
 Test 'the documents name the command that the script names' {
-    $command = 'powershell -NoProfile -Command "irm https://github.com/pmkDev/agent-microbox/releases/latest/download/install.ps1 | iex"'
+    $command = $documented
     if (-not $source.Contains("`n#   $command`n")) { throw 'the script does not name it' }
     $document = [IO.File]::ReadAllText((Join-Path $root 'docs/install.md')) -replace "`r`n", "`n"
     if (-not $document.Contains("`n``````powershell`n$command`n``````")) { throw 'docs/install.md does not name it' }
@@ -831,6 +874,7 @@ if ($onWindows) {
         Write-Output "        $($wsl.Keys | ForEach-Object { "$_=$($wsl[$_])" })" | Out-Host
         Assert-Equal $wsl.Service ([bool] (Get-Service | Where-Object { @('WSLService', 'LxssManager') -contains $_.Name }))
         Assert-Equal $wsl.Compute ([bool] (Get-Service | Where-Object { $_.Name -eq 'vmcompute' }))
+        if ($wsl.Network) { Assert-Equal ([bool] (Get-Service | Where-Object { $_.Name -eq 'HNS' })) $true 'the network' }
         Assert-Equal (Split-Path (Get-ConfigPath)) $env:USERPROFILE
     }
     Test 'the programs of Windows that it starts are there' {

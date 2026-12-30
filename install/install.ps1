@@ -110,10 +110,17 @@ function Get-WslFact {
         Service   = [bool] (Get-Service -Name 'WSLService', 'LxssManager' -ErrorAction SilentlyContinue)
         Version   = Get-RegistryValue "HKLM:\$lxss\MSI" 'Version'
         Compute   = [bool] (Get-Service -Name 'vmcompute' -ErrorAction SilentlyContinue)
+        # Hyper-V alone brings the service above too, but the driver only comes with the feature. WSL
+        # looks for it from this build on (wslutil.cpp, IsVirtualMachinePlatformInstalled).
+        Network   = [bool] (Get-Service -Name 'HNS' -ErrorAction SilentlyContinue) -and
+            ([Environment]::OSVersion.Version.Build -lt 22621 -or
+                (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\vfpext'))
         # 1: on.
         Platform  = Get-CimValue 'Win32_OptionalFeature' 'InstallState' "Name='VirtualMachinePlatform'"
         # WSL writes here which parts of Windows it turned on since Windows started.
         SinceBoot = Get-RegistryValue "HKCU:\$lxss\InstallStatus" '(default)'
+        # The version of WSL for new distributions, when the user chose one.
+        Default   = Get-RegistryValue "HKCU:\$lxss" 'DefaultVersion'
     }
 }
 
@@ -245,11 +252,19 @@ function Test-Windows {
 
 # --- WSL ---------------------------------------------------------------------------------------
 
-# WSL itself looks at the same: the service of Windows' virtual machines, and the feature.
-function Test-Platform($Wsl) { $Wsl.Compute -and ($null -eq $Wsl.Platform -or $Wsl.Platform -eq 1) }
+# Whether the feature waits for a restart since WSL turned it on.
+function Test-Waiting($Wsl) { "$($Wsl.SinceBoot)" -match 'VirtualMachinePlatform' }
 
+# WSL itself looks at the same: what the feature brings, and the feature.
+function Test-Platform($Wsl) {
+    -not (Test-Waiting $Wsl) -and $Wsl.Compute -and $Wsl.Network -and ($null -eq $Wsl.Platform -or $Wsl.Platform -eq 1)
+}
+
+# The window with the command is gone after a restart.
 function Write-Restart {
-    Write-Text "Windows has to restart before WSL2 works. RESTART IT YOURSELF, then type the same command again: it looks again and goes on from there. Nothing starts by itself.`nIf you have restarted already: $troubleshooting"
+    Write-Text ("Windows has to restart before WSL2 works. RESTART IT YOURSELF, then type the same command again:`n" +
+        'powershell -NoProfile -Command "irm https://github.com/pmkDev/agent-microbox/releases/latest/download/install.ps1 | iex"' +
+        "`nIt looks again and goes on from there. Nothing starts by itself.`nIf you have restarted already: $troubleshooting")
 }
 
 # All parts of WSL2 are there. Without the hypervisor Ubuntu would be downloaded and then not start.
@@ -268,14 +283,14 @@ function Install-Wsl {
     $wsl = Get-WslFact
     if ($wsl.Service -and (Test-Platform $wsl)) { return Test-Hypervisor $wsl.Version }
     Write-Finding 'MISSING' 'WSL2'
-    if (-not (Test-Platform $wsl) -and
-        ($wsl.Platform -eq 1 -or "$($wsl.SinceBoot)" -match 'VirtualMachinePlatform')) {
+    if (-not (Test-Platform $wsl) -and ($wsl.Platform -eq 1 -or (Test-Waiting $wsl))) {
         # Turned on, and nothing of it is there yet.
         Write-Restart
         return $false
     }
     if ($wsl.Service) {
-        # `wsl --install` does not bring this to a WSL that is already there.
+        # The current WSL can do this itself with `wsl --install --no-distribution`. An older one shows
+        # its help instead (https://learn.microsoft.com/windows/wsl/install).
         $program = 'dism.exe'
         $arguments = '/online /enable-feature /featurename:VirtualMachinePlatform /all /norestart'
         $changes = "it turns on the Windows feature Virtual Machine Platform, which WSL2 needs. WSL is already there."
@@ -286,6 +301,7 @@ function Install-Wsl {
         $changes = "it installs the Windows Subsystem for Linux (WSL) from Microsoft and turns on the Windows feature Virtual Machine Platform, which it needs."
         $undo = '`wsl --uninstall`, then turn "Virtual Machine Platform" off under "Turn Windows features on or off".'
     }
+    $changes += ' Older versions of VirtualBox and VMware do not work beside that feature.'
     $changes += ' Windows asks for your permission, and a window of its own opens. Afterwards Windows usually has to restart; this script does not do that.'
     if (-not (Confirm-Step $changes $undo "$($program -replace '\.exe$') $arguments")) { return $false }
     $code = Invoke-Elevated $program $arguments
@@ -299,7 +315,7 @@ function Install-Wsl {
         return $false
     }
     $wsl = Get-WslFact
-    if ($wsl.Service -and (Test-Platform $wsl)) { return Test-Hypervisor $wsl.Version }
+    if ($code -eq 0 -and $wsl.Service -and (Test-Platform $wsl)) { return Test-Hypervisor $wsl.Version }
     Write-Restart
     $false
 }
@@ -313,16 +329,18 @@ function Get-Running {
 }
 
 # The installation of a distribution without starting it needs WSL 2.4.4 or newer.
-function Update-Wsl {
+function Test-WslVersion {
     $known = [version] '0.0'
-    $wsl = Get-WslFact
-    if ([version]::TryParse("$($wsl.Version)", [ref] $known) -and $known -ge [version] '2.4.4') { return $true }
+    [version]::TryParse("$((Get-WslFact).Version)", [ref] $known) -and $known -ge [version] '2.4.4'
+}
+
+function Update-Wsl {
+    if (Test-WslVersion) { return $true }
     $changes = "it updates WSL, which is too old to install Ubuntu here (it needs 2.4.4). That ends everything that runs in WSL, in every distribution, with what is not saved there. $(Get-Running)"
     $undo = 'https://github.com/microsoft/WSL/releases has the older versions.'
     if (-not (Confirm-Step $changes $undo 'wsl --update')) { return $false }
     $code = Invoke-Wsl '--update'
-    $wsl = Get-WslFact
-    if ([version]::TryParse("$($wsl.Version)", [ref] $known) -and $known -ge [version] '2.4.4') { return $true }
+    if (Test-WslVersion) { return $true }
     Write-Text "WSL is still too old (exit code $code). What helps: $troubleshooting`n$again"
     $false
 }
@@ -358,6 +376,8 @@ function Install-Ubuntu {
         $changes = 'it downloads Ubuntu 24.04 (about 400 MB) and adds it to WSL as the distribution Ubuntu-24.04. Your other distributions stay as they are.'
         $undo = '`wsl --unregister Ubuntu-24.04`, which deletes it with all files in it.'
         $command = '--install', '--distribution', 'Ubuntu-24.04', '--no-launch'
+        # Only where the user made WSL1 the default. Otherwise a new distribution gets WSL2.
+        if ((Get-WslFact).Default -eq 1) { $command += '--version', '2' }
         if (-not (Confirm-Step $changes $undo "wsl $command")) { return }
         $code = Invoke-Wsl $command
         $ubuntu = Find-Ubuntu
