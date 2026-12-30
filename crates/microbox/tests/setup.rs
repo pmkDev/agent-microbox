@@ -30,7 +30,7 @@ const DUMMY: &str = "dummy-secret-0000";
 const API_KEY: &str = "ANTHROPIC_API_KEY";
 const TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 const JOIN: &str = "sudo usermod -aG kvm dev";
-const INSTALL: &str = "sudo apt-get install -y git curl";
+const INSTALL: &str = "sudo apt-get install -y -o Dpkg::Use-Pty=0 git curl";
 const GIB: u64 = 1 << 30;
 
 const UBUNTU: &str =
@@ -841,7 +841,7 @@ fn nothing_changes_before_a_yes() {
             "To undo it: `sudo gpasswd --delete dev kvm`",
             &format!("microbox: command: {JOIN}\n"),
             "it installs curl",
-            "microbox: command: sudo apt-get install -y curl\n",
+            "microbox: command: sudo apt-get install -y -o Dpkg::Use-Pty=0 curl\n",
             "not done, nothing was changed",
             "no box can start here yet: KVM.",
         ] {
@@ -950,7 +950,7 @@ fn yes_says_yes_to_every_step_and_asks_nothing() {
             machine.changes(),
             [
                 format!("{sudo} apt-get update"),
-                format!("{sudo} apt-get install -y git curl")
+                format!("{sudo} apt-get install -y -o Dpkg::Use-Pty=0 git curl")
             ]
         );
         assert!(text.contains("it installs git and curl"), "{text}");
@@ -1028,7 +1028,10 @@ fn when_something_is_missing_that_setup_cannot_bring_it_changes_nothing() {
 fn root_needs_no_sudo_and_without_sudo_the_user_runs_the_command() {
     let machine = FakeMachine::ready().without("git").program("id -u", "0\n");
     let step = &check(&machine).steps[0];
-    assert_eq!(step.commands[1].join(" "), "apt-get install -y git");
+    assert_eq!(
+        step.commands[1].join(" "),
+        "apt-get install -y -o Dpkg::Use-Pty=0 git"
+    );
     assert!(!step.by_hand);
 
     let machine = FakeMachine::ready().without("git").without("sudo");
@@ -1038,7 +1041,10 @@ fn root_needs_no_sudo_and_without_sudo_the_user_runs_the_command() {
         request.yes = yes;
         let (code, text) = sit_at(&mut request, |_| {});
         assert_eq!(code, ExitCode::PreflightFailed);
-        assert!(text.contains("command: apt-get install -y git\n"), "{text}");
+        assert!(
+            text.contains("command: apt-get install -y -o Dpkg::Use-Pty=0 git\n"),
+            "{text}"
+        );
         assert!(text.contains("run it as root yourself"), "{text}");
         assert!(machine.changes().is_empty());
     }
@@ -1159,7 +1165,7 @@ fn on_a_desktop_it_offers_the_program_for_the_credential_store() {
         machine.changes(),
         [
             "sudo apt-get update",
-            "sudo apt-get install -y libsecret-tools"
+            "sudo apt-get install -y -o Dpkg::Use-Pty=0 libsecret-tools"
         ]
     );
     let stored = std::fs::read_to_string(machine.dir.path().join("store").join(API_KEY));

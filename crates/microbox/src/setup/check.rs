@@ -667,7 +667,12 @@ impl<'a> Look<'a> {
         if packages.is_empty() || !self.has_apt() {
             return None;
         }
-        let apt = |args: &[&str]| self.as_root(&[&["apt-get"], args, packages].concat());
+        // Without a terminal of its own for dpkg, whose progress would fill the screen.
+        let install = [
+            &["apt-get", "install", "-y", "-o", "Dpkg::Use-Pty=0"],
+            packages,
+        ]
+        .concat();
         Some(Step {
             solves,
             changes: format!(
@@ -678,10 +683,7 @@ impl<'a> Look<'a> {
                 "{}, unless something else needs it",
                 self.for_root(&[&["apt-get", "remove"], packages].concat())
             ),
-            commands: vec![
-                self.as_root(&["apt-get", "update"]),
-                apt(&["install", "-y"]),
-            ],
+            commands: vec![self.as_root(&["apt-get", "update"]), self.as_root(&install)],
             by_hand: self.root == Root::No,
         })
     }

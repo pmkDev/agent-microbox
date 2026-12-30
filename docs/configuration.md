@@ -594,7 +594,7 @@ Each finding is `ok`, `missing` (no box starts), `new_login` (no box starts befo
 | Step | Commands | Undo |
 |---|---|---|
 | Use KVM | `sudo usermod -aG kvm <user>`, only when `/dev/kvm` belongs to a group of that name | `sudo gpasswd --delete <user> kvm` |
-| Install `git` and `curl`, on Debian, Ubuntu and what is built on them | `sudo apt-get update`, `sudo apt-get install -y git curl` | `sudo apt-get remove git curl` |
+| Install `git` and `curl`, on Debian, Ubuntu and what is built on them | `sudo apt-get update`, `sudo apt-get install -y -o Dpkg::Use-Pty=0 git curl` | `sudo apt-get remove git curl` |
 | Store an API key, if you have one and there is a credential store. On a desktop without `secret-tool` it offers to install that first (`libsecret-tools`) | [`microbox key store`](#microbox-key), without a new process | `microbox key remove ANTHROPIC_API_KEY` |
 
 - For a Claude subscription it stores nothing. It says how to make the token (`claude setup-token`) and how a run gets it.
