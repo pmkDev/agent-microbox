@@ -520,7 +520,8 @@ function Edit-Config([string] $Path) {
     $config = Read-Config $Path
     if (-not $config) {
         [IO.File]::WriteAllText($Path, "[wsl2]`r`nnestedVirtualization=true`r`n", [Text.Encoding]::ASCII)
-        return "done: $Path is new. To undo it, delete the file."
+        Write-Text "done: $Path is new. To undo it, delete the file."
+        return
     }
     $new = Set-NestedVirtualization $config.Text
     if (-not $new -or $config.Text.Contains("`0")) {
@@ -528,6 +529,8 @@ function Edit-Config([string] $Path) {
     }
     $copy = "$Path.microbox-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
     [IO.File]::Copy($Path, $copy, $false)
+    # Before anything can go wrong with the file itself.
+    Write-Text "a copy of the file as it was: $copy"
     $bytes = $config.Encoding.GetBytes($new)
     # In its place, so that its rights, a link and a hidden file stay as they are.
     $file = [IO.File]::Open($Path, 'Open', 'Write')
@@ -535,7 +538,7 @@ function Edit-Config([string] $Path) {
         $file.Write($bytes, 0, $bytes.Length)
         $file.SetLength($bytes.Length)
     } finally { $file.Dispose() }
-    "done. The file as it was: $copy"
+    Write-Text 'done. To undo it, put the copy in its place.'
 }
 
 # --- Nested virtualization ---------------------------------------------------------------------
@@ -567,7 +570,7 @@ function Enable-NestedVirtualization([string] $Ubuntu) {
         if (-not (Confirm-Step $changes 'put the copy in its place, or delete the file if there was none.' "add nestedVirtualization=true to $path")) {
             return $false
         }
-        Write-Text (Edit-Config $path)
+        Edit-Config $path
     }
     if ($works) { return $true }
 
@@ -609,9 +612,12 @@ function Start-Setup([string] $Ubuntu) {
     }
     Write-Text 'Windows is ready. `microbox setup` goes on in Ubuntu. It asks before each change too.'
     # 3: something is still missing, or a new login is needed.
-    while ((Invoke-Wsl ($in + '~/.local/bin/microbox setup')) -eq 3) {
+    while (($code = Invoke-Wsl ($in + '~/.local/bin/microbox setup')) -eq 3) {
         Write-Text 'setup is not done. If it said that you have to log in again: a new start from here is a new login.'
         if (-not (Confirm-Yes 'Start it again now?')) { break }
+    }
+    if ($code -ne 0) {
+        Write-Text "``microbox setup`` ended with exit code ${code}: something is still missing, or the demo or the first run did not go well. What it said stands above. $again"
     }
     Write-Text "from now on microbox is in Ubuntu: open it from the Start menu, or type ``wsl --distribution $Ubuntu --cd ~``."
 }

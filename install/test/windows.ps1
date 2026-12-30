@@ -584,14 +584,44 @@ Test 'a .wslconfig in every encoding that WSL reads keeps its other bytes, and i
             $null = New-Machine
             [IO.File]::WriteAllBytes($config, $before)
             if ($onWindows) { (Get-Item $config).Attributes = 'Hidden' }
-            $done = Edit-Config $config
+            $script:said = ''
+            Edit-Config $config
             Assert-Equal ([IO.File]::ReadAllBytes($config)) $after $encoding.EncodingName
             $copy = Join-Path $work @(Get-Files)[1]
             Assert-Equal ([IO.File]::ReadAllBytes($copy)) $before 'the copy'
-            if (-not $done.Contains($copy)) { throw "it does not name the copy: $done" }
-            if ($onWindows) { Assert-Equal (Get-Item $config -Force).Attributes 'Hidden' }
+            Assert-Said $copy
+            # Windows adds other attributes when a file is written.
+            if ($onWindows) { Assert-Equal ([bool] ((Get-Item $config -Force).Attributes -band [IO.FileAttributes]::Hidden)) $true 'hidden' }
         }
     }
+}
+
+Test 'when the file cannot be written, the copy is there and named' {
+    $machine = & $steps['the entry in .wslconfig']
+    $machine.Answers = @('y')
+    $before = [IO.File]::ReadAllText($config)
+    # Another program has it open and lets others only read.
+    $other = [IO.File]::Open($config, 'Open', 'Read', 'Read')
+    try { Start-It $machine } finally { $other.Dispose() }
+    Assert-Said 'it stopped: ', 'Type the same command again'
+    Assert-NotSaid 'done'
+    Assert-Equal $m.Changes @()
+    $copy = Join-Path $work @(Get-Files)[1]
+    Assert-Said $copy
+    foreach ($path in $config, $copy) { Assert-Equal ([IO.File]::ReadAllText($path)) $before $path }
+}
+
+Test 'a copy never takes the place of an older one' {
+    function Get-Date { '20261230-120000' }
+    $machine = & $steps['the entry in .wslconfig']
+    $machine.Answers = @('y')
+    $before = [IO.File]::ReadAllText($config)
+    $copy = "$config.microbox-20261230-120000"
+    [IO.File]::WriteAllText($copy, 'older')
+    Start-It $machine
+    Assert-Said 'it stopped: '
+    Assert-Equal ([IO.File]::ReadAllText($copy)) 'older'
+    Assert-Equal ([IO.File]::ReadAllText($config)) $before
 }
 
 Test 'a form that WSL would not read as meant is not written' {
@@ -612,6 +642,15 @@ Test 'a failed installation in Ubuntu does not start setup' {
     Start-It (New-Machine @{ Microbox = $false; Answers = @('y'); Codes = @{ '--distribution' = 1 } })
     Assert-Equal $m.Changes "wsl $inUbuntu $installIt"
     Assert-Said 'microbox is not installed (exit code 1)'
+}
+
+Test 'when setup does not end well it says so' {
+    foreach ($code in 1, 2, 3) {
+        Start-It (New-Machine @{ SetupCodes = @($code); Answers = @('n') })
+        Assert-Said "exit code $code", 'Type the same command again', 'wsl --distribution Ubuntu-24.04 --cd ~'
+    }
+    Start-It (New-Machine)
+    Assert-NotSaid 'exit code'
 }
 
 Test 'after a new group setup starts again, which is a new login, after a yes' {
