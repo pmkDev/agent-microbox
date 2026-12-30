@@ -123,7 +123,7 @@ claude
 
 - **`run()` does not know about it.** The progress comes from wrapping its two partners, so there is no second way to run a box.
 - **Everything shown is the host's:** its clock, the stage of the run and the refusals in the runtime's log, read every few seconds while the agent works. The agent's output is counted as activity and dropped, as in every run.
-- **Untrusted text** (names of files and hosts, the diff, the policy file, errors that quote them) goes through `screen`, as in every command. It shows control characters and characters that turn or hide text as codes. Only the first line of a message starts with `microbox: `. Every further one, also where the terminal would break a long line, stands behind the mark `  | `. So a file name with a line break cannot pass for a message of `microbox`.
+- **Untrusted text** (names of files and hosts, the diff, the policy file, errors that quote them) goes through `screen`, as in every command. It shows control characters and characters that turn or hide text as codes. Only the first line of a message starts with `microbox: `. Every further one stands behind the mark `  | `. So a file name with a line break cannot pass for a message of `microbox`. On a terminal that also goes for a line that is too long for it. In a pipe or a file nothing is broken: where a pager or a terminal breaks such a line later, no mark stands there.
 - **The task** is the last argument of the agent's command line, from `argv` to `argv`. No shell reads it, neither on the host nor in the box.
 
 ## A patch on a branch

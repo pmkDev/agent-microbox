@@ -60,7 +60,8 @@ pub(crate) fn wrapped(gutter: &str, text: &str, width: usize) -> Vec<String> {
 }
 
 /// One line of text, made [`visible`], behind `start`, and what does not fit into `columns` columns
-/// in further rows behind `gutter`. Between two words, if there is a gap in the second half.
+/// in further rows behind `gutter`. A word is cut only if it does not fit into a row of its own and
+/// there is no gap in the second half.
 fn rows(start: &str, gutter: &str, text: &str, columns: Option<usize>) -> Vec<String> {
     // A character beyond ASCII can be two columns wide.
     let width = |c: char| if c.is_ascii() { 1 } else { 2 };
@@ -72,9 +73,23 @@ fn rows(start: &str, gutter: &str, text: &str, columns: Option<usize>) -> Vec<St
     let mut start = start;
     let mut row = String::new();
     let mut used = 0;
-    for c in visible(text).chars() {
+    let text = visible(text);
+    for (at, c) in text.char_indices() {
         if used + width(c) > room(start) {
-            let gap = row.rfind(' ').filter(|&gap| gap >= row.len() / 2);
+            // Whether the word that starts after `gap` and goes on at `at` fits into a row.
+            let fits = |gap: usize| {
+                let word = row[gap + 1..].chars().chain(text[at..].chars());
+                let word = word.take_while(|&c| c != ' ').map(width);
+                // Not further than needed: a text can be one long word.
+                let mut sums = word.scan(0, |sum, width| {
+                    *sum += width;
+                    Some(*sum)
+                });
+                sums.all(|sum| sum <= room(gutter))
+            };
+            let gap = row.rfind(' ').filter(|&gap| {
+                gap >= row.len() / 2 || (!row[..gap].trim().is_empty() && fits(gap))
+            });
             let rest = row.split_off(gap.map_or(row.len(), |gap| gap + 1));
             rows.push(format!("{start}{row}"));
             start = gutter;
@@ -255,6 +270,12 @@ mod tests {
             assert!(rest.lines().all(|line| line.starts_with(GUTTER)), "{shown}");
             let rest: String = rest.lines().map(|line| &line[GUTTER.len()..]).collect();
             assert_eq!(format!("{first}{rest}"), format!("{OURS}{text}"));
+        }
+        // A link stays whole, to click on, if a line has room for it.
+        let link = "https://example.org/a/long/link/that/takes/more/than/half/a/line.md";
+        for columns in GUTTER.len() + link.len()..120 {
+            let shown = message(OURS, &format!("read here: {link}"), Some(columns));
+            assert!(shown.contains(link), "{shown}");
         }
         // Between two words.
         assert_eq!(
