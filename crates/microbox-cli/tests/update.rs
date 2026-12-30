@@ -44,7 +44,9 @@ fn installed() -> Host {
     assert_done(&host.install());
     assert_eq!(host.installed_version(), format!("microbox {OURS}\n"));
     host.serve(NEWER);
-    fs::remove_file(host.path("addresses")).unwrap();
+    for asked in ["addresses", "agents"] {
+        fs::remove_file(host.path(asked)).unwrap();
+    }
     host
 }
 
@@ -125,6 +127,13 @@ fn went_on(host: &Host) -> bool {
 #[test]
 fn a_yes_installs_the_new_version_and_the_command_goes_on_with_the_old_one() {
     let host = installed();
+    let script = fs::read_to_string(host.path("served/install.sh")).unwrap();
+    let environment = host.path("environment");
+    let notes = format!("#!/bin/sh\nenv > '{}'\n", environment.display());
+    host.dir.write(
+        "served/install.sh",
+        &script.replacen("#!/bin/sh\n", &notes, 1),
+    );
     let (status, screen) = answered(&host, "y\r", RUN_ENDED);
 
     assert_eq!(status.code(), Some(3), "{screen}");
@@ -139,7 +148,8 @@ fn a_yes_installs_the_new_version_and_the_command_goes_on_with_the_old_one() {
         assert!(screen.contains(&shown), "{shown}: {screen}");
     }
     assert!(went_on(&host), "{screen}");
-    let environment = fs::read_to_string(host.path("cosign.environment")).unwrap();
+    let environment = fs::read_to_string(environment).unwrap();
+    assert!(environment.contains("HOME="), "{environment}");
     assert!(!environment.contains(DUMMY), "{environment}");
 }
 
@@ -369,6 +379,10 @@ fn update_installs_beside_the_old_version_and_a_second_one_changes_nothing() {
         "{said}"
     );
     assert_eq!(host.installed_version(), format!("microbox {NEWER}\n"));
+    // None of the requests names the version of curl.
+    let agents = fs::read_to_string(host.path("agents")).unwrap();
+    let agents: Vec<&str> = agents.lines().collect();
+    assert_eq!(agents, vec!["microbox"; host.addresses().len()]);
     // A run of the old version that is going on keeps every file.
     assert_eq!(old(&host), before);
     assert!(!before.is_empty());

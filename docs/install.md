@@ -83,7 +83,7 @@ On a terminal, `microbox run` and `microbox fetch` look for a newer release them
 
 ### What it sends
 
-One request to GitHub. This is all of it:
+The question for the newest release is one request to GitHub. This is all of it:
 
 ```text
 GET /pmkDev/agent-microbox/releases/latest
@@ -93,6 +93,8 @@ Accept: */*
 ```
 
 There is no version, no name, no token and nothing about your machine or your runs in it. As with every request, GitHub sees the internet address it comes from, and how `curl` sets up the encrypted connection. The answer is the address of the newest release; `microbox` takes three numbers from it and nothing else. This project gets none of it.
+
+Only after a yes, or with `microbox update`, the downloads follow: `install.sh`, its signature, and the files that every [installation](#what-is-checked-and-what-you-trust) downloads, all from GitHub. Their addresses name the new version, not the one you have, and they have the same `User-Agent`.
 
 ### When an update is refused
 

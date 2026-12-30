@@ -25,7 +25,8 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --output) out="$2"; shift ;;
     --proto) proto="$2"; shift ;;
-    --connect-timeout|--retry|--max-time|--user-agent) shift ;;
+    --user-agent) echo "$2" >> "$HOST/agents"; shift ;;
+    --connect-timeout|--retry|--max-time) shift ;;
     --write-out) out=/dev/stdout; shift ;;
     -*) ;;
     *) address="$1" ;;

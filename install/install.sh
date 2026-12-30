@@ -145,9 +145,10 @@ intact() {
 # download <what> <address> <SHA-256> <file>
 download() {
   printf 'Downloading %s\n' "$1"
-  # Descriptor 9 is the lock, which must not outlive this script.
+  # Descriptor 9 is the lock, which must not outlive this script. The name is not curl's own, which
+  # would tell the server its version.
   curl --fail --location --proto '=https' --connect-timeout 30 --retry 3 "$progress" --show-error \
-    --output "$4" "$2" 9>&- ||
+    --user-agent microbox --output "$4" "$2" 9>&- ||
     stop "cannot download $2. What was installed before is unchanged."
   found="$(sha256sum < "$4")"
   found="${found%% *}"
