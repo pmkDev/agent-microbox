@@ -1,0 +1,255 @@
+//! L1 checks of `.github/scripts/release-notes.sh` (ticket #137): the notes of a release start
+//! with what is new, what breaks and how to update, which a person writes in
+//! `release-notes/<tag>.md`. The script adds the download of the program and the CLI image. The
+//! workflow runs it in `build`, also in a dry run, so missing notes stop a release before
+//! anything is published.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+// Shared with the checks of the other workflows; this file needs only a part of it.
+#[allow(dead_code)]
+mod workflow_support;
+use workflow_support::{read, workspace_root};
+
+const SCRIPT: &str = ".github/scripts/release-notes.sh";
+const DIGEST: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+const SHA256: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+const WRITTEN: &str = "\
+## What is new
+
+- A new thing.
+
+## What breaks
+
+Nothing.
+
+## How to update
+
+Download the new program.
+";
+
+/// A checkout with the notes `notes` for v9.9.9, removed on drop.
+struct Checkout(PathBuf);
+
+impl Drop for Checkout {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Checkout {
+    fn new(notes: Option<&str>) -> Checkout {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("microbox-notes-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("release-notes")).unwrap();
+        fs::create_dir_all(dir.join("images")).unwrap();
+        fs::write(
+            dir.join("images/image-digests.json"),
+            "{\"marker\": \"agent images\"}\n",
+        )
+        .unwrap();
+        if let Some(notes) = notes {
+            fs::write(dir.join("release-notes/v9.9.9.md"), notes).unwrap();
+        }
+        Checkout(dir)
+    }
+}
+
+fn run(checkout: &Path, tag: &str, out: &Path) -> Output {
+    Command::new("sh")
+        .arg(workspace_root().join(SCRIPT))
+        .arg(out)
+        .current_dir(checkout)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("TAG", tag)
+        .env("REPOSITORY", "pmkDev/agent-microbox")
+        .env("IMAGE", "ghcr.io/pmkdev/microbox-cli")
+        .env("DIGEST", DIGEST)
+        .env("SHA256", SHA256)
+        .env("GLIBC", "2.39")
+        .env("RUSTC", "rustc 1.100.1")
+        .output()
+        .unwrap()
+}
+
+fn notes_for(written: &str) -> String {
+    let checkout = Checkout::new(Some(written));
+    let out = checkout.0.join("notes.md");
+    let done = run(&checkout.0, "v9.9.9", &out);
+    assert!(done.status.success(), "{done:?}");
+    fs::read_to_string(out).unwrap()
+}
+
+/// The lines of the `sh` blocks of `notes`, continuation lines joined.
+fn commands(notes: &str) -> Vec<String> {
+    let mut commands = Vec::new();
+    let mut inside = false;
+    let mut current = String::new();
+    for line in notes.lines() {
+        if line == "```sh" {
+            inside = true;
+        } else if line == "```" {
+            inside = false;
+        } else if inside {
+            if let Some(head) = line.strip_suffix('\\') {
+                current.push_str(head.trim_start());
+            } else {
+                current.push_str(line.trim_start());
+                commands.push(std::mem::take(&mut current));
+            }
+        }
+    }
+    commands
+}
+
+#[test]
+fn the_notes_start_with_what_is_new_and_the_image_follows() {
+    let notes = notes_for(WRITTEN);
+
+    assert!(notes.starts_with("## What is new\n"), "{notes}");
+    let headings: Vec<&str> = notes.lines().filter(|l| l.starts_with("## ")).collect();
+    assert_eq!(
+        headings,
+        [
+            "## What is new",
+            "## What breaks",
+            "## How to update",
+            "## The program",
+            "## CLI image",
+            "## Verify",
+            "## Agent images pinned in this binary",
+        ]
+    );
+    let update = notes.split("## The program").next().unwrap();
+    assert!(update.contains("Download the new program."), "{notes}");
+    assert!(
+        update.contains("Only the newest 0.x release gets fixes."),
+        "{notes}"
+    );
+}
+
+/// What AMP and Renovate take from a release: the image by digest, how to copy the program out
+/// of it, how to verify it and which agent images it boots.
+#[test]
+fn the_image_part_stays_as_the_platform_knows_it() {
+    let notes = notes_for(WRITTEN);
+    let reference = format!("ghcr.io/pmkdev/microbox-cli@{DIGEST}");
+    let copy = format!("COPY --from=ghcr.io/pmkdev/microbox-cli:v9.9.9@{DIGEST} ");
+
+    assert!(notes.contains(&format!("\n`{reference}`\n")), "{notes}");
+    assert!(
+        notes.contains(&format!(
+            "{copy}/usr/local/bin/microbox /usr/local/bin/microbox\n"
+        )),
+        "{notes}"
+    );
+    assert!(
+        notes.contains(&format!(
+            "{copy}/usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt "
+        )),
+        "{notes}"
+    );
+    let commands = commands(&notes);
+    assert!(
+        commands.contains(&format!(
+            "cosign verify {reference} --certificate-identity \
+             https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/v9.9.9 \
+             --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+        )),
+        "{commands:#?}"
+    );
+    assert!(notes.contains("{\"marker\": \"agent images\"}"), "{notes}");
+    assert!(
+        notes.contains(&format!("`msb` {}", microbox::PINNED_RUNTIME_VERSION)),
+        "{notes}"
+    );
+}
+
+#[test]
+fn the_notes_say_how_to_verify_the_program_with_and_without_network() {
+    let notes = notes_for(WRITTEN);
+    let commands = commands(&notes);
+    let release = "https://github.com/pmkDev/agent-microbox/releases/download/v9.9.9";
+    let identity = "--certificate-identity \
+         https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/v9.9.9 \
+         --certificate-oidc-issuer https://token.actions.githubusercontent.com";
+
+    for file in ["microbox", "microbox.sha256", "microbox.sigstore.json"] {
+        assert!(
+            commands.contains(&format!("curl -fLO {release}/{file}")),
+            "{file}: {commands:#?}"
+        );
+    }
+    for command in [
+        "sha256sum -c microbox.sha256".to_owned(),
+        format!("cosign verify-blob --bundle microbox.sigstore.json {identity} microbox"),
+        format!(
+            "cosign verify-blob --trusted-root trusted_root.json --bundle microbox.sigstore.json \
+             {identity} microbox"
+        ),
+        "chmod +x microbox".to_owned(),
+    ] {
+        assert!(commands.contains(&command), "{command}: {commands:#?}");
+    }
+    assert!(notes.contains(SHA256), "{notes}");
+}
+
+#[test]
+fn notes_that_are_missing_or_incomplete_stop_the_release() {
+    let without = |heading: &str| WRITTEN.replace(heading, "");
+    let cases: [(&str, Option<String>); 9] = [
+        ("no file", None),
+        ("empty", Some(String::new())),
+        ("no what breaks", Some(without("## What breaks\n"))),
+        ("no how to update", Some(without("## How to update\n"))),
+        ("an empty section", Some(without("Nothing.\n"))),
+        ("text before", Some(format!("Hello.\n\n{WRITTEN}"))),
+        ("a title", Some(format!("# v9.9.9\n\n{WRITTEN}"))),
+        (
+            "another section",
+            Some(format!("{WRITTEN}\n## More\n\nText.\n")),
+        ),
+        (
+            "another order",
+            Some(
+                "## What breaks\n\nNothing.\n\n## What is new\n\nA.\n\n## How to update\n\nB.\n"
+                    .to_owned(),
+            ),
+        ),
+    ];
+    for (case, written) in cases {
+        let checkout = Checkout::new(written.as_deref());
+        let out = checkout.0.join("notes.md");
+        let done = run(&checkout.0, "v9.9.9", &out);
+        assert!(!done.status.success(), "{case}: {done:?}");
+        assert!(!out.exists(), "{case}");
+        let error = String::from_utf8_lossy(&done.stderr);
+        assert!(error.contains("release-notes/v9.9.9.md"), "{case}: {error}");
+    }
+}
+
+/// The version of the crates is the next tag or the last one: a pull request that raises it
+/// brings its notes, instead of the release failing.
+#[test]
+fn the_crate_version_has_notes() {
+    let tag = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let checkout = Checkout::new(None);
+    let out = checkout.0.join("notes.md");
+    let done = run(&workspace_root(), &tag, &out);
+    assert!(done.status.success(), "{done:?}");
+    let written = read(&format!("release-notes/{tag}.md"));
+    assert!(
+        fs::read_to_string(out)
+            .unwrap()
+            .contains(written.lines().last().unwrap())
+    );
+}

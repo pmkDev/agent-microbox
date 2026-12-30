@@ -9,6 +9,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+// Shared with the checks of the other workflows; this file needs only a part of it.
+#[allow(dead_code)]
+mod workflow_support;
+use workflow_support::{block, field, job};
+
 const CLI_DOCKERFILE: &str = "images/cli/Dockerfile";
 const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
 const RELEASE_IDENTITY: &str =
@@ -256,5 +261,109 @@ fn the_release_signature_identity_is_documented() {
             read(doc).contains(RELEASE_IDENTITY),
             "{doc} must document the signature identity {RELEASE_IDENTITY}<tag>"
         );
+        assert!(
+            read(doc).contains("cosign verify-blob"),
+            "{doc} must say how to verify the downloaded program"
+        );
+    }
+}
+
+/// The job's lines in one string, without comments.
+fn release_job(id: &str) -> String {
+    job(RELEASE_WORKFLOW, id).join("\n")
+}
+
+/// Where each of `steps` first appears in the job `id`; they must appear in this order.
+fn in_order(id: &str, steps: &[&str]) {
+    let job = release_job(id);
+    let at: Vec<usize> = steps
+        .iter()
+        .map(|step| {
+            job.find(step)
+                .unwrap_or_else(|| panic!("{id} does not run `{step}`"))
+        })
+        .collect();
+    assert!(at.is_sorted(), "{id}: {steps:?} run in another order");
+}
+
+#[test]
+fn a_dry_run_builds_and_checks_everything_and_publishes_nothing() {
+    // Only `build` runs on a manual dispatch, and it has nothing to publish with.
+    for id in ["publish", "release"] {
+        let job = job(RELEASE_WORKFLOW, id);
+        let condition = field(&job, "if").unwrap_or_default();
+        let needs = field(&job, "needs").unwrap();
+        assert!(
+            condition.starts_with("github.event_name == 'push' && ")
+                || (condition.is_empty() && needs.contains("publish")),
+            "{id} must not run on a manual dispatch: {condition}"
+        );
+    }
+    let build = release_job("build");
+    for publishing in ["cosign ", "docker push", "gh release", "actions/attest@"] {
+        assert!(!build.contains(publishing), "build runs `{publishing}`");
+    }
+    let lines = job(RELEASE_WORKFLOW, "build");
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    assert_eq!(block(&lines, "    permissions:"), ["      contents: read"]);
+    // What a release is made of is made here: missing notes fail before anything is published.
+    for made in [
+        "--version",
+        "sha256sum microbox > microbox.sha256",
+        "sh .github/scripts/release-notes.sh ",
+        "images/check-cli-image.sh ",
+    ] {
+        assert!(build.contains(made), "build does not run `{made}`");
+    }
+}
+
+#[test]
+fn the_program_is_signed_and_compared_with_the_image_before_it_is_released() {
+    in_order(
+        "publish",
+        &[
+            // The bytes `build` made.
+            "echo \"$SHA256  dist/microbox\" | sha256sum -c -",
+            // Signed and verified, also without network, before anything is pushed.
+            "cosign sign-blob --yes --bundle dist/microbox.sigstore.json dist/microbox",
+            "cosign verify-blob",
+            "unshare --net",
+            "docker push",
+            // The image in the registry holds the same bytes.
+            "docker pull \"$IMAGE@$DIGEST\"",
+            "cmp dist/microbox ",
+        ],
+    );
+    in_order(
+        "release",
+        &[
+            "echo \"$SHA256  dist/microbox\" | sha256sum -c -",
+            "gh release create \"$TAG\"",
+            "--draft ",
+            "gh release download \"$TAG\"",
+            "cmp dist/microbox ",
+            "gh release edit \"$TAG\" --repo \"$GITHUB_REPOSITORY\" --draft=false",
+        ],
+    );
+    let release = release_job("release");
+    for asset in [
+        "dist/microbox",
+        "dist/microbox.sha256",
+        "dist/microbox.sigstore.json",
+        "dist/THIRD-PARTY-LICENSES.txt",
+    ] {
+        assert!(
+            release.split_whitespace().any(|word| word == asset),
+            "the release does not attach {asset}"
+        );
+    }
+}
+
+/// The job that can write the repository's releases runs none of its code.
+#[test]
+fn the_job_that_writes_the_release_runs_no_repository_code() {
+    let release = release_job("release");
+    for code in ["actions/checkout@", ".github/scripts/", "images/"] {
+        assert!(!release.contains(code), "release uses `{code}`");
     }
 }
