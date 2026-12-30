@@ -2,7 +2,7 @@
 //! neither.
 
 use crate::policy::{ProjectPolicy, SecretSource};
-use crate::screen::visible_lines;
+use crate::screen::message;
 use crate::secrets::{SecretProviders, Terminal};
 
 use super::ClaudeError;
@@ -80,12 +80,12 @@ impl ClaudeKey {
     pub(super) fn ask(terminal: &Terminal, why: &str) -> Result<Self, ClaudeError> {
         terminal.show(&format!(
             "microbox: Claude Code needs a key, and there is none in the environment.\n\
-             {}\n\
+             {}\
              \x20 1  I have an Anthropic API key. `microbox key store ANTHROPIC_API_KEY` stores it \
              for the next time.\n\
              \x20 2  I have the token of my Claude subscription, from `claude setup-token`. \
              microbox does not store it.\n",
-            visible_lines(why)
+            message("", why, Some(terminal.columns()))
         ))?;
         let kind = match terminal
             .ask("Which one? You type the key itself later. [1/2, Enter to stop] ")?

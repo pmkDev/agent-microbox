@@ -116,7 +116,7 @@ fn every_change_of_the_file_asks_again_and_the_yes_before_it_is_gone() {
         error,
         ClaudeError::ApprovalMissing { changed: true }
     ));
-    assert!(error.shown().contains("since you said yes"), "{error}");
+    assert!(error.to_string().contains("since you said yes"), "{error}");
     assert!(!started);
     let (result, terminal, _) = on_terminal(&request, Some("yes"));
     result.unwrap();
@@ -146,7 +146,7 @@ fn without_a_terminal_a_missing_yes_ends_the_command_before_anything_runs() {
     ));
     assert_eq!(error.exit_code(), ExitCode::Usage);
     for part in [".microbox.toml", "on a terminal", "microbox run"] {
-        assert!(error.shown().contains(part), "{error}");
+        assert!(error.to_string().contains(part), "{error}");
     }
     assert!(!started && !trace.exists());
     assert!(!dir.path().join("events").exists());
@@ -470,10 +470,7 @@ fn a_policy_that_cannot_work_is_refused_without_a_question() {
             "[egress]\nexclude = [\"api.anthropic.com\"]\n",
             "takes away the host",
         ),
-        (
-            "profiles = [\"no-such\u{202e}-profile\"]\n",
-            "unknown profile",
-        ),
+        ("profiles = [\"no-such-profile\"]\n", "unknown profile"),
         ("nonsense", "TOML"),
         (&format!("# {}\n", "x".repeat(70_000)), "too much to show"),
     ] {
@@ -483,8 +480,7 @@ fn a_policy_that_cannot_work_is_refused_without_a_question() {
         let (result, terminal, started) = on_terminal(&request, None);
         let error = result.unwrap_err();
         assert_eq!(error.exit_code(), ExitCode::PolicyRejected, "{error}");
-        assert!(error.shown().contains(says), "{says}: {}", error.shown());
-        assert!(!error.shown().contains('\u{202e}'));
+        assert!(error.to_string().contains(says), "{says}: {error}");
         assert!(!started);
         assert_eq!(terminal, "");
     }

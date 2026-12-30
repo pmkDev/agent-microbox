@@ -17,7 +17,7 @@ use crate::runtime::{
     Activity, AgentCommand, BoxId, BoxSpec, CopyIn, ExecResult, RuntimeError, SandboxRuntime,
     SecretViolation,
 };
-use crate::screen::Screen;
+use crate::screen::{Screen, visible};
 
 /// How often the live line counts on.
 const TICK: Duration = Duration::from_secs(1);
@@ -141,13 +141,14 @@ impl Progress {
         let mut messages = Vec::new();
         for event in &events {
             if let EgressEvent::Denial(denial) = event {
-                messages.push(format!("refused: {}", denial.destination));
+                messages.push(format!("refused: {}", visible(&denial.destination)));
             }
         }
         for violation in violations {
             messages.push(format!(
                 "refused: the stand-in for {} on its way to {}",
-                violation.secret, violation.destination
+                violation.secret,
+                visible(&violation.destination)
             ));
         }
         let mut state = self.state();

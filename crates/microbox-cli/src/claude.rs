@@ -102,7 +102,7 @@ pub fn run(args: ClaudeArgs) -> ExitCode {
     };
     let dumb = std::env::var_os("TERM").is_none_or(|term| term.is_empty() || term == "dumb");
     let live = is_anybody_there(json) && !dumb;
-    let screen = Arc::new(Screen::new(std::io::stderr(), live));
+    let screen = Arc::new(Screen::stderr(live));
     match claude(request, &runtime, &screen) {
         Ok(report) => {
             if json {
@@ -110,7 +110,7 @@ pub fn run(args: ClaudeArgs) -> ExitCode {
             }
             report.exit_code()
         }
-        Err(e) => crate::fail(json, e.exit_code(), &e.shown()),
+        Err(e) => crate::fail(json, e.exit_code(), &e.to_string()),
     }
 }
 

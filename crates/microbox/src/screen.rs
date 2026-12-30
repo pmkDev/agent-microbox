@@ -3,7 +3,10 @@
 
 use std::fmt;
 use std::io::Write;
+use std::os::fd::AsFd;
 use std::sync::{Mutex, MutexGuard};
+
+use rustix::termios::tcgetwinsize;
 
 /// Letters and signs that take up room but show nothing.
 const BLANK: [char; 5] = ['\u{115f}', '\u{1160}', '\u{2800}', '\u{3164}', '\u{ffa0}'];
@@ -26,39 +29,87 @@ pub(crate) fn visible(text: &str) -> String {
     out
 }
 
-/// [`visible`] for text whose line breaks may stay.
-pub(crate) fn visible_lines(text: &str) -> String {
-    let lines: Vec<String> = text.lines().map(visible).collect();
-    lines.join("\n")
+/// What every message starts with.
+const OURS: &str = "microbox: ";
+/// What every line of a message starts with that is not its first one. `microbox` starts no line of
+/// its own with it.
+const GUTTER: &str = "  | ";
+
+/// `text` as one message: `start`, its first line, and every further line behind [`GUTTER`], each
+/// made [`visible`]. A line that is longer than the terminal, which has `columns` columns, goes on
+/// behind the gutter too. So whoever chose a part of `text` can write no line that looks like
+/// another message. Nothing is left out.
+pub(crate) fn message(start: &str, text: &str, columns: Option<usize>) -> String {
+    let mut out = String::new();
+    // A text without a line is still a message.
+    let lines = text.lines().chain(text.is_empty().then_some(""));
+    for (number, line) in lines.enumerate() {
+        let start = if number == 0 { start } else { GUTTER };
+        for row in rows(start, GUTTER, line, columns) {
+            out.push_str(&row);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 /// `text`, made [`visible`], in lines of at most `width` columns that all start with `gutter`:
 /// nothing of a long text can look like a line of its own, and nothing of it is left out.
 pub(crate) fn wrapped(gutter: &str, text: &str, width: usize) -> Vec<String> {
-    let room = width.saturating_sub(gutter.len()).max(10);
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    let mut used = 0;
-    for c in visible(text).chars() {
-        // A character beyond ASCII can be two columns wide.
-        let columns = if c.is_ascii() { 1 } else { 2 };
-        if used + columns > room {
-            lines.push(format!("{gutter}{line}"));
-            line.clear();
-            used = 0;
-        }
-        line.push(c);
-        used += columns;
-    }
-    lines.push(format!("{gutter}{line}"));
-    lines
+    rows(gutter, gutter, text, Some(width))
 }
 
-/// Where a command writes its messages. Every message passes [`visible_lines`].
+/// One line of text, made [`visible`], behind `start`, and what does not fit into `columns` columns
+/// in further rows behind `gutter`. Between two words, if there is a gap in the second half.
+fn rows(start: &str, gutter: &str, text: &str, columns: Option<usize>) -> Vec<String> {
+    // A character beyond ASCII can be two columns wide.
+    let width = |c: char| if c.is_ascii() { 1 } else { 2 };
+    let room = |start: &str| match columns {
+        Some(columns) => columns.saturating_sub(start.len()).max(10),
+        None => usize::MAX,
+    };
+    let mut rows = Vec::new();
+    let mut start = start;
+    let mut row = String::new();
+    let mut used = 0;
+    for c in visible(text).chars() {
+        if used + width(c) > room(start) {
+            let gap = row.rfind(' ').filter(|&gap| gap >= row.len() / 2);
+            let rest = row.split_off(gap.map_or(row.len(), |gap| gap + 1));
+            rows.push(format!("{start}{row}"));
+            start = gutter;
+            used = rest.chars().map(width).sum();
+            row = rest;
+        }
+        row.push(c);
+        used += width(c);
+    }
+    rows.push(format!("{start}{row}"));
+    rows
+}
+
+/// `text` for stdout: where that is a terminal, a line too long for it goes on behind a gutter. The
+/// lines of `text` are taken for `microbox`'s own, so what others chose must be escaped in it, as
+/// in [`crate::EventsReport::to_human`].
+pub fn for_stdout(text: &str) -> String {
+    let columns = columns_of(std::io::stdout());
+    let lines = text.lines().map(|line| message("", line, columns));
+    lines.collect()
+}
+
+/// How wide the terminal is; `None` if `fd` is none or does not say.
+fn columns_of(fd: impl AsFd) -> Option<usize> {
+    let size = tcgetwinsize(fd).ok()?;
+    Some(usize::from(size.ws_col)).filter(|&columns| columns > 0)
+}
+
+/// Where a command writes its messages. What it is given need not be safe for a terminal.
 pub struct Screen(Mutex<Out>);
 
 struct Out {
     to: Box<dyn Write + Send>,
+    /// How many columns `to` has now, if it is a terminal and says so.
+    columns: fn() -> Option<usize>,
     /// Whether one line can be written over again and again.
     live: bool,
     /// Whether such a line stands there now.
@@ -69,20 +120,40 @@ impl Screen {
     /// `live`: `to` is a terminal that understands the usual control sequences, so a line can
     /// count the seconds.
     pub fn new(to: impl Write + Send + 'static, live: bool) -> Self {
+        Self::with_columns(to, live, || None)
+    }
+
+    /// The stderr of this process.
+    pub fn stderr(live: bool) -> Self {
+        Self::with_columns(std::io::stderr(), live, || columns_of(std::io::stderr()))
+    }
+
+    fn with_columns(
+        to: impl Write + Send + 'static,
+        live: bool,
+        columns: fn() -> Option<usize>,
+    ) -> Self {
         Self(Mutex::new(Out {
             to: Box::new(to),
+            columns,
             live,
             standing: false,
         }))
     }
 
-    /// A message of `microbox`.
-    pub(crate) fn say(&self, message: &str) {
-        let mut text = String::new();
-        for line in visible_lines(message).lines() {
-            text.push_str(&format!("microbox: {line}\n"));
-        }
-        self.out().write_lines(&text);
+    /// One message of `microbox`. Parts of it can be the words of a repository or a box: only its
+    /// first line starts like a message (see [`message`]).
+    pub fn say(&self, text: &str) {
+        let mut out = self.out();
+        let columns = (out.columns)();
+        out.write_lines(&message(OURS, text, columns));
+    }
+
+    /// A message with a path or a command to copy, which is one line however long it is. Only for
+    /// what `microbox` and its user chose: the end of a long one can stand at the start of a line.
+    pub fn say_unbroken(&self, text: &str) {
+        self.out()
+            .write_lines(&format!("{OURS}{}\n", visible(text)));
     }
 
     pub(crate) fn is_live(&self) -> bool {
@@ -166,5 +237,29 @@ mod tests {
         // Wide characters count twice.
         let wide = wrapped("", &"語".repeat(20), 20);
         assert_eq!(wide, ["語".repeat(10), "語".repeat(10)]);
+    }
+
+    #[test]
+    fn only_the_first_line_of_a_message_starts_like_one() {
+        assert_eq!(message(OURS, "", None), "microbox: \n");
+        assert_eq!(
+            message(OURS, "a\r\nmicrobox: b\n\nc\n", Some(80)),
+            "microbox: a\n  | microbox: b\n  | \n  | c\n"
+        );
+        // At the edge of the terminal, wherever that is. Ten columns of text are the least.
+        let text = format!("{} microbox: b {}", "word ".repeat(8), "y".repeat(90));
+        for columns in 20..120 {
+            let shown = message(OURS, &text, Some(columns));
+            assert!(shown.lines().all(|line| line.len() <= columns), "{shown}");
+            let (first, rest) = shown.split_once('\n').unwrap_or_default();
+            assert!(rest.lines().all(|line| line.starts_with(GUTTER)), "{shown}");
+            let rest: String = rest.lines().map(|line| &line[GUTTER.len()..]).collect();
+            assert_eq!(format!("{first}{rest}"), format!("{OURS}{text}"));
+        }
+        // Between two words.
+        assert_eq!(
+            message(OURS, "store it with `microbox key`", Some(30)),
+            "microbox: store it with \n  | `microbox key`\n"
+        );
     }
 }

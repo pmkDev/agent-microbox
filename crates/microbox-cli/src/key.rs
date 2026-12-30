@@ -90,9 +90,11 @@ pub fn run(args: KeyArgs) -> ExitCode {
             "{{\"schema_version\":{EVENT_SCHEMA_VERSION},\"name\":\"{name}\",\"result\":\"{result}\"}}"
         );
     } else {
-        eprintln!("microbox: {name} {result}");
+        crate::say(&format!("{name} {result}"));
         if matches!(action, Action::Store { .. }) {
-            eprintln!("microbox: a run reads it with `--secret-source {name}=keyring`");
+            crate::say(&format!(
+                "a run reads it with `--secret-source {name}=keyring`"
+            ));
         }
     }
     ExitCode::Success

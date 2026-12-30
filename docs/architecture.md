@@ -55,7 +55,7 @@ A box with a host service also has a process recorder: it reports every program 
 
 | Crate | Role |
 |---|---|
-| `crates/microbox` | Library. Main seam: `run(RunRequest, &dyn SandboxRuntime) -> RunOutcome`. Everything on the host: `policy`, `secrets`, `image`, `toolchain`, `agent`, `packages`, `tar`, `workspace`, `patch`, `branch`, `claude` (the short form, `claude()`, which calls `run()`), `screen` (untrusted text made safe for a terminal), `clean_checkout`, `hooks`, `events`, `lifecycle`, `limits`, `login_state`, `owner_lock`, `preflight`, and the `SandboxRuntime` interface (`runtime.rs`). No runtime types. |
+| `crates/microbox` | Library. Main seam: `run(RunRequest, &dyn SandboxRuntime) -> RunOutcome`. Everything on the host: `policy`, `secrets`, `image`, `toolchain`, `agent`, `packages`, `tar`, `workspace`, `patch`, `branch`, `claude` (the short form, `claude()`, which calls `run()`), `screen` (messages, and untrusted text made safe for a terminal), `clean_checkout`, `hooks`, `events`, `lifecycle`, `limits`, `login_state`, `owner_lock`, `preflight`, and the `SandboxRuntime` interface (`runtime.rs`). No runtime types. |
 | `crates/microbox-microsandbox` | The microsandbox adapter, `MicrosandboxRuntime: SandboxRuntime`. Only `src/sdk.rs` uses SDK types; `plan.rs` (`BoxPlan`), `retry.rs` (when a box start is tried again), `guest.rs` (fixed commands, box names and paths) and `secret_log.rs` are plain data and L1-tested. |
 | `crates/microbox-cli` | The `microbox` binary: argument parsing (standard library only), `--json` output, exit codes. A thin shell over `run()`, `claude()`, `stop_all()`, `create_branch()`, `EventsReport` and, for `microbox key`, `Keyring` and `Terminal`, wired to the adapter. |
 | `images/base/recorder` | The process recorder, `microbox-recorder`: not part of the CLI but of `microbox-base`, built with the image. `recording.rs` turns audit records into protocol records, `service.rs` sends them (both L1-tested), `kernel.rs` holds the audit socket and rules, `agent.rs` the agent's control group, `supervisor.rs` runs the agent's command. |
@@ -123,7 +123,7 @@ claude
 
 - **`run()` does not know about it.** The progress comes from wrapping its two partners, so there is no second way to run a box.
 - **Everything shown is the host's:** its clock, the stage of the run and the refusals in the runtime's log, read every few seconds while the agent works. The agent's output is counted as activity and dropped, as in every run.
-- **Untrusted text** (names of files and hosts, the diff, the policy file, errors that quote them) goes through `screen`, which shows control characters and characters that turn or hide text as codes.
+- **Untrusted text** (names of files and hosts, the diff, the policy file, errors that quote them) goes through `screen`, as in every command. It shows control characters and characters that turn or hide text as codes. Only the first line of a message starts with `microbox: `. Every further one, also where the terminal would break a long line, stands behind the mark `  | `. So a file name with a line break cannot pass for a message of `microbox`.
 - **The task** is the last argument of the agent's command line, from `argv` to `argv`. No shell reads it, neither on the host nor in the box.
 
 ## A patch on a branch

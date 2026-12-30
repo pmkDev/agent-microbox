@@ -72,7 +72,7 @@ pub use runtime::{
     Activity, AgentCommand, BoxId, BoxSpec, CopyIn, ExecResult, RuntimeError, SandboxRuntime,
     SecretViolation,
 };
-pub use screen::Screen;
+pub use screen::{Screen, for_stdout};
 pub use secrets::{
     HostEnv, Keepassxc, KeepassxcUnlock, Keyring, Redactor, SecretBinding, SecretError,
     SecretProviders, SecretValue, Terminal, TerminalError, guest_env,

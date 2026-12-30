@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use rustix::fs::{Mode, OFlags};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
-use rustix::termios::{LocalModes, tcgetattr};
+use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 
 pub struct Pty {
     user: File,
@@ -44,6 +44,17 @@ impl Pty {
             held,
             screen,
         }
+    }
+
+    /// Makes the terminal `columns` wide. A new one does not say how wide it is.
+    pub fn resize(&self, columns: u16) {
+        let size = Winsize {
+            ws_row: 50,
+            ws_col: columns,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        tcsetwinsize(&self.held, size).unwrap();
     }
 
     /// The device, for the stdin of a child process.

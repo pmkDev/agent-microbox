@@ -10,7 +10,7 @@ use crate::branch::{BranchError, BranchRequest, RunBranch, create_branch, read_f
 use crate::events::EventsReport;
 use crate::outcome::RunOutcome;
 use crate::patch::{UntrustedPatch, ValidatedPatch, validate_patch};
-use crate::screen::{Screen, visible};
+use crate::screen::{Screen, message, visible};
 use crate::secrets::Terminal;
 
 /// Where a run writes its events and its patch, below the directory it is started in, unless the
@@ -40,7 +40,7 @@ pub(super) fn review(
         if let Some(refused) = refused(file) {
             screen.say(&refused);
         }
-        screen.say(&format!("events in {}", file.display()));
+        screen.say_unbroken(&format!("events in {}", file.display()));
     }
     let Some(file) = &outcome.patch_file else {
         if outcome.status.error().is_none() {
@@ -60,7 +60,7 @@ pub(super) fn review(
     for path in patch.files() {
         screen.say(&format!("  {}", visible(path)));
     }
-    screen.say(&format!("patch in {}", file.display()));
+    screen.say_unbroken(&format!("patch in {}", file.display()));
 
     let wants_branch = request
         .secrets
@@ -68,7 +68,7 @@ pub(super) fn review(
         .as_ref()
         .is_some_and(|terminal| wants_branch(terminal, &patch));
     if !wants_branch {
-        screen.say(&format!(
+        screen.say_unbroken(&format!(
             "to put the changes on a new branch: {branch_command}"
         ));
         return None;
@@ -80,8 +80,11 @@ pub(super) fn review(
         worktrees_dir: request.worktrees_dir.clone(),
     });
     match &made {
-        Ok(branch) => screen.say(&branch.to_human()),
-        Err(e) => screen.say(&format!("{e}\nto try again: {branch_command}")),
+        Ok(branch) => branch.to_human().lines().for_each(|line| screen.say(line)),
+        Err(e) => {
+            screen.say(&e.to_string());
+            screen.say_unbroken(&format!("to try again: {branch_command}"));
+        }
     }
     Some(made)
 }
@@ -97,7 +100,10 @@ fn wants_branch(terminal: &Terminal, patch: &ValidatedPatch) -> bool {
         match answer.unwrap_or_default().to_lowercase().as_str() {
             "y" | "yes" => return true,
             "d" | "diff" => {
-                if terminal.show(&shown_diff(patch)).is_err() {
+                if terminal
+                    .show(&shown_diff(patch, terminal.columns()))
+                    .is_err()
+                {
                     return false;
                 }
             }
@@ -106,15 +112,13 @@ fn wants_branch(terminal: &Terminal, patch: &ValidatedPatch) -> bool {
     }
 }
 
-/// The whole diff, line by line safe for a terminal. The box wrote it.
-fn shown_diff(patch: &ValidatedPatch) -> String {
+/// The whole diff, for a terminal of `columns` columns. The box wrote it. The validator took it for
+/// a diff, so every line of it starts as one of a diff does.
+fn shown_diff(patch: &ValidatedPatch, columns: usize) -> String {
     let text = String::from_utf8_lossy(patch.as_bytes());
-    let mut out = String::from("\n");
-    for line in text.split_terminator('\n') {
-        out.push_str(&visible(line));
-        out.push('\n');
-    }
-    out
+    let lines = text.split_terminator('\n');
+    let shown = lines.map(|line| message("", line, Some(columns)));
+    std::iter::once("\n".to_owned()).chain(shown).collect()
 }
 
 /// The patch the run wrote. The run validated it; its directory can come with the repository, so

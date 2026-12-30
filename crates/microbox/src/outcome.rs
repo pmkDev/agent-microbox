@@ -14,6 +14,7 @@ use crate::packages::PackagesRejection;
 use crate::patch::PatchRejection;
 use crate::policy::PolicyError;
 use crate::preflight::PreflightError;
+use crate::screen::visible;
 use crate::secrets::Redactor;
 use crate::toolchain::ToolchainRejection;
 
@@ -281,7 +282,11 @@ impl RunStatus {
             } => Some(format!(
                 "agent login state in the {} (INV-24): {}{}",
                 location.as_str(),
-                paths.join(", "),
+                paths
+                    .iter()
+                    .map(|path| visible(path))
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 below
                     .map(|dir| format!("; the path of the repository or folder leads through `{dir}`, where every file counts"))
                     .unwrap_or_default()

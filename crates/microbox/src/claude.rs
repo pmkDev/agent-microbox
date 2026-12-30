@@ -72,8 +72,7 @@ pub struct ClaudeRequest {
 
 /// Why there was no run. No box was started.
 ///
-/// The texts can hold what a repository chose: escape them before a terminal shows them, as
-/// [`ClaudeError::shown`] does.
+/// The texts can hold what a repository chose: a terminal gets them through [`Screen::say`].
 #[derive(Debug, thiserror::Error)]
 pub enum ClaudeError {
     #[error(
@@ -140,11 +139,6 @@ impl ClaudeError {
             }
             Self::Approval(_) | Self::Terminal(_) | Self::Workspace(_) => ExitCode::InternalError,
         }
-    }
-
-    /// The text, safe for a terminal.
-    pub fn shown(&self) -> String {
-        crate::screen::visible_lines(&self.to_string())
     }
 }
 
