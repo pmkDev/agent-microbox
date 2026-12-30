@@ -538,6 +538,42 @@ fn a_repository_shared_in_an_unknown_way_is_refused_and_named() {
 }
 
 #[test]
+fn references_that_the_config_puts_somewhere_else_are_refused() {
+    // Since git 2.54. A branch in `.git/refs` would not be seen by any git command there.
+    let dir = TempDir::new("branch-refs-elsewhere");
+    let (repo, outcome) = run_with_patch(&dir, MODIFY_LIB);
+    let elsewhere = dir.path().join("elsewhere");
+    let git_dir = repo.join(".git");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::copy(git_dir.join("HEAD"), elsewhere.join("HEAD")).unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg("-r")
+        .arg(git_dir.join("refs"))
+        .arg(&elsewhere)
+        .status();
+    assert!(copied.unwrap().success());
+    let config = std::fs::read_to_string(git_dir.join("config")).unwrap();
+    // An older git does not know the setting: with version 0 it ignores it, with 1 it stops.
+    for version in ["0", "1"] {
+        let config = config.replace(
+            "repositoryformatversion = 0",
+            &format!("repositoryformatversion = {version}"),
+        );
+        let refs = format!(
+            "[extensions]\n\trefStorage = files://{}\n",
+            elsewhere.display()
+        );
+        std::fs::write(git_dir.join("config"), format!("{config}{refs}")).unwrap();
+
+        let error = branch(&dir, &repo, &outcome.run_id).unwrap_err();
+
+        assert!(matches!(error, BranchError::Workspace(_)), "{error}");
+        assert!(!git_dir.join("refs/heads/microbox").exists());
+        assert!(!elsewhere.join("refs/heads/microbox").exists());
+    }
+}
+
+#[test]
 fn an_existing_branch_is_refused_and_keeps_its_commit() {
     let dir = TempDir::new("branch-exists");
     let (repo, outcome) = run_with_patch(&dir, MODIFY_LIB);
@@ -619,6 +655,8 @@ fn a_run_that_changed_nothing_has_nothing_to_put_on_a_branch() {
 
     assert!(matches!(error, BranchError::NoChanges { .. }), "{error}");
     assert_eq!(error.exit_code(), ExitCode::BranchRefused);
+    // A run writes no file then, so a file that somebody deleted looks the same.
+    assert!(error.to_string().contains("or the file is gone"), "{error}");
     assert_eq!(microbox_branches(&repo), "");
 }
 

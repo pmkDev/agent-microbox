@@ -285,6 +285,16 @@ impl RefFormat {
         let out = git(repo, &["rev-parse", "--show-ref-format"])?;
         let format = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         check(out, "rev-parse --show-ref-format")?;
+        // Since git 2.54 this setting can also name another place (`files://<path>`), and git still
+        // prints only the format. Git reads it from the repository's own config alone.
+        let place = git(
+            repo,
+            &["config", "--local", "--get", "extensions.refStorage"],
+        )?;
+        let place = String::from_utf8_lossy(&place.stdout).trim().to_owned();
+        if place.contains(':') {
+            return Err(WorkspaceError::UnknownRefFormat(place));
+        }
         match format.as_str() {
             "files" => Ok(Self::Files),
             "reftable" => Ok(Self::Reftable),

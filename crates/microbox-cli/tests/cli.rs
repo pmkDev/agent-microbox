@@ -829,6 +829,36 @@ fn branch_with_json_prints_what_it_made_with_the_users_global_identity() {
 }
 
 #[test]
+fn branch_takes_nothing_but_the_identity_from_the_users_git_config() {
+    let fixture = BranchFixture::new("branch-user-config");
+    fixture.set_global_identity();
+    let home = fixture.dir.join("home");
+    let template = home.join("template");
+    std::fs::create_dir(&template).unwrap();
+    let encoding = |name: &str| format!("[i18n]\n\tcommitEncoding = {name}\n");
+    std::fs::write(template.join("config"), encoding("ISO-8859-2")).unwrap();
+    let mut config = std::fs::read_to_string(home.join(".gitconfig")).unwrap();
+    config.push_str(&encoding("ISO-8859-1"));
+    config.push_str(&format!("[init]\n\ttemplateDir = {}\n", template.display()));
+    std::fs::write(home.join(".gitconfig"), config).unwrap();
+
+    let out = fixture.microbox(&["branch", EVENTS_RUN, "--json"]);
+
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let branch = format!("microbox/{EVENTS_RUN}");
+    let header = "\nencoding ISO-8859-";
+    let commit = fixture.git(&["cat-file", "commit", &branch]);
+    assert!(!commit.contains(header), "{commit}");
+    // Plain git does take them over.
+    fixture.git(&["commit", "-q", "--allow-empty", "-m", "x"]);
+    let commit = fixture.git(&["cat-file", "commit", "HEAD"]);
+    assert!(commit.contains(&format!("{header}1")), "{commit}");
+    fixture.git(&["init", "-q", "other"]);
+    let other = std::fs::read_to_string(fixture.repo().join("other/.git/config")).unwrap();
+    assert!(other.contains("ISO-8859-2"), "{other}");
+}
+
+#[test]
 fn branch_without_json_says_what_it_made_and_that_it_is_not_signed() {
     let fixture = BranchFixture::new("branch-human");
     fixture.set_global_identity();

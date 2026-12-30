@@ -63,7 +63,10 @@ pub enum BranchError {
     NotFinished(RunId),
     #[error("run {run_id} ended with `{}`: there is no patch to put on a branch", shown(.status))]
     NotSucceeded { run_id: RunId, status: String },
-    #[error("run {run_id} changed nothing: there is no patch {}", shown_path(.patch_file))]
+    #[error(
+        "run {run_id} has no patch in {}: it changed nothing, or the file is gone",
+        shown_path(.patch_file)
+    )]
     NoChanges { run_id: RunId, patch_file: PathBuf },
     #[error(
         "the record of run {0} does not say which repository and commit its patch belongs to, \
