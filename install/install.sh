@@ -146,9 +146,10 @@ intact() {
 download() {
   printf 'Downloading %s\n' "$1"
   # Descriptor 9 is the lock, which must not outlive this script. The name is not curl's own, which
-  # would tell the server its version.
-  curl --fail --location --proto '=https' --connect-timeout 30 --retry 3 "$progress" --show-error \
-    --user-agent microbox --output "$4" "$2" 9>&- ||
+  # would tell the server its version. A slow download takes as long as it needs, but one that gets
+  # nothing for 30 seconds is tried again, and then given up.
+  curl --fail --location --proto '=https' --connect-timeout 30 --speed-limit 1 --speed-time 30 \
+    --retry 3 "$progress" --show-error --user-agent microbox --output "$4" "$2" 9>&- ||
     stop "cannot download $2. What was installed before is unchanged."
   found="$(sha256sum < "$4")"
   found="${found%% *}"

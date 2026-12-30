@@ -100,7 +100,7 @@ Only after a yes, or with `microbox update`, the downloads follow: `install.sh`,
 
 The version you have goes on working. The message says which of these it is:
 
-- **A download failed.** Try again later. `microbox` gives `curl` no proxy variables: if you reach the internet only through a proxy, use the command under [Install](#install).
+- **A download failed,** also when nothing came for 30 seconds, four times in a row. Try again later. `microbox` gives `curl` no proxy variables: if you reach the internet only through a proxy, use the command under [Install](#install).
 - **The release has no `install.sh.sigstore.json`,** or its signature is not valid. A release of this project has a valid one. Do not install it with the command above, which does not check the script; look at the [releases](https://github.com/pmkDev/agent-microbox/releases) and [report it](https://github.com/pmkDev/agent-microbox/security/advisories/new). There is one harmless reason: your version is old and Sigstore has replaced its keys since. A current `cosign` with network then finds the signature valid, and you can install by hand:
 
   ```text

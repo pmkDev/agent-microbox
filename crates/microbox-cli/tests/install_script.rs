@@ -215,45 +215,54 @@ for argument; do
   esac
   option="$argument"
 done
-exec timeout 15 /usr/bin/curl --connect-to github.com:80:127.0.0.1:PORT "$@"
+exec timeout 60 /usr/bin/curl --connect-to github.com:80:127.0.0.1:PORT "$@"
 "#;
 
 /// The connection stays, and nothing comes any more: before the answer, or in the middle of a file.
 #[test]
 fn a_download_that_stands_still_ends_with_an_error() {
-    for answer in ["", "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\na part"] {
-        let host = Host::new();
-        assert_done(&host.install());
-        host.serve("1.0.1");
-        let before = host.names();
-        let github = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = github.local_addr().unwrap().port().to_string();
-        let script = fs::read_to_string(host.path("install.sh")).unwrap();
-        let script = script.replace("https://github.com/pmkDev", "http://github.com/pmkDev");
-        host.dir.write("install.sh", &script);
-        host.dir.program("curl", &REAL_CURL.replace("PORT", &port));
-        let tries = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&tries);
-        std::thread::spawn(move || {
-            let mut open = Vec::new();
-            for connection in github.incoming() {
-                let mut connection = connection.unwrap();
-                counted.fetch_add(1, Ordering::SeqCst);
-                let _ = connection.read(&mut [0; 4096]);
-                let _ = connection.write_all(answer.as_bytes());
-                open.push(connection);
-            }
-        });
+    let answers = ["", "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\na part"];
+    // Side by side, because each waits.
+    std::thread::scope(|both| {
+        for answer in answers {
+            both.spawn(move || it_gives_up_after(answer));
+        }
+    });
+}
 
-        let done = host.install();
+/// The server sends `answer` and then nothing.
+fn it_gives_up_after(answer: &'static str) {
+    let host = Host::new();
+    assert_done(&host.install());
+    host.serve("1.0.1");
+    let before = host.names();
+    let github = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = github.local_addr().unwrap().port().to_string();
+    let script = fs::read_to_string(host.path("install.sh")).unwrap();
+    let script = script.replace("https://github.com/pmkDev", "http://github.com/pmkDev");
+    host.dir.write("install.sh", &script);
+    host.dir.program("curl", &REAL_CURL.replace("PORT", &port));
+    let tries = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&tries);
+    std::thread::spawn(move || {
+        let mut open = Vec::new();
+        for connection in github.incoming() {
+            let mut connection = connection.unwrap();
+            counted.fetch_add(1, Ordering::SeqCst);
+            let _ = connection.read(&mut [0; 4096]);
+            let _ = connection.write_all(answer.as_bytes());
+            open.push(connection);
+        }
+    });
 
-        assert_stopped(&done, "curl: (28) Operation too slow");
-        assert_stopped(&done, "cannot download");
-        assert_stopped(&done, "What was installed before is unchanged");
-        assert_eq!(tries.load(Ordering::SeqCst), 2, "{answer:?}");
-        assert_eq!(host.names(), before);
-        assert_eq!(host.installed_version(), "microbox 1.0.0\n");
-    }
+    let done = host.install();
+
+    assert_stopped(&done, "curl: (28) Operation too slow");
+    assert_stopped(&done, "cannot download");
+    assert_stopped(&done, "What was installed before is unchanged");
+    assert_eq!(tries.load(Ordering::SeqCst), 2, "{answer:?}");
+    assert_eq!(host.names(), before);
+    assert_eq!(host.installed_version(), "microbox 1.0.0\n");
 }
 
 #[test]
