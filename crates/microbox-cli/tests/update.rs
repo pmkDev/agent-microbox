@@ -71,9 +71,25 @@ fn microbox(host: &Host, args: &[&str]) -> Output {
 
 /// `microbox <args>` as somebody types it in the terminal `pty`.
 fn typed(host: &Host, pty: &Pty, args: &[&str], change: impl FnOnce(&mut Command)) -> Child {
+    in_terminal(host, pty, &[], args, change)
+}
+
+/// The shell script `script` in the terminal `pty`. `"$@"` in it is `microbox run`.
+fn scripted(host: &Host, pty: &Pty, script: &str) -> Child {
+    in_terminal(host, pty, &["sh", "-c", script, "sh"], &RUN, |_| {})
+}
+
+fn in_terminal(
+    host: &Host,
+    pty: &Pty,
+    before: &[&str],
+    args: &[&str],
+    change: impl FnOnce(&mut Command),
+) -> Child {
     let mut command = Command::new("setsid");
     command
         .args(["--ctty", "--wait"])
+        .args(before)
         .arg(host.home(".local/bin/microbox"))
         .args(args);
     let mut command = prepared(host, command);
@@ -264,6 +280,46 @@ fn nobody_is_asked_and_github_neither_where_a_question_does_not_belong() {
 
     // The control: the same command, with all three.
     answered(&host, "n\r", RUN_ENDED);
+    assert_eq!(host.addresses(), [NEWEST]);
+}
+
+/// Job control stops a process that asks while another one has the terminal, and nobody sees why.
+#[test]
+fn a_command_that_does_not_have_the_terminal_goes_on_without_a_question() {
+    for script in [
+        // `timeout` makes a process group of its own.
+        "timeout 20 \"$@\"; exit $?",
+        "set -m; \"$@\" & wait $!",
+    ] {
+        let host = installed();
+        let pty = Pty::new();
+        let status = scripted(&host, &pty, script).wait().unwrap();
+        let screen = pty.screen();
+        assert_eq!(status.code(), Some(3), "{script}: {screen}");
+        assert!(went_on(&host), "{script}: {screen}");
+        assert!(!screen.contains(QUESTION), "{script}: {screen}");
+        // The day's question is left for a command that can ask.
+        assert_eq!(host.addresses(), Vec::<String>::new(), "{script}");
+        answered(&host, "n\r", RUN_ENDED);
+    }
+}
+
+/// The user stops the command while it waits for GitHub, and lets it go on in the background.
+#[test]
+fn a_command_that_loses_the_terminal_before_the_question_goes_on_without_it() {
+    let host = installed();
+    let curl = fs::read_to_string(host.path("bin/curl")).unwrap();
+    let stops = curl.replacen("set -eu\n", "set -eu\nkill -STOP \"$PPID\"\n", 1);
+    assert_ne!(curl, stops);
+    host.dir.program("curl", &stops);
+    let pty = Pty::new();
+    let status = scripted(&host, &pty, "set -m; \"$@\"; bg; wait")
+        .wait()
+        .unwrap();
+    assert!(status.success(), "{status}");
+    let screen = pty.screen();
+    assert!(went_on(&host), "{screen}");
+    assert!(!screen.contains(QUESTION), "{screen}");
     assert_eq!(host.addresses(), [NEWEST]);
 }
 
