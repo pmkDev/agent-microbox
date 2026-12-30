@@ -583,6 +583,34 @@ fn what_the_script_says_stands_behind_the_mark() {
     assert_eq!(rest.replace("\r\x1b[K", ""), marked);
 }
 
+/// Such a program holds what the script writes to, and may stay for good. What the script and it
+/// said before the end of the script is still shown.
+#[test]
+fn an_update_ends_with_its_script_whatever_the_script_left_running() {
+    for stays in [
+        "sleep 20 &",
+        "(for i in $(seq 200); do echo 'still here' || exit; sleep 0.1; done) &",
+    ] {
+        let host = Host::new("update-stays");
+        host.release("1.3.0");
+        let script = fs::read_to_string(host.path("served/install.sh")).unwrap();
+        // Less than a pipe holds, so the script ends at once, whether or not somebody reads.
+        let says = "seq -f 'line %g' 5000\nprintf 'the last words'\n";
+        host.serve("install.sh", &format!("{script}{stays}\n{says}"));
+        let screen = Written::default();
+
+        let started = Instant::now();
+        let updater = host.updater();
+        updater.install(version("1.3.0"), &screen.plain()).unwrap();
+
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(10), "{stays}: {took:?}");
+        let shown = screen.text();
+        assert!(shown.contains("  | line 5000\n"), "{stays}");
+        assert!(shown.contains("the last words"), "{stays}");
+    }
+}
+
 #[test]
 fn only_the_installation_that_the_user_starts_is_updated() {
     let host = Host::new("update-which");
