@@ -372,7 +372,8 @@ impl<'a> Look<'a> {
 
     /// The same for the user to type.
     fn for_root(&self, argv: &[&str]) -> String {
-        let command = argv.join(" ");
+        let argv: Vec<_> = argv.iter().map(|&word| word.to_owned()).collect();
+        let command = typed(&argv);
         match self.root {
             Root::Sudo => format!("`sudo {command}`"),
             Root::Already | Root::No => format!("`{command}`"),

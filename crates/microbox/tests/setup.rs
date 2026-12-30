@@ -644,6 +644,15 @@ fn a_device_for_kvm_that_the_user_cannot_open_says_why() {
         "{}",
         step.undo
     );
+    // The name of a user of a Windows domain, as a shell must get it.
+    let domain = closed()
+        .program("id -un", "CORP\\dev\n")
+        .program("id -G -- CORP\\dev", "1000 27\n");
+    let undo = &check(&domain).steps[0].undo;
+    assert!(
+        undo.contains(r"`sudo gpasswd --delete 'CORP\dev' kvm`"),
+        "{undo}"
+    );
 }
 
 #[test]
