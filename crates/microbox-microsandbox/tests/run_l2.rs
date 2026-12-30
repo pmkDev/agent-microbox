@@ -324,8 +324,8 @@ fn no_secret_value_survives_a_killed_cli() {
     };
     // Let the agent start (the record is written right after the box started).
     std::thread::sleep(std::time::Duration::from_secs(5));
-    let record = std::fs::read_to_string(&record).unwrap();
-    let box_id = record.lines().next().unwrap();
+    let recorded = std::fs::read_to_string(&record).unwrap();
+    let box_id = recorded.lines().next().unwrap();
     let home = microbox_microsandbox::box_home(&boxes, box_id);
     // The CLI stands still while the box's processes die, so neither can clean up for the other.
     let cli = child.id().to_string();

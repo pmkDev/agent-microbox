@@ -275,8 +275,10 @@ pub fn stop_all(state_dir: &Path, runtime: &dyn SandboxRuntime) -> StopReport {
             Ok(Owner::This) => None,
             Ok(Owner::Another(home)) => Some(format!(
                 "it belongs to another microbox on this machine, which keeps it in {}; run `stop \
-                 --all` with that one",
-                home.display()
+                 --all` with that one. If that microbox is gone and none of its boxes runs any \
+                 more, delete {}",
+                home.display(),
+                record.path.display()
             )),
             Ok(Owner::Unknown) => Some(format!(
                 "an older or another microbox started it, and this one does not have it; run `stop \
