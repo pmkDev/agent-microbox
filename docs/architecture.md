@@ -133,6 +133,23 @@ create_branch
 - **Why the result is checked too:** a patch need not state the mode of a file that the base commit has. Git's patch for a moved symlink does not say that it is one.
 - An attempt that fails once the patch is applied leaves objects that nothing refers to; `git gc` removes them.
 
+## The demo
+
+[`microbox demo`](configuration.md#microbox-demo) calls `demo()`, so that `microbox setup` can call it too. It is `run()` with a request of its own, and a judgement of what the run left:
+
+```
+demo()
+  <state_dir>/demo/<id>     locked; an invented git repository with its .microbox.toml
+  run()                     microbox-base, the script src/demo/attack.sh as the task,
+  │                         a made-up key from a HostEnv that the demo builds itself
+  ├─ events (host)      ──► the only thing that can count an attempt as stopped
+  └─ patch (from box)   ──► can only fail the demo: the key in it, "got through",
+                            no placeholder or decoy (the script did not look)
+  remove <state_dir>/demo/<id>
+```
+
+The environment of the user's shell plays no part: the demo's `SecretProviders` hold the made-up key and nothing else. An attempt without a record counts as not stopped, so a runtime that stops to log its refusals fails the demo instead of passing it.
+
 ## Host state and cleanup
 
 A killed CLI must leave nothing behind past the next run (INV-23, INV-42). Per-run host state is owned through lock files that are created and locked **before** the state they guard (`OwnerLock`); the kernel drops the lock when the process dies, so state whose lock nobody holds is a leftover.
@@ -142,6 +159,7 @@ A killed CLI must leave nothing behind past the next run (INV-23, INV-42). Per-r
 | Box record | `<state_dir>/boxes/<run_id>.box`, locked by its run | Next run (step 6), `stop --all` |
 | Parallel slot | `<state_dir>/slots/<n>.lock` | Released with the lock |
 | Worktree | `<tmp>/microbox-worktrees/<run_id>` and `<run_id>.lock` | The run, or the next run (step 8) |
+| Repository and results of `microbox demo` | `<state_dir>/demo/<id>` and `<id>.lock` | The demo, or the next one |
 | Clean checkout of `microbox branch` | `<tmp>/microbox-worktrees/<id>` and `<id>.lock` | The command itself, or the next run (step 8) |
 | Fetched bundles | `<state_dir>/toolchains/<run_id>` and `<run_id>.lock` | The run right after the check, or the next run (step 6) |
 | Download of an agent bundle | `<state_dir>/agents/<run_id>` and `<run_id>.lock` | The run right after the check, or the next run (step 6) |
@@ -267,7 +285,7 @@ The image contains only the CLI and those licences. Where it runs, the consumer 
 | Layer | Needs | Runs |
 |---|---|---|
 | L1 unit | nothing | every push and pull request (`.github/workflows/ci.yml`: format, clippy, `cargo test --locked`, each for the workspace and for `images/base/recorder`). Includes the architecture test and the L1 tests of the CLI binary (`tests/cli.rs`) |
-| L2 integration | KVM, microsandbox 0.8.7, cosign; docker for `contract`; docker and `skopeo` to build the toolchain bundles that `run-l2` tests; `sudo` without a password and a free port 8443 for `run-l2` and `binary-l2` | `main` and every PR (`.github/workflows/l2.yml`), GitHub-hosted `ubuntu-latest`; fails without KVM. A pull request into `main` that changes only text and images (listed in [AGENTS.md](../AGENTS.md)) skips the box runs; a required check of each name still reports, and fails unless its box run passed or was skipped for that one reason. Three box runs, the jobs named `<check>-boxes`: `contract` (`cargo test -p microbox-microsandbox --features l2 --test contract`, with the process recorder's tests), `run-l2` (`--test run_l2`: `run()` with the adapter and the pinned, signed images, verified with the real `CosignVerifier`, including a killed CLI whose box home and worktree the next run removes, boxes with the toolchain bundles built from the checkout, each on its own and all together, that build and test projects offline, and a run recorded by the process recorder) and `binary-l2` (`cargo test -p microbox-cli --features l2`: the real binary, a malicious agent that tries to break out, one run per exit code a KVM host can produce, two whose image download breaks off (once and every time), runs from an [image store](configuration.md#image-store) in a network namespace without network, also with a changed and an unsigned image, a recorded run, and one in which the agent reads Claude Code's managed settings and cannot change them) |
+| L2 integration | KVM, microsandbox 0.8.7, cosign; docker for `contract`; docker and `skopeo` to build the toolchain bundles that `run-l2` tests; `sudo` without a password and a free port 8443 for `run-l2` and `binary-l2` | `main` and every PR (`.github/workflows/l2.yml`), GitHub-hosted `ubuntu-latest`; fails without KVM. A pull request into `main` that changes only text and images (listed in [AGENTS.md](../AGENTS.md)) skips the box runs; a required check of each name still reports, and fails unless its box run passed or was skipped for that one reason. Three box runs, the jobs named `<check>-boxes`: `contract` (`cargo test -p microbox-microsandbox --features l2 --test contract`, with the process recorder's tests), `run-l2` (`--test run_l2`: `run()` with the adapter and the pinned, signed images, verified with the real `CosignVerifier`, including a killed CLI whose box home and worktree the next run removes, boxes with the toolchain bundles built from the checkout, each on its own and all together, that build and test projects offline, and a run recorded by the process recorder) and `binary-l2` (`cargo test -p microbox-cli --features l2`: the real binary, a malicious agent that tries to break out, the demo, one run per exit code a KVM host can produce, two whose image download breaks off (once and every time), runs from an [image store](configuration.md#image-store) in a network namespace without network, also with a changed and an unsigned image, a recorded run, and one in which the agent reads Claude Code's managed settings and cannot change them) |
 | L3 end-to-end | KVM + model credential | `main` and manual dispatch, behind a protected environment (`.github/workflows/l3.yml`, environment `e2e`). Claude Code, once from `microbox-claude` and once as an agent bundle in `microbox-base`, solves the tasks stored as data in `tests/l3/tasks/` on fixture repositories in `tests/l3/fixtures/`; the patch is applied in a clean checkout and the task's checks run there, in a separate job on a fresh runner that never had the token (agent code must never share a runner with it). `cargo test -p microbox-cli --features l3 --test l3`, then `--test l3_checks`; the L1 test `l3_tasks` proves every task against a known-good patch |
 
 Not a test: `.github/workflows/deny.yml` runs cargo-deny on every pull request, on every push to `main` and daily, for the workspace and for `images/base/recorder`. It fails for a crate with a known vulnerability or unsound code, a yanked one, one under a licence that `deny.toml` does not allow, and one that does not come from crates.io. An exception stands in `deny.toml` with its reason. A new advisory can turn a pull request red that has nothing to do with it. Its second job, `notices`, writes the licences that a release ships with the binary, so that a crate or an update that breaks this shows up before the release.

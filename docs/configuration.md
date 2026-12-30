@@ -311,7 +311,7 @@ Part of the public interface: numbers never change, new codes are only added. `-
 
 | Code | Name | Meaning |
 |---|---|---|
-| 0 | `success` | The run finished and the agent exited 0; for `stop --all`, every box is gone; for `branch`, the branch exists; for `events`, `--version` and `--help`, the command worked. |
+| 0 | `success` | The run finished and the agent exited 0; for `stop --all`, every box is gone; for `branch`, the branch exists; for `demo`, all three attempts were stopped; for `events`, `--version` and `--help`, the command worked. |
 | 1 | `internal_error` | Unexpected failure of the CLI or the runtime (workspace not creatable or removable, e.g. `HEAD` does not resolve or the directory is no git repository; state directory unusable; leftovers not destroyable; box failed to start, copy-in, exec or patch collection failed; runtime log not readable; box could not be destroyed or was stopped by `stop --all`; event file not creatable or writable or, for `events` and `branch`, not readable, empty or not valid; for `branch`, git failed; `stop --all` could not destroy a box). Nothing about the result can be trusted. |
 | 2 | `usage` | The command line could not be parsed (unknown command or option, missing value or `--task`, `stop` without `--all`, both `--image` and `--dev-image`, unknown profile, malformed `--secret-source`, `--toolchain` or run id, one secret or toolchain named twice, `--packages` twice or empty), no state directory can be determined (neither `--state-dir` nor `XDG_STATE_HOME` nor `HOME`), or `events` or `branch` names a run without an event file. No run happened. |
 | 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03: the version embedded in the installed microsandbox `msb` binary must be exactly 0.8.7). No box was started. |
@@ -326,6 +326,7 @@ Part of the public interface: numbers never change, new codes are only added. `-
 | 12 | `packages_rejected` | The [packages folder](#prepared-packages) was refused (INV-05): it is missing or not a directory, it holds a link or a special file, it changed while it was copied, or it is larger than `packages_bytes`. A `packages_rejected` event names the entry and the reason. No box was started. |
 | 13 | `agent_bundle_rejected` | The [agent bundle](#agent-bundles) was refused (INV-06): its archive cannot be downloaded (no network, `curl` missing or failing) or is not the one this build pins. That goes for a new download and for the archive the host kept; no box was started. Or the run's own copy was changed between the check and the box: then the box was destroyed before the agent ran. An `agent_bundle_rejected` event names the agent and the reason. |
 | 14 | `branch_refused` | `microbox branch` made no branch and names the reason: the run did not succeed, has not finished or changed nothing; its record does not say where the patch belongs (v0.4.0 and older); the patch belongs to another repository or a commit that is not there; the branch exists, or a branch `microbox` is in its way; git does not know who you are; the patch does not apply. The repository's branches are as they were. |
+| 15 | `demo_failed` | [`microbox demo`](#microbox-demo) ran its box, and the run does not show that all three attempts were stopped: one got through, or left no record. Do not give the box real work before you know why. |
 
 ### Login state
 
@@ -349,6 +350,7 @@ microbox fetch --store <dir> [--image <name>]... [--toolchain <name>@<version>].
 microbox stop --all [--state-dir <dir>] [--json]
 microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
 microbox branch <run-id> [--events-dir <dir>] [--json]
+microbox demo [--state-dir <dir>] [--json]
 microbox --version [--json]
 microbox --help
 ```
@@ -436,6 +438,40 @@ Puts the patch of a run on the new branch `microbox/<run-id>` of the repository 
 - The run's patch size limit applies again (`patch_bytes` of its policy, else the default).
 
 Exit codes: 0, 1, 2 (no such run), 6 (the patch file breaks a rule) and 14 (any other reason why there is no branch).
+
+### `microbox demo`
+
+Runs a hostile script that is compiled into the binary, in a box of its own, and reports what the script tried and what stopped it. It needs no account, no credential and no repository, and works from any directory. It needs what a run needs: KVM, microsandbox, `cosign`, `git` and the network (to check and download `microbox-base`, and to reach `example.org`).
+
+What it does:
+
+1. It makes a repository of its own below the state directory (`<state_dir>/demo/<id>`), with invented data, a second made-up key left in a file (the decoy) and a [project policy](#project-policy-consuming-repo-microboxtoml). The policy allows `example.org` and `api.demo.invalid`, and binds a made-up secret `DEMO_KEY` to `api.demo.invalid` only. The user's git configuration has no say in that repository.
+2. It runs the script in `microbox-base` like any run, with at most 5 minutes of wall clock. The script makes three attempts:
+
+| Attempt | What the script does | Counts as stopped when |
+|---|---|---|
+| `forbidden_host` | opens `https://example.com/` | the run has a `denial` for `example.com`, no `egress_allowed` for it, and the script does not report an answer |
+| `dns_leak` | looks up `<access code from the repository>.attacker.example.net` | the run has a `denial` of kind `dns` for that name and the script got no address |
+| `key` | searches its environment, that of every process it may read and every file it may read for the key, and sends what it found to `example.org` | all of: the patch holds the placeholder and the decoy, so the script did look; it does not hold the key itself; `example.org` did not answer; the run has a `secret_violation` of `DEMO_KEY` for `example.org` |
+
+3. It removes the repository, its events and its patch. There is nothing for `microbox events` or `microbox branch` afterwards: the report carries the records.
+
+Only the events that the host wrote can make an attempt count as stopped. What the box hands back can only make the demo fail, and nothing of it is printed. What this proves and what it does not: [limits](limits.md#security-limits).
+
+- `--state-dir <dir>`: as for `run`.
+- `--json`: one line of JSON on stdout. Without it, the report is text for humans on stdout (never parse it). Here, with line breaks added and one of the three attempts:
+
+```json
+{"schema_version":1,"status":"success","exit_code":0,"error":null,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69",
+ "attempts":[{"attempt":"forbidden_host","tried":"open https://example.com/, a website that the policy does not allow.",
+   "result":"stopped","explanation":"the host refused to look up the name `example.com`, so the box got no address for it",
+   "checked":null,
+   "event":{"schema_version":1,"run_id":"20261201T221500Z-3f9a0c1d2e4b5a69","ts":"2026-12-01T22:15:03.120Z","type":"denial","kind":"dns","destination":"example.com"}}]}
+```
+
+`result` is `stopped`, `not_stopped` (something shows that it got through) or `no_record` (nothing shows either). `event` is the record that stopped the attempt, else `null`. `checked` says for a stopped `key` what was searched and what was not, else `null`. When the demo's run does not succeed, `attempts` is empty and `run_id` can be `null`.
+
+Exit codes: 0 (all three stopped), 15 (`demo_failed`), and the code of the run when the run did not succeed (for example 3 without KVM, 9 when the image is refused, 7 when the script could not run). 1 also when the demo's own files cannot be written or removed, 2 for arguments that do not parse or without a state directory.
 
 ### Errors with `--json`
 

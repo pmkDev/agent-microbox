@@ -27,6 +27,7 @@
 | **Image store** | A local directory with signed agent images and toolchain bundles, filled by `microbox fetch`, from which a run starts without network. Nothing in it is trusted; every run checks what it takes ([ADR-0015](docs/adr/0015-image-store.md)). | image cache, mirror |
 | **Copy-in** | Streaming a toolchain bundle, an agent bundle, prepared packages or the workspace into the box as a tar archive at start. | mount |
 | **Patch** | The only artefact leaving the box: a diff against the base commit, validated before use. | output, result |
+| **Demo** | `microbox demo`: a run of a hostile script that ships with `microbox`, on an invented repository with a made-up key, and the report of what stopped it. | example run |
 | **Hook** | External host command run on a lifecycle event (`pre-start`, `on-violation`). | plugin |
 | **Contract test** | L2 test that provokes each denial type and checks the resulting event, so runtime log format changes fail CI. | |
 | **L1 / L2 / L3** | Test layers: unit (no KVM), integration (real VM), end-to-end (real agent). | |
