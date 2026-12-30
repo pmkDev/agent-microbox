@@ -45,21 +45,22 @@ powershell -NoProfile -Command "irm https://github.com/pmkDev/agent-microbox/rel
 
 `install.ps1` prepares Windows, then starts the installation from above and `microbox setup` in Ubuntu. A release has it since it is attached to it; older ones have none.
 
-It looks at Windows' version and the processor's virtualization first. If one of them does not fit, it says what helps and changes nothing. What is missing it brings in this order, and before each step it says what changes, how to undo it and which command it runs. Nothing changes before a yes, and Enter is a no.
+It looks at Windows' version and the processor's virtualization first. If one of them does not fit, it says what helps and changes nothing. In a virtual machine Windows does not show whether the host allows nested virtualization: the script then says so, and what to do on the host, before its first question. What is missing it brings in this order, and before each step it says what changes, how to undo it and which command it runs. Nothing changes before a yes, and Enter is a no.
 
 | Step | Only when | To undo it |
 |---|---|---|
-| `wsl --install --no-distribution`, or only the Windows feature Virtual Machine Platform with `dism` | WSL2 is missing. Windows asks for your permission for this one command. | `wsl --uninstall`, then turn the feature off under "Turn Windows features on or off" |
+| `wsl --install --no-distribution`, or only the Windows feature Virtual Machine Platform with `dism` | WSL2 is missing. Windows asks for your permission for this one command. Older versions of VirtualBox and VMware [do not work beside this feature](https://learn.microsoft.com/windows/wsl/faq). | `wsl --uninstall`, then turn the feature off under "Turn Windows features on or off" |
 | `wsl --update` | Ubuntu 24.04 is missing and WSL is older than 2.4.4. It ends everything that runs in WSL. | An older version from [WSL's releases](https://github.com/microsoft/WSL/releases) |
-| `wsl --install --distribution Ubuntu-24.04 --no-launch` | Ubuntu 24.04 is missing. Your other distributions stay. | `wsl --unregister Ubuntu-24.04`, which deletes it with all files in it |
+| `wsl --install --distribution Ubuntu-24.04 --no-launch` | Ubuntu 24.04 is missing. Your other distributions stay. If WSL1 is your default, the command also has `--version 2`. | `wsl --unregister Ubuntu-24.04`, which deletes it with all files in it |
 | Your user in Ubuntu | Ubuntu still starts as root. Ubuntu asks for a name and a password. Then type `exit`, and the script goes on. | It goes with the distribution |
 | `nestedVirtualization=true` in `.wslconfig` | Virtual machines do not start in WSL, or the file has `false`. On Windows 11 it is on without an entry, so most need none. | Put the copy back, or delete the file if there was none |
 | `wsl --shutdown` | WSL has to read that file. **It ends everything that runs in WSL, in every distribution, with what is not saved there.** The script names what runs. | Nothing to undo |
 | `install.sh`, then `microbox setup`, in Ubuntu | `microbox` is missing there; setup always runs and asks for itself | [Remove microbox](#remove-microbox) |
 
-- **After a restart type the same command again.** The first step usually needs one. The script says so, but never restarts Windows, and leaves nothing behind that starts by itself. It remembers nothing: every start looks again and goes on from there.
+- **After a restart type the same command again.** The first step usually needs one. The script says so and shows the command, but never restarts Windows, and leaves nothing behind that starts by itself. It remembers nothing: every start looks again and goes on from there.
 - **A second run changes nothing** when all is there. It then only starts `microbox setup`, which looks again too.
-- **`.wslconfig`** is copied first, to `.wslconfig.microbox-<date>-<time>` beside it. Only this one entry changes. The other entries, comments, line endings and the encoding stay. A file in a form that the script cannot change safely stays as it is, and the script says what to write into it.
+- **`.wslconfig`** is copied first, to `.wslconfig.microbox-<date>-<time>` beside it, and the script names the copy before it writes. Only this one entry changes. The other entries, comments, line endings and the encoding stay. A file in a form that the script cannot change safely stays as it is, and the script says what to write into it.
+- **It does not turn on the hypervisor of Windows.** Some turn it off for other programs. The script finds that before it downloads Ubuntu, and names the command.
 - **It does not convert** a distribution that uses WSL1, because your files are in it. It names the command.
 - **Without a person it does nothing:** it stops when nobody can answer, for example in a script or in CI. It has no option for a yes to everything.
 
@@ -212,19 +213,45 @@ What stays:
 
 The script has no option and no variable for another address, not even for tests: whoever could set it could bring other programs. In the tests the network lies instead. The container is in a network without a way out, where the name `github.com` leads to a server of the test, and it trusts a certificate authority that the test makes and throws away. Whoever can do that to your machine is already root on it.
 
-`install/test/windows.ps1` runs `install.ps1` against machines that do not exist, on Windows with Windows PowerShell 5.1 and PowerShell 7, on every pull request ([`install.yml`](../.github/workflows/install.yml)): each step with a yes and a no, a restart in between, a second run, and `.wslconfig` in every encoding that WSL reads. It also asks the runner's own Windows what the script asks. The runner is a Windows Server in a virtual machine, so no step runs there for real.
+`install/test/windows.ps1` runs `install.ps1` against machines that do not exist, on Windows with Windows PowerShell 5.1 and PowerShell 7, on every pull request ([`install.yml`](../.github/workflows/install.yml)): each step with a yes and a no, a restart in between, a second run, and `.wslconfig` in every encoding that WSL reads. It also asks the runner's own Windows what the script asks, and looks at how the programs of Windows would be started, without starting them. The runner is a Windows Server in a virtual machine, so no step runs there for real.
 
 ### Try it on a real Windows
 
-What only a real Windows 11 shows. Until a release has `install.ps1`, run it from a checkout: `powershell -NoProfile -ExecutionPolicy Bypass -File install\install.ps1`. Its last step takes the newest release, so points 5, 6 and 8 need a release with `install.sh` and `microbox setup`. Each point names what must happen.
+What no runner can show, in an order in which one person can do it. None of it has been tried yet. Each point names what must happen; note what does not.
 
-1. **A Windows 11 without WSL,** best a new one. Note the time. Answer the first question with Enter: nothing changes, and no window asks for permission. Start again, answer `y`, and refuse Windows' permission: it says that nothing was changed. Start again and allow it: a window opens and closes, then the script asks you to restart.
-2. **Start it again without a restart:** it asks for the restart again and changes nothing.
-3. **Restart.** Nothing starts by itself. The same command goes on with Ubuntu. The download takes some minutes. Then Ubuntu asks for a user; after `exit` the script goes on.
-4. **No `.wslconfig` is made,** and "Nested virtualization" is `ok`. If it is not, note the build of Windows and `wsl --version`.
-5. **`install.sh` and `microbox setup` run in the same window.** The questions of setup take your answers, and so does `sudo` for its password. When setup adds you to the group `kvm`, it wants a new login: answer `y` to "Start it again now?", and `KVM` is `ok`. Setup ends with the demo. Note the time.
-6. **Start it once more:** no question of `install.ps1`, and setup finds everything.
-7. **Turn it off:** put `nestedVirtualization=false # test` and an entry of your own, such as `memory=8GB`, below `[wsl2]` in `%UserProfile%\.wslconfig`, and open Ubuntu after `wsl --shutdown`. The script offers to change the entry. Say yes, then no to `wsl --shutdown`: Ubuntu still runs. Start it again and say yes: Ubuntu ends, and "Nested virtualization" is `ok`. In the file only `false` changed; the copy has the old text.
-8. **An Ubuntu 24.04 with a user and `zsh`:** nothing is installed but `microbox`, in this user's home directory.
-9. **A Windows in another language,** if there is one: the same findings.
-10. **Virtualization off in the firmware,** if you want to: it says so and changes nothing.
+**The command** is the documented one, typed in PowerShell and not as administrator:
+
+```text
+powershell -NoProfile -Command "irm https://github.com/pmkDev/agent-microbox/releases/latest/download/install.ps1 | iex"
+```
+
+It needs a release with `install.ps1`, `install.sh` and `microbox setup`. Before that, the same command works with `https://raw.githubusercontent.com/pmkDev/agent-microbox/<commit>/install/install.ps1` as the address. Then points 7, 8, 13 and 14 have to wait, because the script takes `install.sh` from the newest release, and at a restart it shows the documented command, not yours.
+
+**You need two machines:**
+
+- **A virtual machine with a new Windows 11,** for everything that changes Windows. Hyper-V has one if your own Windows is [Pro or Enterprise](https://learn.microsoft.com/virtualization/hyper-v-on-windows/quick-start/enable-hyper-v); Microsoft has the [image](https://www.microsoft.com/software-download/windows11). Do not turn on nested virtualization yet. A spare computer without WSL does as well: then leave out point 1.
+- **Your own computer with WSL2,** for the box. In the virtual machine a box is a virtual machine in WSL's virtual machine in yours. Microsoft's documents do not say whether that works. If points 6 and 7 fail there, that alone is no fault of the script.
+
+In the virtual machine:
+
+1. **Without nested virtualization.** The script says `unknown  Virtualization`, names the virtual machine and shows `Set-VMProcessor`, all before its first question. Press Enter: nothing changes, and no window asks for permission. Then turn the machine off, type that command on the host as administrator, and make a checkpoint.
+2. **Refuse and fail.** Note the time. Answer `y`, and refuse Windows' permission: it says that nothing was changed. Start again, take the machine off the network at the question, answer `y` and allow it: the window stays open with the reason until you press Enter, then the script names an exit code. Connect the network again.
+3. **Install WSL** (`wsl --install --no-distribution`). The window opens and closes by itself. The script asks for a restart and shows the command to type afterwards.
+4. **Start it again without a restart:** it asks for the restart again and changes nothing.
+5. **Restart.** Nothing starts by itself. The same command goes on with Ubuntu (`wsl --install --distribution Ubuntu-24.04 --no-launch`), whose download takes some minutes. Then Ubuntu opens and asks for a user; after `exit` the script goes on.
+6. **Nested virtualization** is `ok`, and there is no `.wslconfig` in `%UserProfile%`. If it is `MISSING`, note the build of Windows and `wsl --version`, and say yes twice: the script makes the file, ends WSL, and says why boxes still cannot start.
+7. **`install.sh` and `microbox setup`** run in the same window. The questions of setup take your answers, and so does `sudo` for its password. When setup adds you to the group `kvm`, it wants a new login: answer `y` to "Start it again now?", and `KVM` is `ok`. Setup ends with the demo. Note the time.
+8. **Start it once more:** no question of `install.ps1`, and setup finds everything. Make a checkpoint.
+9. **`.wslconfig`.** Put `nestedVirtualization=false # test` and an entry of your own, such as `memory=8GB`, below `[wsl2]` in `%UserProfile%\.wslconfig`, type `wsl --shutdown`, then open Ubuntu and leave it open. The script offers to change the entry. Say yes, then no to `wsl --shutdown`: Ubuntu still runs. Start it again and say yes: the question names Ubuntu as running, Ubuntu ends, and "Nested virtualization" is `ok`. In the file only `false` changed; the copy has the old text.
+10. **WSL without its feature** (`dism`). Turn "Virtual Machine Platform" off under "Turn Windows features on or off" and restart. The script offers only `dism`, not the installation of WSL. After a yes it asks for a restart, and again when you start it without one. After the restart Ubuntu and its files are as before.
+11. **An old WSL** (`wsl --update`). Delete Ubuntu with `wsl --unregister Ubuntu-24.04` and WSL with `wsl --uninstall`, then install `wsl.2.3.26.0.x64.msi` from [WSL's releases](https://github.com/microsoft/WSL/releases/tag/2.3.26). The script offers `wsl --update` and says what that ends. After a yes it goes on with Ubuntu. Say no there.
+12. **WSL1 as the default.** Type `Set-ItemProperty HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss DefaultVersion 1 -Type DWord`. The command for Ubuntu now ends with `--version 2`, and after a yes `wsl --list --verbose` shows 2 for it. `wsl --set-default-version 2` undoes it.
+13. **An Ubuntu 24.04 with a user and `zsh`.** Go back to the checkpoint of point 8, [remove `microbox`](#remove-microbox), and type `sudo apt install zsh` and `chsh -s /usr/bin/zsh`. Nothing is installed but `microbox`, in this user's home directory.
+
+On your own computer, which needs no change for point 14:
+
+14. **A box starts.** The script says `ok` for Windows, virtualization, WSL2, Ubuntu, your user and nested virtualization, and changes none of them. Setup ends with the demo, in which the box stops the attack. If your Windows is not in English, note that: the findings must be the same.
+15. **The hypervisor turned off,** if you want to; it takes two restarts, and WSL does not work in between. As administrator `bcdedit /set hypervisorlaunchtype off`, then restart. The script says that the hypervisor does not run, and asks nothing. `bcdedit /set hypervisorlaunchtype Auto` and a restart undo it.
+16. **Virtualization off in the firmware,** if you want to: it says so and changes nothing.
+
+Two things are not in the list, because they need another setup: a Windows user who is no administrator and types the password of one, and a company's policy that forbids WSL, nested virtualization or parts of PowerShell.
