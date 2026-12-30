@@ -72,7 +72,20 @@ pub fn run(args: KeyArgs) -> ExitCode {
         Action::Store { stdin } => Keyring::check_name(&name)
             .map_err(store_error)
             .and_then(|()| read_value(&name, stdin, json))
-            .and_then(|value| keyring.store(&env, &name, value).map_err(store_error)),
+            .and_then(|value| {
+                keyring.store(&env, &name, value).map_err(|error| {
+                    let no_store = matches!(error, SecretError::Keyring { .. });
+                    let (code, error) = store_error(error);
+                    (
+                        code,
+                        if no_store {
+                            without_store(&name, &error)
+                        } else {
+                            error
+                        },
+                    )
+                })
+            }),
         Action::Remove => keyring
             .remove(&env, &name)
             .map_err(|e| (ExitCode::InternalError, e.to_string())),
@@ -106,6 +119,14 @@ fn store_error(error: SecretError) -> (ExitCode, String) {
         _ => ExitCode::InternalError,
     };
     (code, error.to_string())
+}
+
+/// `error`, and how a run gets the value without a credential store.
+fn without_store(name: &SecretName, error: &str) -> String {
+    format!(
+        "{error}. It works without a credential store too: `microbox claude` asks for its key in \
+         each run, and so does `microbox run` with `--secret-source {name}=prompt`"
+    )
 }
 
 /// The value to store: from stdin if the user says so, otherwise typed on the terminal.

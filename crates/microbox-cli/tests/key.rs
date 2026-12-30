@@ -299,6 +299,24 @@ fn a_failing_credential_store_is_an_internal_error_with_a_way_out() {
     assert_eq!(output.status.code(), Some(1), "{}", said(&output));
     let error: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(error["error"].as_str().unwrap().contains("WSL2"), "{error}");
+
+    // Whoever stores a key wants it for a run, and that works without a store.
+    let output = on_terminal(
+        &dir.0,
+        &Pty::new(),
+        &["key", "store", KEY],
+        "dummy-secret-0000\n",
+    );
+    let text = said(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("`microbox claude` asks for its key in each run"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("--secret-source {KEY}=prompt")),
+        "{text}"
+    );
 }
 
 #[test]
