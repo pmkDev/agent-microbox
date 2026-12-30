@@ -107,4 +107,10 @@ while IFS= read -r crate; do
 done < "$work/crates" > "$work/added"
 
 cat "$work/list" "$work/added" > "$out"
+# The release compares this file with what GitHub offers, and `gh` downloads no text with an escape
+# or C1 control character: better to fail here.
+if LC_ALL=C.UTF-8 grep -nP '[\x{1b}\x{80}-\x{9f}]' "$out"; then
+    echo "$out holds an escape or C1 control character" >&2
+    exit 1
+fi
 echo "$out: $(wc -l < "$work/crates") crates, $(wc -l < "$work/headings") files or notices added"

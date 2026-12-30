@@ -9,14 +9,14 @@ use std::process::ExitCode as ProcessExitCode;
 use std::sync::Arc;
 
 use microbox::{
-    BaseCommit, BundleFetcher, CosignFetcher, CosignVerifier, DEFAULT_HOOK_TIMEOUT, EventsReport,
-    ExitCode, FetchReport, HostEnv, ImageChoice, ImageRequest, ImageStore, ImageVerifier,
-    Keepassxc, KvmProbe, Limits, PinnedImages, PinnedToolchains, RunRequest, SecretProviders,
-    StoreError, ToolchainSupply, WorkspaceRequest, run, stop_all,
+    BaseCommit, BundleFetcher, CosignFetcher, CosignVerifier, DEFAULT_HOOK_TIMEOUT,
+    EVENT_SCHEMA_VERSION, EventsReport, ExitCode, FetchReport, HostEnv, ImageChoice, ImageRequest,
+    ImageStore, ImageVerifier, Keepassxc, KvmProbe, Limits, PinnedImages, PinnedToolchains,
+    RunRequest, SecretProviders, StoreError, ToolchainSupply, WorkspaceRequest, run, stop_all,
 };
 use microbox_microsandbox::MicrosandboxRuntime;
 
-use crate::args::{Command, EventsArgs, FetchArgs, RunArgs, StopArgs, USAGE};
+use crate::args::{Command, EventsArgs, FetchArgs, RunArgs, StopArgs, USAGE, VersionArgs};
 
 fn main() -> ProcessExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -25,6 +25,7 @@ fn main() -> ProcessExitCode {
             print!("{USAGE}");
             ExitCode::Success
         }
+        Ok(Command::Version(version_args)) => version_command(version_args),
         Ok(Command::Run(run_args)) => run_command(*run_args),
         Ok(Command::Fetch(fetch_args)) => fetch_command(fetch_args),
         Ok(Command::StopAll(stop_args)) => stop_command(stop_args),
@@ -38,6 +39,18 @@ fn main() -> ProcessExitCode {
         }
     };
     ProcessExitCode::from(code.code())
+}
+
+fn version_command(args: VersionArgs) -> ExitCode {
+    // Every crate of the workspace has one version, the one a release is tagged with.
+    let version = env!("CARGO_PKG_VERSION");
+    if args.json {
+        // A version is digits, letters, dots and dashes: nothing that JSON escapes.
+        println!(r#"{{"schema_version":{EVENT_SCHEMA_VERSION},"version":"{version}"}}"#);
+    } else {
+        println!("microbox {version}");
+    }
+    ExitCode::Success
 }
 
 /// Reports a failure that happened before the command had a result of its own: the error on

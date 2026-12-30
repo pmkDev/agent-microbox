@@ -89,15 +89,38 @@ For a crate whose licence file cargo-about does not recognise, or that ships non
 
 `.github/workflows/release.yml`:
 
-- Tag `vX.Y.Z` pushed on a commit of `main`, equal to the workspace version in `Cargo.toml`: the `build` job (read-only) compiles the binary on `ubuntu-24.04` and produces the SBOM (SPDX, from `Cargo.lock`) and the third-party licences; `publish` packages exactly those bytes (sha256 checked), checks the image, pushes `:vX.Y.Z` and `:sha-<commit>`, attaches provenance and SBOM attestations and signs keyless with cosign; `release` creates the GitHub release whose notes record the digest, the binary's sha256, the minimum glibc and the verification commands. Any other tag, or a commit not on `main`, fails before anything is published.
-- Manual dispatch: dry run on any ref; builds and checks the binary and the image, publishes nothing.
+- Tag `vX.Y.Z` pushed on a commit of `main`, equal to the workspace version in `Cargo.toml`: the `build` job (read-only) compiles the binary on `ubuntu-24.04`, checks `microbox --version`, produces the SBOM (SPDX, from `Cargo.lock`), the third-party licences and the SHA-256 of the binary, and writes a preview of the release notes. `publish` takes exactly those bytes (sha256 checked), signs the binary with cosign and verifies that signature, also without network; then it packages the image, checks it, pushes `:vX.Y.Z` and `:sha-<commit>`, compares the program in the registry's image with the file (`cmp`), attaches provenance and SBOM attestations, signs the image and writes the notes. `release` (`.github/scripts/release.sh`) creates the release as a draft, downloads the files it offers, checks that they are exactly the ones made here, and only then publishes it. Any other tag, a commit not on `main`, missing notes or a tag that already has a published release fail before anything is published.
+- A failed job can run again. Each attempt of `release` makes a draft of its own and publishes only that one. A draft that a failed attempt left stays a draft; the log names it, and a person deletes it.
+- Manual dispatch: dry run on any ref; builds and checks the binary, the image, the checksum and the notes, and publishes nothing. It does not sign: a keyless signature cannot be made without an entry in Sigstore's public transparency log.
 
-Signature identity of the CLI image (one per release tag):
+The release holds:
+
+| File | What |
+|---|---|
+| `microbox` | The program, byte for byte the one in the CLI image |
+| `microbox.sha256` | Its SHA-256, for `sha256sum -c` |
+| `microbox.sigstore.json` | Its cosign signature bundle (keyless), for `cosign verify-blob` |
+| `THIRD-PARTY-LICENSES.txt` | The licences of the crates in the program |
+
+The notes start with what is new, what breaks and how to update. A person writes these in `release-notes/vX.Y.Z.md`, in exactly the sections `## What is new`, `## What breaks` and `## How to update`, each with text (`Nothing.` if nothing breaks). The pull request that raises the version adds the file: a test fails without it. `.github/scripts/release-notes.sh` adds the download, the image and the agent images it pins.
+
+Signature identity of the CLI image and of the program (one per release tag):
 
 - identity: `https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/vX.Y.Z`
 - issuer: `https://token.actions.githubusercontent.com`
 
-Verify and embed it pinned by digest (from the release notes):
+Verify the downloaded program (cosign 3):
+
+```sh
+cosign verify-blob --bundle microbox.sigstore.json \
+  --certificate-identity https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/vX.Y.Z \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  microbox
+```
+
+On a host without network, add `--trusted-root trusted_root.json`, with Sigstore's keys from a machine that has network: run `cosign initialize` there and copy `~/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json`. The release notes have these commands with the tag filled in.
+
+Verify the image and embed it pinned by digest (from the release notes):
 
 ```sh
 cosign verify ghcr.io/pmkdev/microbox-cli@sha256:<digest> \
@@ -112,7 +135,7 @@ COPY --from=ghcr.io/pmkdev/microbox-cli:vX.Y.Z@sha256:<digest> /usr/local/bin/mi
 COPY --from=ghcr.io/pmkdev/microbox-cli:vX.Y.Z@sha256:<digest> /usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt /usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt
 ```
 
-The L1 test `crates/microbox-cli/tests/release_artefact.rs` checks that every Dockerfile here builds only from digests, that the CLI image is `FROM scratch` plus the binary and the third-party licences, that these may name every licence `deny.toml` allows, that every workflow action is pinned by commit, that each write permission of the release workflow belongs to one job, and that this identity is documented.
+The L1 test `crates/microbox-cli/tests/release_artefact.rs` checks that every Dockerfile here builds only from digests, that the CLI image is `FROM scratch` plus the binary and the third-party licences, that these may name every licence `deny.toml` allows, that every workflow action is pinned by commit, that each write permission of the release workflow belongs to one job, that a dry run publishes nothing, that the program is signed, verified with exactly this identity and compared with the image before it is released, and that this identity is documented. `release_notes.rs` runs the script of the release notes, and `release_publish.rs` the one that publishes the release, against a stand-in for `gh`.
 
 ## Updating versions
 

@@ -41,6 +41,7 @@ fn no_option_names_a_bundle_a_list_of_bundles_or_a_signer() {
             "--task",
             "--toolchain",
             "--type",
+            "--version",
             "-h",
         ]
     );

@@ -17,6 +17,7 @@ Usage:
   microbox fetch --store <dir> [--image <name>]... [--toolchain <name>@<version>]... [--json]
   microbox stop --all [--state-dir <dir>] [--json]
   microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
+  microbox --version [--json]
   microbox --help
 
 Runs a coding agent inside a box (microVM). Profiles: offline (default), llm-anthropic,
@@ -41,6 +42,7 @@ const DEFAULT_IMAGE: &str = "microbox-claude";
 #[derive(Debug)]
 pub enum Command {
     Help,
+    Version(VersionArgs),
     Run(Box<RunArgs>),
     Fetch(FetchArgs),
     StopAll(StopArgs),
@@ -70,6 +72,11 @@ pub struct FetchArgs {
     /// Names of pinned images.
     pub images: Vec<String>,
     pub toolchains: Vec<Toolchain>,
+    pub json: bool,
+}
+
+#[derive(Debug)]
+pub struct VersionArgs {
     pub json: bool,
 }
 
@@ -105,6 +112,7 @@ impl EventsArgs {
 pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
     match args.next().as_deref() {
         None | Some("--help" | "-h" | "help") => Ok(Command::Help),
+        Some("--version") => parse_version(args).map(Command::Version),
         Some("run") => parse_run(args).map(Box::new).map(Command::Run),
         Some("fetch") => parse_fetch(args).map(Command::Fetch),
         Some("stop") => parse_stop(args).map(Command::StopAll),
@@ -249,6 +257,17 @@ fn parse_fetch(mut args: impl Iterator<Item = String>) -> Result<FetchArgs, Stri
         toolchains,
         json,
     })
+}
+
+fn parse_version(args: impl Iterator<Item = String>) -> Result<VersionArgs, String> {
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json = true,
+            other => return Err(format!("unknown option `{other}` for `--version`")),
+        }
+    }
+    Ok(VersionArgs { json })
 }
 
 fn parse_stop(mut args: impl Iterator<Item = String>) -> Result<StopArgs, String> {

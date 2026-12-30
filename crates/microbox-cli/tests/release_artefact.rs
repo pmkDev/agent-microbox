@@ -7,21 +7,17 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+// Shared with the checks of the other workflows; this file needs only a part of it.
+#[allow(dead_code)]
+mod workflow_support;
+use workflow_support::{Scratch, block, field, job, read, run_script, step, workspace_root};
 
 const CLI_DOCKERFILE: &str = "images/cli/Dockerfile";
 const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
 const RELEASE_IDENTITY: &str =
     "https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/";
-
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn read(relative: &str) -> String {
-    fs::read_to_string(workspace_root().join(relative))
-        .unwrap_or_else(|e| panic!("cannot read {relative}: {e}"))
-}
 
 /// Dockerfile instructions with comments removed and continuation lines joined.
 fn instructions(dockerfile: &str) -> Vec<String> {
@@ -256,5 +252,289 @@ fn the_release_signature_identity_is_documented() {
             read(doc).contains(RELEASE_IDENTITY),
             "{doc} must document the signature identity {RELEASE_IDENTITY}<tag>"
         );
+        assert!(
+            read(doc).contains("cosign verify-blob"),
+            "{doc} must say how to verify the downloaded program"
+        );
     }
+}
+
+/// The job's lines in one string, without comments.
+fn job_text(id: &str) -> String {
+    job(RELEASE_WORKFLOW, id).join("\n")
+}
+
+/// A failure ends the job it happens in, and only what `needs` allows runs after it.
+#[test]
+fn nothing_in_the_release_workflow_passes_over_a_failure() {
+    let workflow = read(RELEASE_WORKFLOW);
+    for pass in [
+        "|| true",
+        "|| :",
+        "set +e",
+        "continue-on-error",
+        "always()",
+        "failure()",
+        "cancelled()",
+    ] {
+        assert!(!workflow.contains(pass), "{RELEASE_WORKFLOW} has `{pass}`");
+    }
+}
+
+#[test]
+fn a_dry_run_builds_and_checks_everything_and_publishes_nothing() {
+    // Only `build` runs on a manual dispatch, and it has nothing to publish with.
+    let publish = job(RELEASE_WORKFLOW, "publish");
+    let condition = field(&publish, "if").unwrap();
+    assert!(
+        condition.starts_with("github.event_name == 'push' && "),
+        "publish must not run on a manual dispatch: {condition}"
+    );
+    // Skipped with `publish`.
+    let release = job(RELEASE_WORKFLOW, "release");
+    assert_eq!(field(&release, "if"), None);
+    assert_eq!(field(&release, "needs").unwrap(), "[build, publish]");
+
+    let build = job_text("build");
+    for publishing in [
+        "cosign ",
+        "docker push",
+        "release.sh publish",
+        "actions/attest@",
+    ] {
+        assert!(!build.contains(publishing), "build runs `{publishing}`");
+    }
+    let lines = job(RELEASE_WORKFLOW, "build");
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    assert_eq!(block(&lines, "    permissions:"), ["      contents: read"]);
+    // What a release is made of is made here: missing notes fail before anything is published.
+    for made in [
+        "--version",
+        "sha256sum microbox > microbox.sha256",
+        "sh .github/scripts/release-notes.sh ",
+        "images/check-cli-image.sh ",
+    ] {
+        assert!(build.contains(made), "build does not run `{made}`");
+    }
+}
+
+/// Stands in for a program: notes how it was called, and fails if that holds `$FAILS`.
+const NOTED: &str = r#"#!/bin/sh
+echo "${0##*/} $*" >> "$CALLS"
+case "${0##*/} $*" in *"$FAILS"*) exit 1 ;; esac
+"#;
+
+/// Runs the step `name` of the job `publish` as GitHub does, with stand-ins for the programs in
+/// `programs`, of which the call that holds `fails` fails. Returns the calls too.
+fn run_publish_step(
+    dir: &Scratch,
+    name: &str,
+    env: &[(&str, &str)],
+    fails: &str,
+) -> (Output, Vec<String>) {
+    let calls = dir.path("calls");
+    let _ = fs::remove_file(&calls);
+    let done = Command::new("bash")
+        .args([
+            "-e",
+            "-c",
+            &run_script(&step(&job(RELEASE_WORKFLOW, "publish"), name)),
+        ])
+        .current_dir(dir.path(""))
+        .env_clear()
+        .env("PATH", dir.search_path())
+        .env("HOME", "/home/runner")
+        .env("RUNNER_TEMP", dir.path(""))
+        .env("GITHUB_STEP_SUMMARY", dir.path("summary"))
+        .env("CALLS", &calls)
+        .env("FAILS", fails)
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    let calls = fs::read_to_string(calls).unwrap_or_default();
+    (done, calls.lines().map(str::to_owned).collect())
+}
+
+/// The identity that `publish` proves, for the tag v9.9.9 of this repository.
+fn proven_identity() -> String {
+    let publish = job(RELEASE_WORKFLOW, "publish");
+    let identities: Vec<&str> = publish
+        .iter()
+        .filter_map(|line| line.trim().strip_prefix("IDENTITY: "))
+        .collect();
+    let [identity] = identities[..] else {
+        panic!("{identities:?}")
+    };
+    let identity = identity
+        .replace("${{ github.server_url }}", "https://github.com")
+        .replace("${{ github.repository }}", "pmkDev/agent-microbox")
+        .replace("${{ github.ref }}", "refs/tags/v9.9.9");
+    assert_eq!(identity, format!("{RELEASE_IDENTITY}v9.9.9"));
+    identity
+}
+
+/// Runs the step with every call allowed, expects exactly `expected`, and then lets each of the
+/// calls fail: the step must fail with it.
+fn assert_runs_exactly(name: &str, env: &[(&str, &str)], expected: &[String]) {
+    let dir = Scratch::new();
+    dir.program("cosign", NOTED);
+    // `sudo unshare --net -- <program> <arguments>`
+    dir.program(
+        "sudo",
+        "#!/bin/sh\nshift 3\necho 'without network:' >> \"$CALLS\"\nexec \"$@\"\n",
+    );
+    let (done, calls) = run_publish_step(&dir, name, env, "no call has this");
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(calls, expected, "{name}");
+    for call in expected.iter().filter(|call| call.starts_with("cosign ")) {
+        let (done, _) = run_publish_step(&dir, name, env, call);
+        assert!(!done.status.success(), "passes although `{call}` failed");
+    }
+}
+
+/// The program is signed, and its signature proven to be the one of this workflow on this tag,
+/// before anything is pushed. A verification that accepts another identity, or whose failure is
+/// passed over, fails here.
+#[test]
+fn the_program_is_released_only_with_the_signature_of_this_workflow_on_the_tag() {
+    let identity = proven_identity();
+    let signer = format!(
+        "--bundle dist/microbox.sigstore.json --certificate-identity {identity} \
+         --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+    );
+    assert_runs_exactly(
+        "Sign the program (keyless), and verify it as the release notes say",
+        &[("IDENTITY", &identity)],
+        &[
+            "cosign sign-blob --yes --bundle dist/microbox.sigstore.json dist/microbox".to_owned(),
+            format!("cosign verify-blob {signer} dist/microbox"),
+            "cosign initialize".to_owned(),
+            "without network:".to_owned(),
+            format!(
+                "cosign verify-blob --trusted-root /home/runner/.sigstore/root/\
+                 tuf-repo-cdn.sigstore.dev/targets/trusted_root.json {signer} dist/microbox"
+            ),
+        ],
+    );
+    let image = "ghcr.io/pmkdev/microbox-cli@sha256:0000";
+    assert_runs_exactly(
+        "Sign with cosign (keyless) and verify the identity",
+        &[("IDENTITY", &identity), ("REF", image)],
+        &[
+            format!("cosign sign --yes {image}"),
+            format!(
+                "cosign verify {image} --certificate-identity {identity} \
+                 --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+            ),
+        ],
+    );
+}
+
+#[test]
+fn the_image_in_the_registry_must_hold_the_program_byte_for_byte() {
+    let dir = Scratch::new();
+    dir.write("dist/microbox", "the program\n");
+    // `docker cp <container>:<path> <file>` gives what the image holds.
+    dir.program(
+        "docker",
+        &format!("{NOTED}\nif [ \"$1\" = cp ]; then cp image \"$3\"; fi\n"),
+    );
+    let name = "The CLI image holds the program of the release, byte for byte";
+    let env = [
+        ("IMAGE", "registry.invalid/cli"),
+        ("TAG", "v9.9.9"),
+        ("GITHUB_SHA", "0000"),
+        ("DIGEST", "sha256:1111"),
+    ];
+    for (image, passes) in [
+        ("the program\n", true),
+        ("the program?", false),
+        ("the program", false),
+        ("", false),
+    ] {
+        dir.write("image", image);
+        let (done, calls) = run_publish_step(&dir, name, &env, "no call has this");
+        assert_eq!(done.status.success(), passes, "{image:?}: {done:?}");
+        // By digest, after the local copy is gone.
+        assert_eq!(
+            calls[..2],
+            [
+                "docker rmi registry.invalid/cli:v9.9.9 registry.invalid/cli:sha-0000",
+                "docker pull registry.invalid/cli@sha256:1111",
+            ]
+        );
+    }
+}
+
+#[test]
+fn the_program_is_checked_and_signed_before_anything_is_pushed_and_then_released() {
+    let publish = job_text("publish");
+    let steps = [
+        "echo \"$SHA256  dist/microbox\" | sha256sum -c -",
+        "- name: Sign the program (keyless), and verify it as the release notes say",
+        "docker push",
+        "- name: The CLI image holds the program of the release, byte for byte",
+        "- name: Keep what the release is made of",
+    ];
+    let at: Vec<usize> = steps
+        .iter()
+        .map(|step| {
+            publish
+                .find(step)
+                .unwrap_or_else(|| panic!("publish does not run `{step}`"))
+        })
+        .collect();
+    assert!(at.is_sorted(), "publish: {steps:?} run in another order");
+
+    // What `release` gets. That it attaches these files, compares them and only then publishes
+    // is tested in `release_publish.rs`.
+    let kept = step(
+        &job(RELEASE_WORKFLOW, "publish"),
+        "Keep what the release is made of",
+    );
+    let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
+    assert_eq!(
+        block(&kept, "          path: |")
+            .iter()
+            .map(|line| line.trim())
+            .collect::<Vec<_>>(),
+        [
+            "dist/microbox",
+            "dist/microbox.sha256",
+            "dist/microbox.sigstore.json",
+            "dist/THIRD-PARTY-LICENSES.txt",
+            "dist/notes.md",
+        ]
+    );
+}
+
+/// The commands of the job `id`, one entry per `run:`.
+fn commands(id: &str) -> Vec<String> {
+    job(RELEASE_WORKFLOW, id)
+        .iter()
+        .filter_map(|line| line.trim().trim_start_matches("- ").strip_prefix("run: "))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Of the repository's code, the job that can write releases runs only the script that makes one.
+#[test]
+fn the_job_that_writes_the_release_runs_only_the_release_script() {
+    assert_eq!(
+        commands("release"),
+        ["sh .github/scripts/release.sh publish dist"]
+    );
+    // And a tag that has its release is stopped before anything is compiled, signed or pushed.
+    let build = job_text("build");
+    let check = build
+        .find("run: sh .github/scripts/release.sh check")
+        .unwrap();
+    assert!(check < build.find("cargo build").unwrap());
+    // GitHub can run `publish` alone again, without `build`.
+    let publish = job_text("publish");
+    let check = publish
+        .find("run: sh .github/scripts/release.sh check")
+        .unwrap();
+    assert!(check < publish.find("cosign sign-blob").unwrap());
+    assert!(check < publish.find("docker push").unwrap());
 }

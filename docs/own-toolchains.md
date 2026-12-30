@@ -144,7 +144,7 @@ The reviewer compares each digest with the job summary. Now every check must be 
 
 ## 6. Release and use
 
-Push a tag `vX.Y.Z` that equals the version in `Cargo.toml` on a commit of `main`. If your fork or your clone has this repository's tag of that name, delete it there first, or nothing starts. For a release of your own in between, raise the version. `release.yml` publishes your CLI image `microbox-cli` with your pins in it, a package that must be public too if your hosts pull it without a login; [how to verify and embed it](../images/README.md#cli-image). Then:
+Push a tag `vX.Y.Z` that equals the version in `Cargo.toml` on a commit of `main`. If your fork or your clone has this repository's tag of that name, delete it there first, or nothing starts. For a release of your own in between, raise the version and add its notes, `release-notes/vX.Y.Z.md` ([how they look](../images/README.md#cli-image)). `release.yml` publishes the program as a download, signed by your workflow, and your CLI image `microbox-cli` with your pins in it, a package that must be public too if your hosts pull it without a login; [how to verify and embed it](../images/README.md#cli-image). Then:
 
 ```sh
 microbox run --toolchain java@21.0.13.1 --task 'javac -version'

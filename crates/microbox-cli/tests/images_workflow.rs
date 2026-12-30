@@ -8,6 +8,8 @@
 use std::fs;
 use std::process::Command;
 
+// This file needs only a part of it.
+#[allow(dead_code)]
 mod workflow_support;
 use workflow_support::{
     Repo, block, field, read, run_script, workflows_that_report_as, workspace_root,

@@ -39,6 +39,10 @@ A change to one of these needs an issue in which the maintainer has agreed to it
 | `SECURITY_INVARIANTS.md`, `docs/adr/`, `profiles/`, and all code that an [invariant](SECURITY_INVARIANTS.md) covers: egress, secrets, signatures, the runtime, the patch check | They are the box, and the box is the only security boundary. |
 | `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.amp.toml` | Coding agents follow them. |
 
+## Releases
+
+Versions are 0.x: any release can break something, and its notes say what. **Only the newest 0.x release gets fixes;** there are no fixes for older ones. A pull request that raises the version adds its notes, `release-notes/v<version>.md` ([how they look](images/README.md#cli-image)).
+
 ## What happens then
 
 1. **CI waits for the maintainer.** Workflows of a pull request from outside start only once the maintainer has looked at the diff and approved the run. After each push that can take a while.
