@@ -134,22 +134,46 @@ fn the_environment_has_no_say_in_which_bundles_are_allowed() {
 }
 
 #[test]
-fn a_recipe_for_an_agent_bundle_is_written_in_one_place_only() {
-    // INV-06: every field of a recipe is a `&'static str` or a number. Whoever puts one together
-    // elsewhere, or changes a copy, has to name the type or assign to one of its fields.
-    let recipes: Vec<String> = sources()
-        .into_iter()
-        .filter(|(_, code)| {
-            let code: String = code
-                .lines()
-                .filter(|line| !line.trim_start().starts_with("//"))
-                .collect();
-            let assigned = ["address", "sha256", "size", "version", "program"]
-                .iter()
-                .any(|field| code.contains(&format!("recipe.{field} =")));
-            code.contains("= AgentRecipe {") || code.contains("..CLAUDE_CODE") || assigned
-        })
-        .map(|(file, _)| file)
-        .collect();
-    assert_eq!(recipes, ["microbox/src/agent/claude_code.rs"]);
+fn no_build_of_microbox_can_have_a_recipe_that_is_not_compiled_in() {
+    // INV-06: only the module of the recipes can make one, and nobody can change one; the compiler
+    // says so (the examples of `microbox::AgentRecipe`). Tests make their own with the feature
+    // `test-recipes`. Nothing but dev-dependencies, which no build of the CLI has, may name it.
+    fn mentions(value: &toml::Value, at: &str, found: &mut Vec<String>) {
+        match value {
+            toml::Value::String(text) if text.contains(FEATURE) => found.push(at.to_owned()),
+            toml::Value::Array(values) => {
+                for value in values {
+                    mentions(value, at, found);
+                }
+            }
+            toml::Value::Table(table) => {
+                for (key, value) in table {
+                    let at = format!("{at} {key}");
+                    if key == FEATURE {
+                        found.push(at.clone());
+                    }
+                    if key != "dev-dependencies" {
+                        mentions(value, &at, found);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    const FEATURE: &str = "test-recipes";
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut manifests = vec![crates.join("../Cargo.toml")];
+    for entry in fs::read_dir(&crates).unwrap() {
+        manifests.extend(Some(entry.unwrap().path().join("Cargo.toml")).filter(|m| m.is_file()));
+    }
+    assert!(manifests.len() >= 4, "{manifests:?}");
+    let mut found = Vec::new();
+    for manifest in manifests {
+        let text = fs::read_to_string(&manifest).unwrap();
+        let value = toml::Value::Table(text.parse().unwrap());
+        let name = manifest.strip_prefix(&crates).unwrap();
+        mentions(&value, name.to_str().unwrap(), &mut found);
+    }
+    // Where it is defined.
+    assert_eq!(found, ["microbox/Cargo.toml features test-recipes"]);
 }

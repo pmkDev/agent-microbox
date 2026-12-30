@@ -6,7 +6,8 @@
 use std::path::Path;
 
 use microbox::{
-    AgentCommand, AgentRecipe, BoxId, CLAUDE_CODE, CopyIn, OwnerLock, RootFile, Toolchain,
+    AgentCommand, AgentRecipe, BoxId, CLAUDE_CODE, CopyIn, OwnerLock, RecipeFields, RootFile,
+    Toolchain,
 };
 use microbox_microsandbox::{
     ENTRYPOINT, GuestCommand, HostServicePlan, WORKSPACE, abandoned_boxes, agent_command,
@@ -107,7 +108,7 @@ fn a_toolchain_is_unpacked_into_a_root_owned_directory_of_its_own() {
 #[test]
 fn an_agent_bundle_is_unpacked_like_a_toolchain_and_started_through_a_launcher_of_root() {
     // INV-06, ADR-0017.
-    let recipe = AgentRecipe {
+    let recipe = AgentRecipe::for_tests(RecipeFields {
         name: "some-agent",
         version: "1.2.3",
         program: "package/program",
@@ -117,8 +118,8 @@ fn an_agent_bundle_is_unpacked_like_a_toolchain_and_started_through_a_launcher_o
             path: "/etc/some-agent/settings.json",
             content: "{\"questions\": false}",
         },
-        ..CLAUDE_CODE
-    };
+        ..*CLAUDE_CODE
+    });
     assert_eq!(agent_dir(&recipe), "/opt/microbox/agents/some-agent/1.2.3");
     let cmd = copy_in_command(CopyIn::Agent(&recipe));
     assert_eq!((cmd.program.as_str(), cmd.cwd.as_str()), ("/bin/sh", "/"));

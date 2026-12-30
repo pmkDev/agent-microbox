@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use microbox::{
-    AgentFetcher, AgentRecipe, CLAUDE_CODE, CurlFetcher, ExitCode, HostEnv, RunOutcome, RunRequest,
-    RunStatus, run,
+    AgentFetcher, AgentRecipe, CLAUDE_CODE, CurlFetcher, ExitCode, HostEnv, RecipeFields,
+    RunOutcome, RunRequest, RunStatus, run,
 };
 use support::{
     AGENT_ARCHIVE, Call, FakeDownload, FakeRuntime, FakeVerifier, PYTHON, Script, SetupHang,
@@ -235,11 +235,11 @@ fn run_with_changed_copy(dir: &TempDir, change: &str) -> (FakeRuntime, RunOutcom
         hook.display()
     );
     let mut req = agent_request(dir, &FakeDownload::of(&long_archive()));
-    req.agent.as_mut().unwrap().recipe = AgentRecipe {
+    req.agent.as_mut().unwrap().recipe = AgentRecipe::for_tests(RecipeFields {
         sha256: LONG_SHA256,
         size: 700_000,
-        ..TEST_AGENT
-    };
+        ..*TEST_AGENT
+    });
     req.policy.base = Some(base_commit_with_policy(dir, &policy));
     let runtime = FakeRuntime::new(Script::default());
     let outcome = run(req, &runtime);

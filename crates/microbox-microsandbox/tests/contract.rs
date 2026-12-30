@@ -41,8 +41,8 @@ use std::time::Duration;
 use microbox::{
     Activity, AgentCommand, AgentRecipe, BootImage, BoxId, BoxSpec, CopyIn, DenialKind,
     EffectivePolicy, EgressEvent, ExecResult, Hostname, Limits, PINNED_RUNTIME_VERSION, Profile,
-    ProjectPolicy, RootFile, RuntimeLogParser, SandboxRuntime, SecretBinding, SecretValue,
-    Toolchain, Workspace,
+    ProjectPolicy, RecipeFields, RootFile, RuntimeLogParser, SandboxRuntime, SecretBinding,
+    SecretValue, Toolchain, Workspace,
 };
 use microbox_microsandbox::{
     HOST_ALIAS, HostUpstream, MicrosandboxRuntime, ProbeOutput, box_home, box_lock,
@@ -600,7 +600,7 @@ hello
 /// INV-06 (ADR-0017): an agent bundle gets the same treatment as a toolchain. Its command and its
 /// settings are root's, also where the image has something else in their place.
 fn agent_contract(boxed: &LiveBox<'_>) {
-    const HELLO: AgentRecipe = AgentRecipe {
+    const HELLO: AgentRecipe = AgentRecipe::for_tests(RecipeFields {
         name: "hello-agent",
         version: "1.2.3",
         address: "https://maker.invalid/hello-{version}.tgz",
@@ -615,7 +615,7 @@ fn agent_contract(boxed: &LiveBox<'_>) {
             content: "{\"asks\": false}\n",
         },
         profile: "offline",
-    };
+    });
     let dir = hello_program();
     let copy_in = |recipe: &AgentRecipe| {
         boxed.runtime.copy_in(
@@ -656,11 +656,11 @@ untouched
         state.stderr
     );
 
-    let other = AgentRecipe {
+    let other = AgentRecipe::for_tests(RecipeFields {
         version: "2",
         program: "bin/other",
-        ..HELLO
-    };
+        ..*HELLO
+    });
     let refused = copy_in(&other).unwrap_err().to_string();
     assert!(refused.contains("no program bin/other"), "{refused}");
 }

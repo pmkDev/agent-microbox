@@ -29,7 +29,7 @@ mod workspace;
 
 pub use agent::{
     AgentBundle, AgentBundleRejection, AgentFetcher, AgentRecipe, CLAUDE_CODE, CurlFetcher,
-    DownloadError, RootFile,
+    DownloadError, RecipeFields, RootFile,
 };
 pub use events::{
     Denial, DenialGroup, DenialKind, EVENT_SCHEMA_VERSION, EgressAllowed, EgressEvent,

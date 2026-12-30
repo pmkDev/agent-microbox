@@ -1,11 +1,11 @@
 //! Claude Code, from Anthropic's npm package for Linux x86_64.
 
-use super::{AgentRecipe, RootFile};
+use super::{AgentRecipe, RecipeFields, RootFile};
 
 /// Version, checksum and size belong together: `images/claude-code-bundle.sh` raises them
 /// (images/README.md, "Updating versions"). Renovate proposes the version alone, so its pull
 /// request stays red until somebody has run the script.
-pub const CLAUDE_CODE: AgentRecipe = AgentRecipe {
+pub const CLAUDE_CODE: AgentRecipe = AgentRecipe(RecipeFields {
     name: "claude-code",
     version: "2.1.358",
     address: "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-{version}.tgz",
@@ -43,4 +43,4 @@ pub const CLAUDE_CODE: AgentRecipe = AgentRecipe {
         )),
     },
     profile: "llm-anthropic",
-};
+});

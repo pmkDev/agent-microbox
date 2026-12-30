@@ -11,7 +11,7 @@ Nobody signs Claude Code's npm package in a way that `cosign` checks against an 
 
 ## Decision
 
-- **One recipe per agent, compiled into the CLI:** name, version, address, SHA-256, size, the program's place in the archive, root's settings, the profile and the command line. There is one, Claude Code, from Anthropic's npm package for Linux x86_64.
+- **One recipe per agent, compiled into the CLI:** name, version, address, SHA-256, size, the program's place in the archive, root's settings, the profile and the command line. There is one, Claude Code, from Anthropic's npm package for Linux x86_64. Code outside the module of the recipes can neither make nor change one; the compiler refuses it. Tests make their own with the feature `test-recipes`, which only dev-dependencies may turn on.
 - **The checksum decides, not a signature.** It is reviewed in a pull request like the digest of an image. INV-06 is the rule.
 - **The host downloads the archive once and does not trust the file it keeps.** Every run copies it into a file without a name and compares the bytes it copied. Another program on the host can change the kept file at any moment; that no longer matters to the run.
 - **The run's copy is compared again while it goes in.** It has no name, but a process of the same user, such as a `pre-start` hook, can still open it below `/proc/<pid>/fd` and write to it. So the first comparison also takes the SHA-256 of every 256 KiB of the archive. Each of these pieces is read into memory, compared there and handed to the runtime from there. The first one that differs ends the run before the agent starts, and nothing of it reaches the box. So the box unpacks only bytes that had the checksum.

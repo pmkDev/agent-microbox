@@ -12,8 +12,9 @@ use microbox::{
     Activity, AgentBundle, AgentCommand, AgentFetcher, AgentRecipe, BaseCommit, BoxId, BoxSpec,
     BundleFetcher, CopyIn, DownloadError, ExecResult, HostEnv, ImageChoice, ImageRef, ImageRequest,
     ImageVerifier, KvmProbe, Limits, PINNED_RUNTIME_VERSION, PinnedImages, PinnedToolchains,
-    PolicyRequest, RootFile, RunRequest, RuntimeError, SandboxRuntime, SecretProviders,
-    SignatureIdentity, Toolchain, ToolchainSupply, UntrustedPatch, VerifyError, WorkspaceRequest,
+    PolicyRequest, RecipeFields, RootFile, RunRequest, RuntimeError, SandboxRuntime,
+    SecretProviders, SignatureIdentity, Toolchain, ToolchainSupply, UntrustedPatch, VerifyError,
+    WorkspaceRequest,
 };
 use sha2::{Digest, Sha256};
 
@@ -611,7 +612,7 @@ impl Supply {
 /// Stands for the gzip tar archive of [`TEST_AGENT`]; the fake runtime does not unpack it.
 pub const AGENT_ARCHIVE: &[u8] = b"the archive of the test agent";
 /// The agent of the L1 tests. `sha256sum` made its checksum of [`AGENT_ARCHIVE`].
-pub const TEST_AGENT: AgentRecipe = AgentRecipe {
+pub const TEST_AGENT: AgentRecipe = AgentRecipe::for_tests(RecipeFields {
     name: "test-agent",
     version: "1.2.3",
     address: "https://agents.example.org/test-agent-{version}.tgz",
@@ -626,7 +627,7 @@ pub const TEST_AGENT: AgentRecipe = AgentRecipe {
         content: "{}",
     },
     profile: "llm-anthropic",
-};
+});
 
 /// Serves the same bytes for every address and notes who asked.
 #[derive(Debug)]

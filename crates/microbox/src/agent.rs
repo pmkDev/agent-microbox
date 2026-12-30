@@ -10,6 +10,7 @@
 use std::fmt;
 use std::fs::File;
 use std::io;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -27,8 +28,34 @@ pub use claude_code::CLAUDE_CODE;
 pub use curl::CurlFetcher;
 
 /// Everything `microbox` knows about one agent. A new version is a change to this repository.
+///
+/// Only this module can make a recipe, and nobody can change one, so a program built on this crate
+/// can choose among those that are compiled in, and no more (INV-06). Its fields can be read:
+///
+/// ```
+/// assert_eq!(microbox::CLAUDE_CODE.name, "claude-code");
+/// let fields = microbox::RecipeFields { sha256: "00", ..*microbox::CLAUDE_CODE };
+/// ```
+///
+/// Fields make no recipe:
+///
+/// ```compile_fail,E0423
+/// let fields = microbox::RecipeFields { sha256: "00", ..*microbox::CLAUDE_CODE };
+/// let recipe = microbox::AgentRecipe(fields);
+/// ```
+///
+/// And a recipe stays as it is:
+///
+/// ```compile_fail,E0594
+/// let mut recipe = microbox::CLAUDE_CODE;
+/// recipe.sha256 = "00";
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgentRecipe {
+pub struct AgentRecipe(RecipeFields);
+
+/// What is in an [`AgentRecipe`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecipeFields {
     /// Lowercase letters, digits and `-`; part of a path in the box and on the host.
     pub name: &'static str,
     pub version: &'static str,
@@ -60,7 +87,23 @@ pub struct RootFile {
     pub content: &'static str,
 }
 
+/// For reading only: there is no `DerefMut`.
+impl Deref for AgentRecipe {
+    type Target = RecipeFields;
+
+    fn deref(&self) -> &RecipeFields {
+        &self.0
+    }
+}
+
 impl AgentRecipe {
+    /// A recipe for a test. It exists only with the feature `test-recipes`, which no crate may
+    /// turn on but for its own tests (checked by `own_toolchains`).
+    #[cfg(feature = "test-recipes")]
+    pub const fn for_tests(fields: RecipeFields) -> Self {
+        Self(fields)
+    }
+
     /// The address of this version's archive.
     pub fn url(&self) -> String {
         self.address.replace("{version}", self.version)
@@ -241,7 +284,7 @@ impl AgentBundle {
         state_dir: &Path,
         run_id: &RunId,
     ) -> Result<CheckedArchive, CopyError> {
-        let AgentRecipe { sha256, size, .. } = self.recipe;
+        let RecipeFields { sha256, size, .. } = *self.recipe;
         let name = format!("agent-{run_id}.tgz");
         CheckedArchive::copy(source, size, sha256, state_dir, &name)
     }
