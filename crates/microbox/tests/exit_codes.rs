@@ -24,6 +24,7 @@ fn exit_codes_have_stable_numbers_and_names() {
             (11, "toolchain_rejected"),
             (12, "packages_rejected"),
             (13, "agent_bundle_rejected"),
+            (14, "branch_refused"),
         ]
     );
 }

@@ -56,11 +56,14 @@ pub enum ExitCode {
     /// checksum (no box was started), or the run's copy of it was changed after the check (the
     /// box was destroyed before the agent ran) (INV-06).
     AgentBundleRejected,
+    /// `microbox branch` made no branch, for a reason it names: the run has no patch, the patch
+    /// belongs to another repository, the branch exists, and so on. The repository is as it was.
+    BranchRefused,
 }
 
 impl ExitCode {
     /// Every exit code, in numeric order.
-    pub const ALL: [ExitCode; 14] = [
+    pub const ALL: [ExitCode; 15] = [
         ExitCode::Success,
         ExitCode::InternalError,
         ExitCode::Usage,
@@ -75,6 +78,7 @@ impl ExitCode {
         ExitCode::ToolchainRejected,
         ExitCode::PackagesRejected,
         ExitCode::AgentBundleRejected,
+        ExitCode::BranchRefused,
     ];
 
     /// Stable machine-readable name, as documented.
@@ -94,6 +98,7 @@ impl ExitCode {
             ExitCode::ToolchainRejected => "toolchain_rejected",
             ExitCode::PackagesRejected => "packages_rejected",
             ExitCode::AgentBundleRejected => "agent_bundle_rejected",
+            ExitCode::BranchRefused => "branch_refused",
         }
     }
 
@@ -114,6 +119,7 @@ impl ExitCode {
             ExitCode::ToolchainRejected => 11,
             ExitCode::PackagesRejected => 12,
             ExitCode::AgentBundleRejected => 13,
+            ExitCode::BranchRefused => 14,
         }
     }
 

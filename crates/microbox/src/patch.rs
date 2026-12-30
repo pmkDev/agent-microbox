@@ -173,6 +173,27 @@ pub fn validate_patch(
     Ok(ValidatedPatch { bytes, files })
 }
 
+/// Validates what a patch did to its base commit: `changed` has the path and the new mode of every
+/// file it added or changed.
+///
+/// [`validate_patch`] knows only the modes that a patch states, and a patch need not state the mode
+/// of a file that the base commit has: git's own patch for a moved symlink says nothing of it.
+pub(crate) fn validate_result(changed: &[(Vec<u8>, u32)]) -> Result<(), PatchRejection> {
+    let mut checker = Checker::default();
+    for (path, mode) in changed {
+        if let Some(reason) = mode_violation(*mode) {
+            let path = String::from_utf8_lossy(path).into_owned();
+            checker.push(reason, Some(path), None);
+        }
+    }
+    if checker.violations.is_empty() {
+        return Ok(());
+    }
+    Err(PatchRejection {
+        violations: checker.violations,
+    })
+}
+
 /// Checks one path the patch names (old or new name), as raw bytes.
 fn path_violations(path: &[u8]) -> Vec<RejectReason> {
     let mut found = Vec::new();
@@ -526,7 +547,7 @@ fn is_base85(b: u8) -> bool {
 }
 
 /// Six octal digits.
-fn parse_mode(text: &[u8]) -> Option<u32> {
+pub(crate) fn parse_mode(text: &[u8]) -> Option<u32> {
     if text.len() != 6 || !text.iter().all(|b| (b'0'..=b'7').contains(b)) {
         return None;
     }

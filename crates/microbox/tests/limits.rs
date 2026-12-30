@@ -232,14 +232,15 @@ fn hitting_a_limit_writes_limit_reached_before_run_finished() {
         [
             "run_started",
             "image_verified",
+            "workspace_created",
             "limit_reached",
             "run_finished"
         ]
     );
-    assert_eq!(events[2]["limit"], "wall_clock");
-    assert_eq!(events[2]["limit_ms"], 50);
-    assert_eq!(events[3]["status"], "limit_reached");
-    assert_eq!(events[3]["exit_code"], 5);
+    assert_eq!(events[3]["limit"], "wall_clock");
+    assert_eq!(events[3]["limit_ms"], 50);
+    assert_eq!(events[4]["status"], "limit_reached");
+    assert_eq!(events[4]["exit_code"], 5);
 }
 
 #[test]

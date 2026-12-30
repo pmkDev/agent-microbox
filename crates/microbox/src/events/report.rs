@@ -186,7 +186,7 @@ fn group_denials(events: &[Value]) -> Vec<DenialGroup> {
 }
 
 /// Escapes control and other non-printable characters before text reaches a terminal.
-fn shown(s: &str) -> String {
+pub(crate) fn shown(s: &str) -> String {
     s.chars()
         .flat_map(|c| {
             if c.is_control() {

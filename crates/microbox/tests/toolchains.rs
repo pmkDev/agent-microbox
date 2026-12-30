@@ -142,6 +142,7 @@ fn a_verified_bundle_is_copied_into_the_box_between_the_image_scan_and_the_works
             "run_started",
             "image_verified",
             "toolchain_verified",
+            "workspace_created",
             "toolchain_copied",
             "run_finished"
         ]
@@ -154,9 +155,9 @@ fn a_verified_bundle_is_copied_into_the_box_between_the_image_scan_and_the_works
     assert_eq!(events[2]["bundle"], supply.bundle.reference());
     assert_eq!(events[2]["identity"], SIGNATURE_IDENTITY.identity());
     assert_eq!(events[2]["issuer"], SIGNATURE_IDENTITY.issuer());
-    assert_eq!(events[3]["toolchain"], PYTHON);
-    assert_eq!(events[3]["bytes"], ARCHIVE.len());
-    assert!(events[3]["duration_ms"].is_u64());
+    assert_eq!(events[4]["toolchain"], PYTHON);
+    assert_eq!(events[4]["bytes"], ARCHIVE.len());
+    assert!(events[4]["duration_ms"].is_u64());
     assert_eq!(
         list_tree(&dir.path().join("state/toolchains")),
         Vec::<String>::new()
