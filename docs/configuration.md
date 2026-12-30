@@ -9,7 +9,8 @@ All policy configuration is TOML, versioned, reviewed, and validated against a s
 Reusable, reviewed building blocks, compiled into the binary (a profile change ships with a release). The built-in profiles:
 
 - `offline`: no egress, no secrets. The default when nothing selects a profile.
-- `llm-anthropic`: only `api.anthropic.com`, with the `CLAUDE_CODE_OAUTH_TOKEN` binding.
+- `llm-anthropic`: only `api.anthropic.com`, with the `CLAUDE_CODE_OAUTH_TOKEN` binding (header `Authorization`): the token of `claude setup-token` for a Claude subscription.
+- `llm-anthropic-key`: only `api.anthropic.com`, with the `ANTHROPIC_API_KEY` binding (header `x-api-key`): an Anthropic API key. Select one of the two: with both, Claude Code uses the API key.
 - `amp-forwarder`: only the [host service](#host-service) to AMP's model forwarder on port 8443, no hostname (so no `api.anthropic.com`) and no secret binding: the agent holds a dummy model key. See [The `amp-forwarder` profile](#the-amp-forwarder-profile).
 
 ```toml
@@ -167,14 +168,14 @@ Config holds secret **references**, never values (ADR-0006, INV-21). Each `[secr
 | Key | Type | Meaning |
 |---|---|---|
 | `<NAME>` | table name | Upper-case variable name (`A-Z`, `0-9`, `_`, not starting with a digit). The guest sees this variable holding a placeholder. |
-| `source` | string | `env` (the CLI's environment variable `<NAME>`), `env:<VAR>` (variable `VAR`, upper-case name), or `keepassxc:<entry path>` (the entry's password; no quotes, backslashes or control characters). |
+| `source` | string | `env` (the CLI's environment variable `<NAME>`), `env:<VAR>` (variable `VAR`, upper-case name), `keepassxc:<entry path>` (the entry's password; no quotes, backslashes or control characters), `keyring` (the desktop's credential store, under `<NAME>`) or `prompt` (asked on the terminal in every run). See [Providers](#providers). |
 | `hosts` | array of hostnames | At least one. The value is substituted only in requests to these hosts. Same hostname rules as `egress.allow`. |
 | `headers` | array of header names | At least one, each a valid HTTP header name. The value is substituted only in these headers. |
 | `reason` | string | Required, non-empty. |
 
 How a run uses them:
 
-1. After preflight and before the box starts, every secret of the effective policy is loaded. A secret that cannot be loaded (variable not set, no KeePassXC database, wrong database password, missing entry) rejects the run with `policy_rejected` (exit 4) and no box starts. Values must be at least 8 characters long, non-empty and free of control characters (line breaks), so they can be used in a header and redacted reliably.
+1. After preflight and before the box starts, every secret of the effective policy is loaded. A secret that cannot be loaded (variable not set, no KeePassXC database, wrong database password, missing entry, no or a locked credential store, no terminal, Ctrl-C) rejects the run with `policy_rejected` (exit 4) and no box starts. Values must be at least 8 characters long, non-empty and free of control characters (line breaks), so they can be used in a header and redacted reliably.
 2. Each secret gets a fresh placeholder per run (`microbox-placeholder-<lower-case name>-<16 hex>`). The runtime receives the binding (placeholder, value, hosts, headers) through `BoxSpec`; the guest's environment holds only `<NAME>=<placeholder>` (INV-20). Substitution happens on the host, only in the bound headers, only for the bound hosts.
 3. A redactor knows every loaded value and filters every event record, the `--json` summary and every error message: a value (raw or JSON-escaped) becomes `[redacted:<NAME>]` (INV-22). `run_started` records each secret's reference (`name`, `source`, `hosts`, `headers`, `reason`, `origin`) in `policy.secrets`, never its value; a bare `env` is recorded as `env:<NAME>`.
 4. A placeholder sent to a host or header its secret is not bound to is blocked by the runtime and recorded as a `secret_violation` event (see [Events](#events)).
@@ -185,10 +186,12 @@ How a run uses them:
 |---|---|---|
 | `env` | CI | Set only for the CLI step. The CLI reads the value from a snapshot of its environment and removes it there. The CLI's own process environment is not changed (Rust 2024 makes that `unsafe`, which this repository forbids); instead no child process inherits it, see below. |
 | `keepassxc` | local | `keepassxc-cli` from `PATH`, database given with `--keepassxc-db <file>`. The CLI asks for the database password once on the terminal (input hidden), opens one `keepassxc-cli open` session and reads all referenced entries in it: one unlock per run. KeePassXC is not started when no secret references it. |
+| `keyring` | desktop | The credential store of the desktop (Secret Service, such as GNOME Keyring), through `secret-tool` from `PATH` (package `libsecret-tools` in Debian and Ubuntu). [`microbox key store <NAME>`](#microbox-key) puts a value there, but never a Claude subscription token. A value is an item with the attributes `service=microbox` and `name=<NAME>`; a line break at its end is dropped. If the store is locked, the desktop asks for its password. A call that takes longer than 120 s is given up. WSL2, a login over SSH and a server usually have no such store: the run then ends with an error that says so. |
+| `prompt` | terminal | The CLI asks for the value in every run, after every other secret was loaded, and names the hosts it is for. It asks on the controlling terminal, never on stdin, and what is typed or pasted is not shown. Backspace and Ctrl-U correct it, Ctrl-C ends the run. The terminal is put back then and after an error, but not after a `kill` from outside ([limits](limits.md#security-limits)). Without a terminal, with `--json` or with the variable `CI` set nobody is asked and the run is rejected. |
 
-**Child processes.** Every process the CLI starts (`git` for the policy, the workspace and patch application, hooks, `keepassxc-cli`, `cosign`, `curl`) gets an empty environment plus at most `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE` and `TMPDIR` (hooks: `PATH` and `HOME` only). A secret may not be read from one of these variables (`env:PATH`, or a secret named `HOME` with `source = "env"`, is rejected at load time), so no child ever sees a loaded value.
+**Child processes.** Every process the CLI starts (`git` for the policy, the workspace and patch application, hooks, `keepassxc-cli`, `secret-tool`, `cosign`, `curl`) gets an empty environment plus at most `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE` and `TMPDIR` (hooks: `PATH` and `HOME` only; `secret-tool` also `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR`, unless a secret was read from them). A secret may not be read from one of these variables (`env:PATH`, or a secret named `HOME` with `source = "env"`, is rejected at load time), so no child ever sees a loaded value.
 
-`--secret-source <NAME>=<source>` (repeatable) reads a secret the policy defines from a different source on this host, e.g. `--secret-source CLAUDE_CODE_OAUTH_TOKEN=keepassxc:Dev/Claude` with `--keepassxc-db ~/vault.kdbx`. `<source>` takes the same forms as `source` above. Hosts, headers and reason stay as the policy says. Naming a secret the effective policy does not have rejects the run (exit 4); a malformed value or the same name twice is a usage error (exit 2).
+`--secret-source <NAME>=<source>` (repeatable) reads a secret the policy defines from a different source on this host, e.g. `--secret-source CLAUDE_CODE_OAUTH_TOKEN=keepassxc:Dev/Claude` with `--keepassxc-db ~/vault.kdbx`, or `--profile llm-anthropic-key --secret-source ANTHROPIC_API_KEY=keyring`. `<source>` takes the same forms as `source` above. Hosts, headers and reason stay as the policy says. Naming a secret the effective policy does not have rejects the run (exit 4); a malformed value or the same name twice is a usage error (exit 2).
 
 ## Hooks
 
@@ -311,9 +314,9 @@ Part of the public interface: numbers never change, new codes are only added. `-
 
 | Code | Name | Meaning |
 |---|---|---|
-| 0 | `success` | The run finished and the agent exited 0; for `stop --all`, every box is gone; for `branch`, the branch exists; for `demo`, all three attempts were stopped; for `events`, `--version` and `--help`, the command worked. |
-| 1 | `internal_error` | Unexpected failure of the CLI or the runtime (workspace not creatable or removable, e.g. `HEAD` does not resolve or the directory is no git repository; state directory unusable; leftovers not destroyable; box failed to start, copy-in, exec or patch collection failed; runtime log not readable; box could not be destroyed or was stopped by `stop --all`; event file not creatable or writable or, for `events` and `branch`, not readable, empty or not valid; for `branch`, git failed; `stop --all` could not destroy a box). Nothing about the result can be trusted. |
-| 2 | `usage` | The command line could not be parsed (unknown command or option, missing value or `--task`, `stop` without `--all`, both `--image` and `--dev-image`, unknown profile, malformed `--secret-source`, `--toolchain` or run id, one secret or toolchain named twice, `--packages` twice or empty), no state directory can be determined (neither `--state-dir` nor `XDG_STATE_HOME` nor `HOME`), or `events` or `branch` names a run without an event file. No run happened. |
+| 0 | `success` | The run finished and the agent exited 0; for `stop --all`, every box is gone; for `branch`, the branch exists; for `demo`, all three attempts were stopped; for `events`, `key`, `--version` and `--help`, the command worked. |
+| 1 | `internal_error` | Unexpected failure of the CLI or the runtime (workspace not creatable or removable, e.g. `HEAD` does not resolve or the directory is no git repository; state directory unusable; leftovers not destroyable; box failed to start, copy-in, exec or patch collection failed; runtime log not readable; box could not be destroyed or was stopped by `stop --all`; event file not creatable or writable or, for `events` and `branch`, not readable, empty or not valid; for `branch`, git failed; for `key`, Ctrl-C, or the credential store is missing, locked or failed; `stop --all` could not destroy a box). Nothing about the result can be trusted. |
+| 2 | `usage` | The command line could not be parsed (unknown command or option, missing value or `--task`, `stop` without `--all`, both `--image` and `--dev-image`, unknown profile, malformed `--secret-source`, `--toolchain` or run id, one secret or toolchain named twice, `--packages` twice or empty), `key store` got a value it cannot use or does not store, or cannot ask for one, no state directory can be determined (neither `--state-dir` nor `XDG_STATE_HOME` nor `HOME`), or `events` or `branch` names a run without an event file. No run happened. |
 | 3 | `preflight_failed` | The host cannot run a box: `/dev/kvm` missing or not accessible (INV-01), or the runtime version differs from the pinned one or cannot be read (INV-03: the version embedded in the installed microsandbox `msb` binary must be exactly 0.8.7). No box was started. |
 | 4 | `policy_rejected` | A profile or the project policy was rejected at load time, the project policy could not be read from the base commit (`--base` is not a commit), or a secret it references could not be loaded (including a `--secret-source` for a secret the policy does not have). No box was started. |
 | 5 | `limit_reached` | A setup, wall-clock or idle limit was hit. The box was destroyed; there is no patch. |
@@ -351,11 +354,13 @@ microbox stop --all [--state-dir <dir>] [--json]
 microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
 microbox branch <run-id> [--events-dir <dir>] [--json]
 microbox demo [--state-dir <dir>] [--json]
+microbox key store <NAME> [--stdin] [--json]
+microbox key remove <NAME> [--json]
 microbox --version [--json]
 microbox --help
 ```
 
-`--help`, `-h`, `help` and no arguments print the usage on stdout and exit 0. A command line that does not parse prints the error and the usage on stderr and exits 2. There is no option to skip preflight or to run without KVM (INV-01). The CLI needs `git` and, depending on the run, `cosign` (every pinned image and toolchain) and `keepassxc-cli` (`keepassxc:` secrets) in `PATH`. Run workspaces, and the git directory of `microbox branch`, are created in `$TMPDIR/microbox-worktrees/<run_id>` (`/tmp` when `TMPDIR` is unset).
+`--help`, `-h`, `help` and no arguments print the usage on stdout and exit 0. A command line that does not parse prints the error and the usage on stderr and exits 2. There is no option to skip preflight or to run without KVM (INV-01). The CLI needs `git` and, depending on the run, `cosign` (every pinned image and toolchain), `keepassxc-cli` (`keepassxc:` secrets) and `secret-tool` (`keyring` secrets, `microbox key`) in `PATH`. Run workspaces, and the git directory of `microbox branch`, are created in `$TMPDIR/microbox-worktrees/<run_id>` (`/tmp` when `TMPDIR` is unset).
 
 `--version` prints `microbox <version>` on stdout and exits 0; with `--json`, `{"schema_version":1,"version":"<version>"}`. The version is the release's tag without the `v`. It takes no other argument.
 
@@ -364,7 +369,7 @@ microbox --help
 | Flag | Meaning |
 |---|---|
 | `--task <command>` | Required. The command the agent runs inside the box: `/bin/sh -c <command>` in `/workspace`, started through the image's `microbox-entrypoint` as the unprivileged user `agent`. |
-| `--profile <name>` | Profile to merge into the effective policy; repeatable. Known: `offline`, `llm-anthropic`, `amp-forwarder`. Without any profile (here or in the project policy) `offline` applies. An unknown name is a usage error (exit 2). |
+| `--profile <name>` | Profile to merge into the effective policy; repeatable. Known: `offline`, `llm-anthropic`, `llm-anthropic-key`, `amp-forwarder`. Without any profile (here or in the project policy) `offline` applies. An unknown name is a usage error (exit 2). |
 | `--base <rev>` | Revision of the base commit in the current repository; the project policy is read from it. Without it, no project policy applies. The workspace is a clean worktree of this commit (default `HEAD`): untracked files and uncommitted edits never reach the box. |
 | `--events-dir <dir>` | Where the run's event file goes, and the patch (`<run_id>.patch`) of a successful run with a non-empty diff. Created if missing. Default `.microbox-runs/`. |
 | `--keepassxc-db <file>` | The KeePassXC database for `keepassxc:` sources. |
@@ -473,9 +478,33 @@ Only the events that the host wrote can make an attempt count as stopped. What t
 
 Exit codes: 0 (all three stopped), 15 (`demo_failed`), and the code of the run when the run did not succeed (for example 3 without KVM, 9 when the image is refused, 7 when the script could not run). 1 also when the demo's own files cannot be written or removed, 2 for arguments that do not parse or without a state directory.
 
+### `microbox key`
+
+Stores a secret in the desktop's credential store, where the source [`keyring`](#providers) finds it, and removes it again:
+
+```sh
+microbox key store ANTHROPIC_API_KEY
+microbox run --profile llm-anthropic-key --secret-source ANTHROPIC_API_KEY=keyring --task "..."
+microbox key remove ANTHROPIC_API_KEY
+```
+
+- `<NAME>`: the name of the secret in the policy, `ANTHROPIC_API_KEY` for the profile `llm-anthropic-key`.
+- `store` takes no Claude subscription token, because [Anthropic does not allow other programs to store one](https://code.claude.com/docs/en/legal-and-compliance). It refuses the name `CLAUDE_CODE_OAUTH_TOKEN` before it asks, and under every name a value that holds `sk-ant-` without `api` or `admin` behind it: only the keys of the API have that. Hand the token to each run instead, with the source `prompt` or `env`: `microbox run --profile llm-anthropic --secret-source CLAUDE_CODE_OAUTH_TOKEN=prompt --task "..."`. `remove` works for every name.
+- `store` asks for the value on the terminal, without echo, and replaces an earlier one. The value is never an argument: other users of the machine can read those.
+- `--stdin`: read the value from stdin instead, for example from a password manager (`pass show anthropic | microbox key store ANTHROPIC_API_KEY --stdin`). Refused when stdin is a terminal, because that would show it.
+- A line break at the end is dropped. An empty value, one with a line break inside and one of fewer than 8 characters is refused, and what was stored stays.
+- `remove` fails when nothing was removed. `secret-tool` does not say whether the value is missing or the store is locked, so neither does microbox.
+- `--json`: one line on stdout, `result` is `stored` or `removed`:
+
+```json
+{"schema_version":1,"name":"ANTHROPIC_API_KEY","result":"stored"}
+```
+
+Exit codes: 2 (`usage`) for a value that is refused and when the value would have to be asked for but there is no terminal, `--json` is given or `CI` is set; 1 (`internal_error`) for Ctrl-C and when the credential store fails.
+
 ### Errors with `--json`
 
-When a command fails before it has a result of its own (arguments that do not parse, no state directory, the runtime adapter or the built-in pinned digests cannot be set up, `fetch` fails, `events` cannot find or read its event file, `branch` makes no branch), `--json` prints one line with the same `schema_version`, `status` (the exit code's name), `exit_code` and `error` fields on stdout, and the error on stderr:
+When a command fails before it has a result of its own (arguments that do not parse, no state directory, the runtime adapter or the built-in pinned digests cannot be set up, `fetch` or `key` fails, `events` cannot find or read its event file, `branch` makes no branch), `--json` prints one line with the same `schema_version`, `status` (the exit code's name), `exit_code` and `error` fields on stdout, and the error on stderr:
 
 ```json
 {"schema_version":1,"status":"usage","exit_code":2,"error":"unknown option `--bogus` for `run`"}

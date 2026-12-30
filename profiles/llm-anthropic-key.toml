@@ -1,0 +1,16 @@
+# llm-anthropic-key: the Anthropic model API for Claude Code with an API key. For a Claude
+# subscription (the token of `claude setup-token`) use llm-anthropic. Select one of the two.
+
+[egress]
+allow = [
+  { host = "api.anthropic.com", reason = "Claude Code model API" },
+]
+
+# The guest sees a placeholder only; the host substitutes the real key in the x-api-key header of
+# requests to api.anthropic.com (ADR-0006, INV-20). Claude Code sends an API key in that header
+# and nowhere else.
+[secrets.ANTHROPIC_API_KEY]
+source = "env"
+hosts = ["api.anthropic.com"]
+headers = ["x-api-key"]
+reason = "Anthropic API key for the model API (ADR-0006)"

@@ -10,6 +10,7 @@ use microbox::{
 };
 
 use crate::demo::DemoArgs;
+use crate::key::KeyArgs;
 
 pub const USAGE: &str = "\
 Usage:
@@ -22,11 +23,13 @@ Usage:
   microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
   microbox branch <run-id> [--events-dir <dir>] [--json]
   microbox demo [--state-dir <dir>] [--json]
+  microbox key store <NAME> [--stdin] [--json]
+  microbox key remove <NAME> [--json]
   microbox --version [--json]
   microbox --help
 
-Runs a coding agent inside a box (microVM). Profiles: offline (default), llm-anthropic,
-amp-forwarder.
+Runs a coding agent inside a box (microVM). Profiles: offline (default), llm-anthropic
+(Claude subscription token), llm-anthropic-key (Anthropic API key), amp-forwarder.
 --base reads the project policy (.microbox.toml) from that commit of the current repository.
 --image picks a pinned, signature-verified image (default microbox-claude); --dev-image boots
 an unverified local image, warns, tags every event and is refused when CI is set.
@@ -36,7 +39,10 @@ an unverified local image, warns, tags every event and is refused when CI is set
 fetch puts pinned images and toolchains into an image store; --store runs from it and takes
 nothing from the network.
 --secret-source reads a policy secret from another source on this host (env:<VAR>,
-keepassxc:<entry>); --keepassxc-db names the database for keepassxc sources.
+keepassxc:<entry>, keyring, prompt); --keepassxc-db names the database for keepassxc sources.
+key asks for a secret on the terminal and stores it in the desktop's credential store, where the
+source keyring finds it; --stdin reads it from stdin instead. A secret is never an argument.
+It stores no Claude subscription token: take the source prompt or env for that.
 branch commits the changes of a run, unsigned, to the new branch microbox/<run-id> of the current
 repository. Your checkout stays as it is.
 demo runs a hostile script in a box, on an invented repository with a made-up key, and reports
@@ -56,6 +62,7 @@ pub enum Command {
     Fetch(FetchArgs),
     StopAll(StopArgs),
     Events(EventsArgs),
+    Key(KeyArgs),
     Branch(BranchArgs),
     Demo(DemoArgs),
 }
@@ -135,6 +142,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> 
         Some("fetch") => parse_fetch(args).map(Command::Fetch),
         Some("stop") => parse_stop(args).map(Command::StopAll),
         Some("events") => parse_events(args).map(Command::Events),
+        Some("key") => crate::key::parse(args).map(Command::Key),
         Some("branch") => parse_branch(args).map(Command::Branch),
         Some("demo") => crate::demo::parse(args).map(Command::Demo),
         Some(other) => Err(format!("unknown command `{other}`")),

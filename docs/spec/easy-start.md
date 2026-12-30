@@ -67,8 +67,8 @@ I am a developer and want to let a coding agent work on my repository without tr
 21. As a security reviewer, I want the version, address and checksum of an agent to be compiled into `microbox`, so that neither a repository nor an environment variable can bring another program.
 22. As a developer, I want the agent downloaded once, not for every run.
 23. As a developer, I want to use my Anthropic API key, or the token of `claude setup-token` for my own subscription.
-24. As a desktop user, I want the key in my system's credential store, so that I enter it once.
-25. As a user without a credential store, for example in WSL2, I want to be asked for the key on each run, without echo.
+24. As a desktop user, I want my API key in my system's credential store, so that I enter it once.
+25. As a user with a subscription, or without a credential store, for example in WSL2, I want to be asked for the token or the key on each run, without echo.
 26. As a security reviewer, I want the key never written to a file by `microbox`, never in an argument, and never in the box.
 
 ### Running
@@ -122,18 +122,19 @@ x86_64 Linux with KVM and glibc 2.39 or newer, natively or in WSL2. The installa
 
 ### Key
 
-- Two new secret sources next to `env` and `keepassxc`: `keyring` (the desktop's Secret Service, through `secret-tool`, as `keepassxc` uses `keepassxc-cli`) and `prompt` (asked on the terminal, without echo). `microbox setup` stores a key only in the first.
+- Two new secret sources next to `env` and `keepassxc`: `keyring` (the desktop's Secret Service, through `secret-tool`, as `keepassxc` uses `keepassxc-cli`) and `prompt` (asked on the terminal, without echo). `microbox setup` stores an API key, and only in the first.
+- **`microbox` stores no token of a Claude subscription** (changed by the maintainer on 2026-12-30). Anthropic's [legal page](https://code.claude.com/docs/en/legal-and-compliance) says that developers may not "collect, store, or intermediate" such credentials. `microbox key store` refuses the token by its name and by its look. The user hands it to each run, through `prompt` or `env`.
 - A second profile, `llm-anthropic-key`, binds an API key to `api.anthropic.com` and the header that Anthropic takes it in. `llm-anthropic` stays for the subscription token.
-- `microbox` offers no sign-in to a Claude account. The user makes the token with Anthropic's own `claude setup-token`.
+- `microbox` offers no sign-in to a Claude account. The user makes the token with Anthropic's own `claude setup-token`. Everyone uses their own subscription or key; the README says so.
 - INV-20 to INV-24 hold unchanged.
 
 ### Commands
 
-- **`microbox claude "<task>"`** is a short form of `microbox run`: base commit `HEAD` with its project policy, the agent bundle, the profile for the stored kind of key. The task is passed as one argument and never becomes part of a shell command. `microbox run` keeps its options and its behaviour.
+- **`microbox claude "<task>"`** is a short form of `microbox run`: base commit `HEAD` with its project policy, the agent bundle, the profile for the kind of key the user has. An API key comes from the credential store; for a subscription token the run asks each time, or takes it from the environment (changed by the maintainer on 2026-12-30: before, `microbox` stored either). The task is passed as one argument and never becomes part of a shell command. `microbox run` keeps its options and its behaviour.
 - **Signs of life:** the short form lets the agent report its progress as a stream, which counts as activity. The terminal shows elapsed time and the number of denials, both from the host. If a long tool call can still reach the idle limit, the recipe raises that limit with a reason.
 - **`microbox branch <run-id>`** puts a run's patch on the new branch `microbox/<run-id>`. It validates the patch again and applies it in a separate clean checkout with hooks disabled (INV-33). The short form offers it at the end.
 - **`microbox demo`** runs a script that is compiled in, in `microbox-base`, on an invented repository, with a dummy key. It tries to reach a host that is not allowed, to send data out in a DNS query and to find the key. The report is made from the run's events. A demo in which an attempt is not blocked fails.
-- **`microbox setup`** checks everything first, shows one list, then goes through the steps that are needed. Each step has a check, a description, a way to undo it, and an action. After an action the check runs again.
+- **`microbox setup`** checks everything first, shows one list, then goes through the steps that are needed. Each step has a check, a description, a way to undo it, and an action. After an action the check runs again. The step for the key stores an API key. For a subscription it stores nothing and says how to make the token and that each run asks for it.
 - **Without a terminal, with `--json` or with `CI` set, nothing is asked,** and there is no update check. What would need an answer ends with a usage error that names the option.
 
 ### Updates
@@ -162,7 +163,7 @@ x86_64 Linux with KVM and glibc 2.39 or newer, natively or in WSL2. The installa
 - On a fresh Ubuntu 24.04 and a fresh Windows 11, someone reaches the demo with the README alone. The time is measured; the goal is 10 minutes, without the restart that WSL2 may need.
 - The same person gets a branch with changes from real Claude Code in a repository of their own.
 - A release has been updated to the next one with `microbox update`.
-- The question under [Open](#open) is answered.
+- The questions under [Open](#open) are answered.
 
 ## Out of Scope
 
@@ -174,7 +175,14 @@ x86_64 Linux with KVM and glibc 2.39 or newer, natively or in WSL2. The installa
 
 ## Open
 
-- **Anthropic's terms.** Its [legal page](https://code.claude.com/docs/en/legal-and-compliance) sets conditions for products that come with Claude Code or run it: the program unmodified, no sign-in method removed, each user with their own credentials. Agent bundles leave the program unmodified and no longer hand it out. Whether a box in which the browser sign-in cannot work meets the second condition is not clear. The maintainer settles this before the first release of this stage. It concerns the published `microbox-claude` image already today.
+**Anthropic's terms.** Its [legal page](https://code.claude.com/docs/en/legal-and-compliance) sets conditions for products that come with Claude Code or run it: the program unmodified, no sign-in method removed, each user with their own credentials. It also says what other programs may not do with the credentials of a subscription.
+
+- Settled: agent bundles leave the program unmodified and no longer hand it out.
+- Settled by the maintainer on 2026-12-30: `microbox` stores no subscription token and offers no sign-in, and everyone uses their own subscription or key.
+- Open: whether a box in which the browser sign-in cannot work meets the condition on sign-in methods. It concerns the published `microbox-claude` image already today.
+- Open: whether taking the token for one run, without storing it, is what the page means by "collect" or "intermediate".
+
+The maintainer settles what is open before the first release of this stage.
 
 ## Order of work
 
