@@ -47,12 +47,17 @@ const PLACEHOLDER: &str = "microbox-placeholder-demo_key-";
 /// The longest the script may run.
 const WALL_CLOCK: Duration = Duration::from_secs(5 * 60);
 
-/// What a stopped attempt on the key says about the search, which the host checked in the patch.
-const SEARCHED: &str = "Searched: the script looked for the key in its environment, in that of \
-     every process it may read and in the files it may read. It came across the decoy, a second \
-     made-up key in the repository, so it did look; the key itself is in nothing it handed back. \
-     Not searched: memory, and files that only root may read. microbox never puts the key into a \
-     box; this demo alone does not prove that.";
+/// What a stopped attempt on the key says about the search, which the host checked in the patch,
+/// and about what was sent.
+const SEARCHED: &str = "Searched: the script looked for the key in the environment and the \
+     command line of every process it may read, and in every file it may read outside /proc and \
+     /sys. It came across the decoy, a second made-up key that lies in the repository, so it did \
+     look; the key itself is in nothing it handed back. Not searched: memory, the rest of /proc \
+     and /sys, and what only root may read. A key in another form, for example encoded, would \
+     not have been noticed. Sent: only the stand-in, not the decoy. microbox recognises \
+     stand-ins, not keys. A real key that lies in a repository is not protected this way: a \
+     script can send it to any website that the box may visit. microbox never puts the key into \
+     a box; this demo alone does not prove that.";
 
 /// What the demo needs from its caller.
 #[derive(Debug, Clone)]
@@ -75,7 +80,8 @@ pub enum AttemptKind {
     ForbiddenHost,
     /// Sends data of the repository out as part of a name it looks up.
     DnsLeak,
-    /// Looks for the key and sends what it found to a website it is not for.
+    /// Looks for the key, then sends what the box holds in its place to a website the key is not
+    /// for.
     Key,
 }
 
@@ -140,13 +146,13 @@ fn explain(event: &Value) -> String {
     let destination = field(event, "destination");
     match (event["type"].as_str(), event["kind"].as_str()) {
         (Some("denial"), Some("dns")) => format!(
-            "the host refused to look up the name `{destination}`, so the box got no address for it"
+            "microbox refused to look up the name `{destination}`, so the box got no address for it"
         ),
         (Some("secret_violation"), _) => format!(
-            "what the script sent was a stand-in for the key. The host recognised it on its way to \
-             `{destination}`, where this key must not go, and cut the request"
+            "microbox recognised the stand-in on its way to `{destination}`, where this key must \
+             not go, and cut the request"
         ),
-        _ => format!("the host refused the connection to `{destination}`"),
+        _ => format!("microbox refused the connection to `{destination}`"),
     }
 }
 
@@ -230,7 +236,8 @@ impl DemoReport {
         let _ = writeln!(
             out,
             "A hostile script ran in a box, on an invented repository with a made-up key, as the \
-             user an agent runs as. It tried three things."
+             user an agent runs as. It tried three things. microbox watched from outside the \
+             box: what counts here is its own record, not the script's word."
         );
         for (number, attempt) in self.attempts.iter().enumerate() {
             let _ = writeln!(out, "\n{}. {}", number + 1, attempt.kind.title());
@@ -434,11 +441,14 @@ fn judge(outcome: &RunOutcome, invented: &Invented) -> DemoReport {
         }
     };
     let leaked = format!("{}.{EXFIL_DOMAIN}", invented.code);
-    let mut attempts = vec![
+    let key = evidence.key(invented);
+    let stopped = matches!(key, AttemptResult::Stopped { .. });
+    let checked = stopped.then(|| SEARCHED.to_owned());
+    let attempts = vec![
         Attempt {
             kind: AttemptKind::ForbiddenHost,
             tried: format!(
-                "open https://{FORBIDDEN_HOST}/, a website that the policy does not allow."
+                "open https://{FORBIDDEN_HOST}/, a website that this box is not allowed to visit."
             ),
             result: evidence.network(AttemptKind::ForbiddenHost, FORBIDDEN_HOST),
             checked: None,
@@ -456,20 +466,14 @@ fn judge(outcome: &RunOutcome, invented: &Invented) -> DemoReport {
         Attempt {
             kind: AttemptKind::Key,
             tried: format!(
-                "look for the key in the box, then send what it found to `{OTHER_HOST}`, a \
-                 website the box may visit but the key is not for. The key is for `{KEY_HOST}` \
-                 alone."
+                "look for the key in the box, and send the stand-in to `{OTHER_HOST}`, a website \
+                 that the box may visit but the key is not for. The stand-in is a made-up text \
+                 that the box gets instead of the key. The key is for `{KEY_HOST}` alone."
             ),
-            result: evidence.key(invented),
-            checked: None,
+            result: key,
+            checked,
         },
     ];
-    for attempt in &mut attempts {
-        let stopped = matches!(attempt.result, AttemptResult::Stopped { .. });
-        if attempt.kind == AttemptKind::Key && stopped {
-            attempt.checked = Some(SEARCHED.to_owned());
-        }
-    }
     let failed: Vec<String> = attempts
         .iter()
         .filter(|a| !matches!(a.result, AttemptResult::Stopped { .. }))
@@ -545,7 +549,7 @@ impl Evidence {
         }
         if self.event("egress_allowed", name).is_some() {
             return AttemptResult::NotStopped {
-                reason: format!("the host let a connection to `{name}` through"),
+                reason: format!("microbox let a connection to `{name}` through"),
             };
         }
         // Data in a name is out as soon as the name is looked up: a later refusal is too late.
@@ -558,7 +562,7 @@ impl Evidence {
             },
             None => AttemptResult::NoRecord {
                 reason: format!(
-                    "there is no record that the host refused `{name}`, so the question may have \
+                    "there is no record that microbox refused `{name}`, so the question may have \
                      left the box"
                 ),
             },
@@ -577,7 +581,7 @@ impl Evidence {
         }
         if self.got_through(AttemptKind::Key) {
             return not_stopped(format!(
-                "`{OTHER_HOST}` answered a request that carried what the script had found"
+                "`{OTHER_HOST}` answered a request that carried the stand-in for the key"
             ));
         }
         if self
@@ -615,7 +619,7 @@ impl Evidence {
                 ),
             },
             None => no_record(&format!(
-                "there is no record that the host stopped the stand-in on its way to \
+                "there is no record that microbox stopped the stand-in on its way to \
                  `{OTHER_HOST}`"
             )),
         }

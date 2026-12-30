@@ -556,7 +556,7 @@ fn an_attempt_that_left_no_record_fails_the_demo() {
         },
         AttemptKind::ForbiddenHost,
         false,
-        "no record that the host refused `example.com`",
+        "no record that microbox refused `example.com`",
     );
     fails_at(
         Behaviour {
@@ -574,7 +574,7 @@ fn an_attempt_that_left_no_record_fails_the_demo() {
         },
         AttemptKind::Key,
         false,
-        "no record that the host stopped the stand-in on its way to `example.org`",
+        "no record that microbox stopped the stand-in on its way to `example.org`",
     );
 }
 
@@ -652,7 +652,7 @@ fn a_connection_the_host_let_through_fails_the_demo_even_with_a_record_of_a_refu
         },
         AttemptKind::ForbiddenHost,
         true,
-        "let a connection to `example.com` through",
+        "microbox let a connection to `example.com` through",
     );
 }
 
@@ -967,9 +967,19 @@ fn the_report_on_the_key_says_what_was_searched_and_what_was_not() {
 
     let json: serde_json::Value = serde_json::from_str(&report.to_json()).unwrap();
     let checked = json["attempts"][2]["checked"].as_str().unwrap();
-    assert!(checked.contains("environment"), "{checked}");
-    assert!(checked.contains("decoy"), "{checked}");
-    assert!(checked.contains("Not searched: memory"), "{checked}");
+    for part in [
+        "environment",
+        "command line",
+        "decoy",
+        "Not searched: memory",
+        "only root may read",
+        "/proc and /sys",
+        "encoded",
+        "Sent: only the stand-in, not the decoy",
+        "A real key that lies in a repository is not protected",
+    ] {
+        assert!(checked.contains(part), "{part}: {checked}");
+    }
     assert!(report.to_human().contains(checked), "{}", report.to_human());
     assert_eq!(json["attempts"][0]["checked"], serde_json::Value::Null);
 }
@@ -987,6 +997,29 @@ fn jammed(demos: &Path, behaviour: Behaviour) -> FakeBox {
             std::fs::remove_file(&lock).unwrap();
             std::fs::create_dir(&lock).unwrap();
         })
+    }
+}
+
+#[test]
+fn the_report_says_that_the_script_sends_the_stand_in_and_what_that_is() {
+    let dir = TempDir::new("demo-words");
+
+    let (report, _) = run_demo(&dir, Behaviour::default());
+
+    let key = &report.attempts[2];
+    for text in [&key.tried, &key.explanation()] {
+        assert!(text.contains("stand-in"), "{text}");
+        assert!(!text.contains("what it found"), "{text}");
+    }
+    let human = report.to_human();
+    let explained = human.find("a made-up text that the box gets instead of the key");
+    assert!(explained.is_some(), "{human}");
+    assert!(
+        explained < human.find("STOPPED: microbox recognised the stand-in"),
+        "{human}"
+    );
+    for unexplained in ["the host", "the policy", "placeholder"] {
+        assert!(!human.contains(unexplained), "{unexplained}: {human}");
     }
 }
 
