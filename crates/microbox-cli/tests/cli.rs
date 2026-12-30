@@ -499,6 +499,45 @@ fn help_exits_successfully() {
     );
 }
 
+#[test]
+fn version_prints_the_version() {
+    let out = microbox(&["--version"]);
+
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("microbox {}\n", env!("CARGO_PKG_VERSION"))
+    );
+    assert!(out.stderr.is_empty(), "{out:?}");
+}
+
+#[test]
+fn version_with_json_prints_one_object() {
+    let out = microbox(&["--version", "--json"]);
+
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    let version: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        version,
+        serde_json::json!({"schema_version": 1, "version": env!("CARGO_PKG_VERSION")})
+    );
+}
+
+#[test]
+fn version_takes_no_other_argument_and_the_help_names_it() {
+    let out = microbox(&["--version", "--verbose"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+
+    let out = microbox(&["--version", "--json", "--verbose"]);
+    json_error(&out, 2, "usage");
+
+    let help = String::from_utf8(microbox(&["--help"]).stdout).unwrap();
+    assert!(help.contains("microbox --version [--json]"), "{help}");
+}
+
 /// The one-line JSON error object `--json` prints when a command fails before it has a result
 /// of its own (documented in docs/configuration.md, "Errors with `--json`").
 fn json_error(out: &Output, code: i32, status: &str) -> serde_json::Value {
