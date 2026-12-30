@@ -11,7 +11,7 @@ Run any coding agent on real tasks with full permissions while guaranteeing, fro
 ```
 ┌──────────────────────────── host (trusted) ────────────────────────────┐
 │                                                                        │
-│  microbox CLI (Rust)   commands: run, fetch, stop, events, branch, key │
+│  microbox CLI   run, fetch, stop, events, branch, key, demo            │
 │   ├─ policy loader     profiles + .microbox.toml from the base commit  │
 │   ├─ secret providers  env, keepassxc, keyring, prompt → memory only   │
 │   ├─ image verifier    pinned digest + cosign identity                 │
@@ -56,7 +56,7 @@ A box with a host service also has a process recorder: it reports every program 
 |---|---|
 | `crates/microbox` | Library. Main seam: `run(RunRequest, &dyn SandboxRuntime) -> RunOutcome`. Everything on the host: `policy`, `secrets`, `image`, `toolchain`, `agent`, `packages`, `tar`, `workspace`, `patch`, `branch`, `clean_checkout`, `hooks`, `events`, `lifecycle`, `limits`, `login_state`, `owner_lock`, `preflight`, and the `SandboxRuntime` interface (`runtime.rs`). No runtime types. |
 | `crates/microbox-microsandbox` | The microsandbox adapter, `MicrosandboxRuntime: SandboxRuntime`. Only `src/sdk.rs` uses SDK types; `plan.rs` (`BoxPlan`), `retry.rs` (when a box start is tried again), `guest.rs` (fixed commands, box names and paths) and `secret_log.rs` are plain data and L1-tested. |
-| `crates/microbox-cli` | The `microbox` binary: argument parsing (standard library only), `--json` output, exit codes. A thin shell over `run()`, `stop_all()`, `create_branch()`, `EventsReport` and, for `microbox key`, `Keyring` and `Terminal`, wired to the adapter. |
+| `crates/microbox-cli` | The `microbox` binary: argument parsing (standard library only), `--json` output, exit codes. A thin shell over `run()`, `stop_all()`, `create_branch()`, `demo()`, `EventsReport` and, for `microbox key`, `Keyring` and `Terminal`, wired to the adapter. |
 | `images/base/recorder` | The process recorder, `microbox-recorder`: not part of the CLI but of `microbox-base`, built with the image. `recording.rs` turns audit records into protocol records, `service.rs` sends them (both L1-tested), `kernel.rs` holds the audit socket and rules, `agent.rs` the agent's control group, `supervisor.rs` runs the agent's command. |
 
 ### `SandboxRuntime`
@@ -144,11 +144,14 @@ demo()
   │                         a made-up key from a HostEnv that the demo builds itself
   ├─ events (host)      ──► the only thing that can count an attempt as stopped
   └─ patch (from box)   ──► can only fail the demo: the key in it, "got through",
-                            no placeholder or decoy (the script did not look)
+                            no placeholder or decoy (the script did not look).
+                            "unreachable" only changes the advice, not the result
   remove <state_dir>/demo/<id>
 ```
 
 The environment of the user's shell plays no part: the demo's `SecretProviders` hold the made-up key and nothing else. An attempt without a record counts as not stopped, so a runtime that stops to log its refusals fails the demo instead of passing it.
+
+The runtime answers a request that it cut because of a secret with an HTTP 403 of its own, in the website's place. The script knows that answer by its code (`secret_policy_denied`) and does not take it for the website's; any other answer, an error page too, counts as "got through". The L1 tests run the real script with stand-ins for `curl` and `getent`, so what it writes and what `demo()` reads cannot drift apart.
 
 ## Host state and cleanup
 
