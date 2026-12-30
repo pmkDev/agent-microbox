@@ -277,6 +277,14 @@ mod tests {
             let shown = message(OURS, &format!("read here: {link}"), Some(columns));
             assert!(shown.contains(link), "{shown}");
         }
+        // For stdout the first line has no start, so more fits into it than into the next ones.
+        for columns in 20..120 {
+            for word in 1..columns {
+                let text = format!("a {} b", "y".repeat(word));
+                let shown = message("", &text, Some(columns));
+                assert!(shown.lines().all(|line| line.len() <= columns), "{shown}");
+            }
+        }
         // Between two words.
         assert_eq!(
             message(OURS, "store it with `microbox key`", Some(30)),
