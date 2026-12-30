@@ -3,9 +3,11 @@
 //!
 //! State lives in a small host-side state directory:
 //!
-//! - `boxes/<run_id>.box`: one record per started box, holding its [`BoxId`]. The run that owns
-//!   it keeps an exclusive file lock on it while it lives. A record nobody holds a lock on is a
-//!   leftover of a run that ended without destroying its box (crash, kill, failed destroy).
+//! - `boxes/<run_id>.box`: one record per started box, holding its [`BoxId`] and, after a line
+//!   break, where its runtime keeps it ([`SandboxRuntime::box_home`]). The run that owns it keeps
+//!   an exclusive file lock on it while it lives. A record nobody holds a lock on is a leftover
+//!   of a run that ended without destroying its box (crash, kill, failed destroy). A box of
+//!   another runtime is left to that one: destroying it here would do nothing and succeed.
 //!   `stop --all` renames a record to `<run_id>.stopping` while it destroys the box, so the
 //!   owning run can tell a stop from a crash.
 //! - `slots/<n>.lock`: one lock file per parallel box allowed on this host. A run holds one
@@ -14,8 +16,10 @@
 //! The kernel drops file locks when a process dies, so a killed CLI leaves an unlocked record
 //! and a free slot behind.
 
+use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -44,6 +48,8 @@ pub enum LifecycleError {
     LeftoverNotDestroyed { box_id: String, reason: String },
     #[error("cannot list the runtime's boxes left over from earlier runs: {reason}")]
     LeftoversUnknown { reason: String },
+    #[error("cannot tell where the runtime keeps box {box_id}: {reason}")]
+    HomeUnknown { box_id: String, reason: String },
 }
 
 fn state_err(path: &Path) -> impl FnOnce(io::Error) -> LifecycleError + '_ {
@@ -57,6 +63,47 @@ fn state_err(path: &Path) -> impl FnOnce(io::Error) -> LifecycleError + '_ {
 struct Record {
     path: PathBuf,
     box_id: BoxId,
+    /// Where its runtime keeps the box. Versions up to 0.4.0 did not say it.
+    home: Option<PathBuf>,
+}
+
+/// Whose box a record is about, seen from one runtime.
+enum Owner {
+    /// This runtime's.
+    This,
+    /// That of the runtime which keeps it in this directory.
+    Another(PathBuf),
+    /// The record does not say, and this runtime does not have the box.
+    Unknown,
+}
+
+impl Record {
+    fn read(path: PathBuf) -> io::Result<Self> {
+        let content = std::fs::read(&path)?;
+        let (id, home) = match content.iter().position(|byte| *byte == b'\n') {
+            Some(end) => (&content[..end], &content[end + 1..]),
+            None => (&content[..], &[][..]),
+        };
+        Ok(Self {
+            path,
+            box_id: BoxId::new(String::from_utf8_lossy(id)),
+            home: (!home.is_empty()).then(|| OsString::from_vec(home.to_vec()).into()),
+        })
+    }
+
+    fn content(box_id: &BoxId, home: &Path) -> Vec<u8> {
+        [box_id.as_str().as_bytes(), home.as_os_str().as_bytes()].join(&b'\n')
+    }
+
+    fn owner(&self, runtime: &dyn SandboxRuntime) -> Result<Owner, RuntimeError> {
+        let here = runtime.box_home(&self.box_id)?;
+        Ok(match &self.home {
+            Some(home) if *home == here => Owner::This,
+            Some(home) => Owner::Another(home.clone()),
+            None if here.exists() => Owner::This,
+            None => Owner::Unknown,
+        })
+    }
 }
 
 /// Every box record, in a stable order. A missing state directory means no boxes.
@@ -74,11 +121,8 @@ fn records(state_dir: &Path) -> io::Result<Vec<Record>> {
         if ext != Some(RECORD) && ext != Some(STOPPING) {
             continue;
         }
-        match std::fs::read_to_string(&path) {
-            Ok(id) => records.push(Record {
-                path,
-                box_id: BoxId::new(id.trim_end()),
-            }),
+        match Record::read(path) {
+            Ok(record) => records.push(record),
             // Gone in between: its run or a stop removed it.
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
@@ -103,7 +147,7 @@ pub fn running_boxes(state_dir: &Path) -> io::Result<Vec<BoxId>> {
 /// Destroys every box left over from earlier runs: records whose run no longer holds them, then
 /// the boxes the runtime itself reports as abandoned ([`SandboxRuntime::leftovers`]), which
 /// covers a CLI killed before it could record its box. Boxes of runs that are still running are
-/// left alone. Returns the destroyed boxes.
+/// left alone, and so are those of another runtime. Returns the destroyed boxes.
 ///
 /// Fails closed: a leftover that cannot be destroyed stays tracked and is reported, and the run
 /// calling this starts no box.
@@ -132,7 +176,7 @@ pub fn cleanup_leftovers(
     Ok(cleaned)
 }
 
-/// Destroys the boxes of records whose run no longer holds them.
+/// Destroys this runtime's boxes of records whose run no longer holds them.
 fn cleanup_recorded(
     state_dir: &Path,
     runtime: &dyn SandboxRuntime,
@@ -148,12 +192,14 @@ fn cleanup_recorded(
             // Its run is alive (or a stop holds it for a moment).
             continue;
         }
-        runtime
-            .destroy(&record.box_id)
-            .map_err(|e| LifecycleError::LeftoverNotDestroyed {
-                box_id: record.box_id.as_str().to_owned(),
-                reason: e.to_string(),
-            })?;
+        let not_destroyed = |e: RuntimeError| LifecycleError::LeftoverNotDestroyed {
+            box_id: record.box_id.as_str().to_owned(),
+            reason: e.to_string(),
+        };
+        if !matches!(record.owner(runtime).map_err(not_destroyed)?, Owner::This) {
+            continue;
+        }
+        runtime.destroy(&record.box_id).map_err(not_destroyed)?;
         remove_if_present(&record.path).map_err(state_err(&record.path))?;
         cleaned.push(record.box_id);
     }
@@ -165,7 +211,7 @@ fn cleanup_recorded(
 pub struct StopReport {
     /// Boxes destroyed.
     pub stopped: Vec<BoxId>,
-    /// Boxes that could not be destroyed, with the reason. They stay tracked.
+    /// Boxes that were not destroyed, with the reason. They stay tracked.
     pub failed: Vec<(BoxId, String)>,
 }
 
@@ -209,7 +255,8 @@ impl StopReport {
 }
 
 /// Destroys every box this host knows about, running or left over (INV-41). Runs whose box is
-/// stopped end with an internal error. A box that cannot be destroyed stays tracked.
+/// stopped end with an internal error. A box that cannot be destroyed stays tracked, and one of
+/// another runtime does too: it is reported as failed, because it may be running.
 pub fn stop_all(state_dir: &Path, runtime: &dyn SandboxRuntime) -> StopReport {
     let mut report = StopReport::default();
     let records = match records(state_dir) {
@@ -223,6 +270,25 @@ pub fn stop_all(state_dir: &Path, runtime: &dyn SandboxRuntime) -> StopReport {
         }
     };
     for record in records {
+        // Before the record is touched: a run whose record is gone believes that it was stopped.
+        let reason = match record.owner(runtime) {
+            Ok(Owner::This) => None,
+            Ok(Owner::Another(home)) => Some(format!(
+                "it belongs to another microbox on this machine, which keeps it in {}; run `stop \
+                 --all` with that one",
+                home.display()
+            )),
+            Ok(Owner::Unknown) => Some(format!(
+                "an older or another microbox started it, and this one does not have it; run `stop \
+                 --all` with that one. If no such box runs any more, delete {}",
+                record.path.display()
+            )),
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(reason) = reason {
+            report.failed.push((record.box_id, reason));
+            continue;
+        }
         // Mark the record first, so its run sees a stop and not a crash once the box is gone.
         let stopping = record.path.with_extension(STOPPING);
         if record.path != stopping {
@@ -312,7 +378,14 @@ impl<'r> RunningBox<'r> {
         id: BoxId,
         runtime: &'r dyn SandboxRuntime,
     ) -> Result<Self, LifecycleError> {
-        match Self::write_record(state_dir, run_id, &id) {
+        let recorded = runtime
+            .box_home(&id)
+            .map_err(|e| LifecycleError::HomeUnknown {
+                box_id: id.as_str().to_owned(),
+                reason: e.to_string(),
+            })
+            .and_then(|home| Self::write_record(state_dir, run_id, &id, &home));
+        match recorded {
             Ok((record, lock)) => Ok(Self {
                 runtime,
                 id,
@@ -333,6 +406,7 @@ impl<'r> RunningBox<'r> {
         state_dir: &Path,
         run_id: &RunId,
         id: &BoxId,
+        home: &Path,
     ) -> Result<(PathBuf, File), LifecycleError> {
         let dir = state_dir.join(BOXES);
         std::fs::create_dir_all(&dir).map_err(state_err(&dir))?;
@@ -346,7 +420,7 @@ impl<'r> RunningBox<'r> {
         let written = file
             .try_lock()
             .map_err(io::Error::from)
-            .and_then(|()| file.write_all(id.as_str().as_bytes()))
+            .and_then(|()| file.write_all(&Record::content(id, home)))
             .and_then(|()| file.sync_all())
             .and_then(|()| std::fs::rename(&tmp, &record));
         if let Err(e) = written {
@@ -544,6 +618,9 @@ mod tests {
         }
         fn leftovers(&self) -> Result<Vec<BoxId>, RuntimeError> {
             Ok(Vec::new())
+        }
+        fn box_home(&self, id: &BoxId) -> Result<PathBuf, RuntimeError> {
+            Ok(Path::new("/fake").join(id.as_str()))
         }
         fn destroy(&self, id: &BoxId) -> Result<(), RuntimeError> {
             self.0.lock().unwrap().push(id.clone());

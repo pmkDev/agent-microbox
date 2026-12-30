@@ -765,6 +765,19 @@ impl SandboxRuntime for MicrosandboxRuntime {
             .collect())
     }
 
+    fn box_home(&self, id: &BoxId) -> Result<PathBuf, RuntimeError> {
+        let name = box_name(id)?;
+        let msb_home = self.installation.home()?;
+        // The same for every process, however it was told the way to it.
+        let msb_home = msb_home
+            .canonicalize()
+            .or_else(|_| std::path::absolute(&msb_home))
+            .map_err(|e| {
+                RuntimeError::new(format!("cannot resolve {}: {e}", msb_home.display()))
+            })?;
+        Ok(box_home(&msb_home, name))
+    }
+
     fn destroy(&self, id: &BoxId) -> Result<(), RuntimeError> {
         let name = box_name(id)?.to_owned();
         if let Some(live) = self

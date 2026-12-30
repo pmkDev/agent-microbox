@@ -102,3 +102,54 @@ fn copies_that_others_can_change_start_nothing() {
         assert!(!host.path("home/.microbox").exists());
     }
 }
+
+/// INV-41 with two runtime homes: an installation and a plain `microbox` share the state
+/// directory, but neither can stop a box of the other, so neither may say that it did or forget
+/// it. The lines of a record: the box, and since this version where it is.
+#[test]
+fn stop_all_reports_the_box_of_another_microbox_and_does_not_forget_it() {
+    let host = host();
+    with_private_copies(&host);
+    let theirs = host.path("home/.microsandbox/mb/0123456789abcdef");
+    fs::create_dir_all(&theirs).unwrap();
+    let own = host.path("home/.microbox/mb/fedcba9876543210");
+    let records = [
+        (
+            "live",
+            format!("microbox-0123456789abcdef\n{}", theirs.display()),
+        ),
+        // Of an older microbox.
+        ("older", "microbox-0123456789abcdef".to_owned()),
+        // The control: a box of this one that is gone already.
+        (
+            "own",
+            format!("microbox-fedcba9876543210\n{}", own.display()),
+        ),
+    ];
+    let record = |name: &str| host.path("state/boxes").join(format!("{name}.box"));
+    for (name, content) in &records {
+        host.write(&format!("state/boxes/{name}.box"), content);
+    }
+
+    let done = Command::new(host.path("share/1.0.0/microbox"))
+        .args(["stop", "--all", "--json", "--state-dir"])
+        .arg(host.path("state"))
+        .env("HOME", host.path("home"))
+        .output()
+        .unwrap();
+
+    assert_eq!(done.status.code(), Some(1), "{done:?}");
+    let report: serde_json::Value = serde_json::from_slice(&done.stdout).unwrap();
+    assert_eq!(
+        report["stopped"],
+        serde_json::json!(["microbox-fedcba9876543210"])
+    );
+    let failed = report["failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 2, "{report}");
+    let error = failed[0]["error"].as_str().unwrap();
+    assert!(error.contains(theirs.to_str().unwrap()), "{error}");
+    let error = failed[1]["error"].as_str().unwrap();
+    assert!(error.contains(record("older").to_str().unwrap()), "{error}");
+    assert!(record("live").exists() && record("older").exists() && theirs.exists());
+    assert!(!record("own").exists());
+}

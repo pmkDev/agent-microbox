@@ -139,7 +139,7 @@ A killed CLI must leave nothing behind past the next run (INV-23, INV-42). Per-r
 
 | State | Where | Cleaned by |
 |---|---|---|
-| Box record | `<state_dir>/boxes/<run_id>.box`, locked by its run | Next run (step 6), `stop --all` |
+| Box record: the box's id, and in the next line its runtime home | `<state_dir>/boxes/<run_id>.box`, locked by its run | Next run (step 6), `stop --all`, both only for boxes of their own runtime |
 | Parallel slot | `<state_dir>/slots/<n>.lock` | Released with the lock |
 | Worktree | `<tmp>/microbox-worktrees/<run_id>` and `<run_id>.lock` | The run, or the next run (step 8) |
 | Clean checkout of `microbox branch` | `<tmp>/microbox-worktrees/<id>` and `<id>.lock` | The command itself, or the next run (step 8) |
@@ -155,7 +155,7 @@ Git does not order `git worktree` commands in one repository: two of them at the
 
 cosign keeps Sigstore's keys in `~/.sigstore` and fails when another cosign writes there at the same moment. So signature checks that ask Sigstore, of all runs of one user, take turns too. A check that waits longer than 30 s, or cannot use the lock, goes on without it ([limits](limits.md#platform-limits)). A check of an image store does not touch that folder and does not wait. cosign's verdict is the only one either way: nothing is tried again.
 
-`<state_dir>` is `$XDG_STATE_HOME/microbox`, else `~/.local/state/microbox`, or `--state-dir`. Every run on a host and `stop --all` must use the same one. `stop --all` renames each record to `<run_id>.stopping`, destroys the box and removes the record; the owning run sees the missing record and ends as `internal_error`. A box that cannot be destroyed stays tracked.
+`<state_dir>` is `$XDG_STATE_HOME/microbox`, else `~/.local/state/microbox`, or `--state-dir`. Every run on a host and `stop --all` must use the same one. `stop --all` renames each record to `<run_id>.stopping`, destroys the box and removes the record; the owning run sees the missing record and ends as `internal_error`. A box that cannot be destroyed stays tracked. So does a box that another `microbox` keeps in another [runtime home](configuration.md#the-runtime-and-cosign): its record names that home, is not touched, and is reported as failed. Up to 0.4.0 a record was only the id. Such a box counts as one's own if it is in the own runtime home, and otherwise as somebody else's.
 
 Known gap: an adapter whose `exec` does not return after `destroy` blocks the run (the real adapter returns).
 

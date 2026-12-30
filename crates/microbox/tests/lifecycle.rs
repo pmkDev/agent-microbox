@@ -6,6 +6,7 @@
 
 mod support;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -119,6 +120,101 @@ fn a_box_stop_all_cannot_destroy_stays_tracked_and_is_reported() {
     assert_eq!(report.failed[0].0, BoxId::new("box-left"));
     assert!(report.failed[0].1.contains("vm still running"));
     assert_eq!(running_boxes(&state).unwrap(), [BoxId::new("box-left")]);
+}
+
+/// A runtime that keeps its boxes in `home`.
+fn runtime_at(home: PathBuf) -> FakeRuntime {
+    FakeRuntime::new(Script {
+        home,
+        box_id: "box-new".to_owned(),
+        ..Script::default()
+    })
+}
+
+#[test]
+fn a_running_box_of_another_runtime_is_neither_stopped_nor_called_stopped() {
+    // Two microbox with one state directory, but each with a home of its own for its boxes
+    // (INV-41, ADR-0018).
+    let dir = TempDir::new("lc-stop-other");
+    let theirs = Arc::new(FakeRuntime::new(Script {
+        exec_mode: ExecMode::HangUntilDestroyed,
+        box_id: "box-theirs".to_owned(),
+        home: dir.path().join("their home"),
+        ..Script::default()
+    }));
+    let req = request(&dir, kvm_present(&dir));
+    let state = req.state_dir.clone();
+    let handle = {
+        let rt = Arc::clone(&theirs);
+        std::thread::spawn(move || run(req, &*rt))
+    };
+    theirs.wait_until_exec(WAIT);
+    let ours = runtime_at(dir.path().join("our home"));
+
+    let report = stop_all(&state, &ours);
+
+    assert!(report.stopped.is_empty(), "{report:?}");
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].0, BoxId::new("box-theirs"));
+    let home = dir.path().join("their home").join("box-theirs");
+    let reason = &report.failed[0].1;
+    assert!(reason.contains(home.to_str().unwrap()), "{reason}");
+    assert!(!ours.destroyed());
+    // Its run does not take it for a stop, and the right one still finds the box.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!theirs.destroyed());
+    let report = stop_all(&state, &*theirs);
+    assert_eq!(report.stopped, [BoxId::new("box-theirs")]);
+    assert!(report.is_complete());
+    handle.join().unwrap();
+}
+
+#[test]
+fn a_leftover_of_another_runtime_is_left_to_it() {
+    let dir = TempDir::new("lc-leftover-other");
+    let crashed = FakeRuntime::new(Script {
+        destroy: Err("runtime gone".to_owned()),
+        box_id: "box-theirs".to_owned(),
+        home: dir.path().join("their home"),
+        ..Script::default()
+    });
+    run(request(&dir, kvm_present(&dir)), &crashed);
+    let state = dir.path().join("state");
+
+    let ours = runtime_at(dir.path().join("our home"));
+    let outcome = run(request(&dir, kvm_present(&dir)), &ours);
+
+    assert_eq!(outcome.status, RunStatus::Succeeded);
+    assert_eq!(ours.destroyed_ids(), [BoxId::new("box-new")]);
+    assert_eq!(running_boxes(&state).unwrap(), [BoxId::new("box-theirs")]);
+    // Its own runtime does clean it up.
+    let theirs = runtime_at(dir.path().join("their home"));
+    let cleaned = cleanup_leftovers(&state, &theirs).unwrap();
+    assert_eq!(cleaned, [BoxId::new("box-theirs")]);
+}
+
+/// Up to 0.4.0 a record was only the box's id.
+#[test]
+fn a_record_of_an_older_microbox_counts_only_where_its_box_is() {
+    let dir = TempDir::new("lc-older-record");
+    let state = dir.path().join("state");
+    let record = state.join("boxes/20261201T000000Z-00000000000000aa.box");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, "box-older").unwrap();
+    let with_it = dir.path().join("with it");
+    std::fs::create_dir_all(with_it.join("box-older")).unwrap();
+
+    let elsewhere = runtime_at(dir.path().join("elsewhere"));
+    assert!(cleanup_leftovers(&state, &elsewhere).unwrap().is_empty());
+    let report = stop_all(&state, &elsewhere);
+    assert!(report.stopped.is_empty(), "{report:?}");
+    let reason = &report.failed[0].1;
+    assert!(reason.contains(record.to_str().unwrap()), "{reason}");
+    assert!(record.exists() && !elsewhere.destroyed());
+
+    let report = stop_all(&state, &runtime_at(with_it));
+    assert_eq!(report.stopped, [BoxId::new("box-older")]);
+    assert!(report.is_complete() && !record.exists());
 }
 
 #[test]

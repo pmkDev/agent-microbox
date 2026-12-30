@@ -52,7 +52,7 @@ Test layers: **L1** unit (no KVM), **L2** integration (real VM, KVM required), *
 | ID | Invariant | Proven by |
 |---|---|---|
 | INV-40 | Every phase of a run that has a box has a host-side limit: a setup limit (box start, image scan, copy-in), then a wall-clock and an idle limit for the agent. Hitting any of them destroys the box and yields no patch. The runtime's own lifetime limit covers all of them, so the host always ends a run first. | L1: setup, wall-clock and idle limits with a fake runtime, runtime lifetime in the box plan; L2: wall-clock and setup limit, aborted copy-in (contract test) |
-| INV-41 | `microbox stop --all` destroys every running box immediately. | L2 |
+| INV-41 | `microbox stop --all` destroys every running box immediately. A box of another `microbox` with another runtime home, which it cannot destroy, is reported as not stopped and stays recorded. | L1: `lifecycle`, `private_copies` (two runtime homes and one state directory, records of an older version); L2: a running box and one that is just ending (`binary_l2`) |
 | INV-42 | On start, the CLI cleans up leftovers of earlier runs (VMs, worktrees, secret residue). | L2 |
 
 ## Events

@@ -139,7 +139,7 @@ Only for boxes with a host service ([ADR-0014](adr/0014-process-recorder.md)).
 
 - **`install.sh` is only as trustworthy as where it comes from** ([installation](install.md#what-is-checked-and-what-you-trust)). It checks every download, but nothing checks the script itself: whoever can change a release of this repository can change the checksums in it.
 - **An installation works only for x86_64 Linux with glibc 2.39 or newer** and is about 330 MB per version. Older versions stay until someone deletes them.
-- **An installation and another `microbox` on the same machine clean up only their own boxes** (one from the CLI image or `cargo build`). They share the state directory, but not the [runtime's home](configuration.md#the-runtime-and-cosign): a box home that a killed run left is removed by the next run of the `microbox` that made it.
+- **An installation and another `microbox` on the same machine clean up only their own boxes** (one from the CLI image or `cargo build`). They share the state directory, but not the [runtime's home](configuration.md#the-runtime-and-cosign): a box home that a killed run left is removed by the next run of the `microbox` that made it. `stop --all` of one names the boxes of the other as not stopped and exits with 1. A `microbox` of 0.4.0 or older does not know the difference: it refuses the record of a newer one, and its runs stop there while a killed run of the newer one has left a record.
 - **The path of the home directory must be short** for an installation: at most about 25 bytes, because the runtime's sockets are below it. A longer one ends a run when its box starts.
 
 ## Resource limits

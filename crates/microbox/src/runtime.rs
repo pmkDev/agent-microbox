@@ -6,6 +6,7 @@
 
 use std::fmt;
 use std::io::Read;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -222,6 +223,12 @@ pub trait SandboxRuntime: Sync {
     /// another, are never listed. The run destroys each before it starts its own box (INV-23,
     /// INV-42). An error fails the run closed.
     fn leftovers(&self) -> Result<Vec<BoxId>, RuntimeError>;
+
+    /// The directory with everything this runtime keeps of the box on the host, whether the box
+    /// exists or not. Two runtimes on one host that share a state directory but not their boxes
+    /// give different ones, and every process with the same runtime gives the same one: a run
+    /// records it, and only a runtime that agrees with the record destroys the box (INV-41).
+    fn box_home(&self, id: &BoxId) -> Result<PathBuf, RuntimeError>;
 
     /// Destroys the box and its host-side state. Called on every exit path after a start, also
     /// while `exec` is still running (limit, `stop --all`) and for leftovers of earlier runs.

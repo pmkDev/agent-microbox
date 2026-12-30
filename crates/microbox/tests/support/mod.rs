@@ -58,6 +58,8 @@ pub struct Script {
     /// Secret violations the runtime reports for the box.
     pub secret_violations: Vec<microbox::SecretViolation>,
     pub destroy: Result<(), String>,
+    /// The directory this runtime keeps its boxes in, each in one with its id as the name.
+    pub home: PathBuf,
     /// Boxes the runtime holds host-side state for without a live owner (crashed runs).
     pub leftovers: Result<Vec<String>, String>,
     /// Agent login state the runtime finds in the box's image (INV-24).
@@ -82,6 +84,7 @@ impl Default for Script {
             runtime_log: Ok(Vec::new()),
             secret_violations: Vec::new(),
             destroy: Ok(()),
+            home: "/fake-runtime".into(),
             leftovers: Ok(Vec::new()),
             login_state: Ok(Vec::new()),
             box_id: "fake-box-1".to_owned(),
@@ -393,6 +396,10 @@ impl SandboxRuntime for FakeRuntime {
             ));
         }
         self.script.login_state.clone().map_err(RuntimeError::new)
+    }
+
+    fn box_home(&self, id: &BoxId) -> Result<PathBuf, RuntimeError> {
+        Ok(self.script.home.join(id.as_str()))
     }
 
     fn destroy(&self, id: &BoxId) -> Result<(), RuntimeError> {
