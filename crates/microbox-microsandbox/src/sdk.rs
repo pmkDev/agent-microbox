@@ -169,7 +169,8 @@ impl MicrosandboxRuntime {
 
     /// As [`MicrosandboxRuntime::new`], but with microbox's own copy of the runtime (ADR-0018):
     /// the program `msb` with its library beside it, and everything that belongs to boxes in
-    /// `home`: each box in a directory of its own, the image cache and the runtime's settings. Another microsandbox on the host is neither used nor changed.
+    /// `home`: each box in a directory of its own, the image cache and the runtime's settings.
+    /// Another microsandbox on the host is neither used nor changed.
     ///
     /// `msb` is an absolute path without links. One process can use only one copy.
     pub fn with_private_copy(msb: PathBuf, home: PathBuf) -> Result<Self, RuntimeError> {
@@ -340,7 +341,7 @@ impl RuntimeInstallation {
         }
         let (what, place) = match &self.source {
             RuntimeSource::Host => (
-                "MSB_HOME, or else the home directory,",
+                "the home of microsandbox (MSB_HOME, or else ~/.microsandbox)",
                 host_config()?.home(),
             ),
             RuntimeSource::Private { home, .. } => (
@@ -351,8 +352,8 @@ impl RuntimeInstallation {
         let has = place.as_os_str().len();
         Err(RuntimeError::new(format!(
             "microbox cannot start a box in {}, because the runtime makes sockets below it and \
-             Linux allows only short paths for them: {what} may have at most {} bytes, but {} \
-             has {has}",
+             Linux allows only short paths for them: the path of {what} may have at most {} \
+             bytes, but {} has {has}",
             boxes.display(),
             has.saturating_sub(too_much),
             place.display(),
