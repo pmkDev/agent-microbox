@@ -1,11 +1,11 @@
 # The systems that install/test/run.sh runs install.sh on (ticket #143).
 
 # Supported: a fresh Ubuntu 24.04 with `curl`, which its server and desktop editions bring along,
-# and with a user who has no `sudo`. `ca.crt` is the test's own certificate authority: it lets a
+# with `git`, which a run needs, and with a user who has no `sudo`. `ca.crt` is the test's own certificate authority: it lets a
 # server beside this container answer as github.com.
 FROM docker.io/library/ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS supported
 RUN apt-get update \
- && apt-get install --yes --no-install-recommends ca-certificates curl \
+ && apt-get install --yes --no-install-recommends ca-certificates curl git \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --shell /bin/bash user
 COPY ca.crt /usr/local/share/ca-certificates/install-test.crt

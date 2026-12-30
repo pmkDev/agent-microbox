@@ -134,11 +134,17 @@ serve() {
     curl --silent --retry 20 --retry-delay 1 --retry-all-errors --output /dev/null https://github.com/
 }
 
-# A fresh machine, on which `as_user` runs what stands on its standard input.
+# A fresh machine, on which `as_user` runs what stands on its standard input. It has no KVM, or
+# with `with-kvm` something in its place that microbox can open: a run then gets as far as
+# starting the box.
 machine() {
+  local kvm=()
+  if [ "${1:-}" = with-kvm ]; then
+    kvm=(--device /dev/null:/dev/kvm)
+  fi
   docker rm --force "$name" > /dev/null 2>&1 || true
   docker run --detach --init --name "$name" --network "$name" --volume "$work/test:/test:ro" \
-    "$image:supported" sleep infinity > /dev/null
+    "${kvm[@]}" "$image:supported" sleep infinity > /dev/null
 }
 as_user() {
   docker exec --interactive --user user --workdir /home/user --env HOME=/home/user \
@@ -179,6 +185,24 @@ nothing_installed() {
   [ -z "$(find "$root" -mindepth 1 ! -name .lock)" ]
 }
 files() { find "$@" -printf '%p %y %m %s %T@ %l\n' | sort; }
+project() {
+  git init --quiet ~/project
+  git -C ~/project -c user.name=user -c user.email=user@example.org \
+    commit --quiet --allow-empty --message start
+}
+# Everything but a box: no image is in reach here, and no KVM, only what machine() puts in its
+# place. The run does all that comes before the box, and then fails to start it.
+use_microbox() {
+  if microbox fetch --image microbox-base --store ~/store; then return 1; fi
+  rm -rf ~/store
+  if (cd ~/project && microbox run --task true --dev-image example.org/none:1) > /tmp/said 2>&1; then
+    return 1
+  fi
+  cat /tmp/said
+  grep -qF "cannot create the box" /tmp/said
+  rm /tmp/said
+  microbox stop --all
+}
 EOF
 
 # --- The scenarios ----------------------------------------------------------------------------
@@ -186,13 +210,14 @@ EOF
 serve "$work/github"
 
 scenario "it installs, a second time changes nothing, and removing it leaves nothing"
-machine
+machine with-kvm
 as_user <<'EOF'
 # All that this user can see; what is only root's is nothing that this user made.
 everything() {
-  { find / -xdev \( -path /proc -o -path /sys -o -path /dev \) -prune -o -print 2> /dev/null || true; } |
-    sort
+  { find / -xdev \( -path /proc -o -path /sys -o -path /dev \) -prune -o -print 2> /dev/null || true
+    find /dev/shm; } | sort
 }
+project
 touch /tmp/before /tmp/after
 everything > /tmp/before
 install
@@ -203,15 +228,43 @@ files "$root" "$HOME/.local/bin" > /tmp/first
 install
 files "$root" "$HOME/.local/bin" | diff /tmp/first -
 rm /tmp/first
-# What runs leave, as docs/install.md lists it. This machine has no KVM to run a box.
-mkdir -p ~/.microbox/mb/x ~/.local/state/microbox/slots /tmp/microbox-worktrees/x
+export PATH="$HOME/.local/bin:$PATH"
+use_microbox
+echo "What it left:"
+everything | comm -13 /tmp/before - | tee /tmp/left
+grep -qx "$HOME/project/.git/microbox-worktrees.lock" /tmp/left
+rm /tmp/left
+# Only a run that had its image, or that was killed, leaves these.
+mkdir -p ~/.microbox/cache/x ~/.microbox/01234567/x /tmp/microbox-worktrees/x ~/.sigstore/x
 echo "Removing it:"
 cat /test/remove
-PATH="$HOME/.local/bin:$PATH" sh -eu /test/remove
+sh -eu /test/remove
 everything > /tmp/after
-# Directories that belong to no program, and that were not there on this machine.
-printf '%s\n' ~/.local ~/.local/bin ~/.local/share ~/.local/state | sort > /tmp/shared
-diff <(comm -13 /tmp/before /tmp/after) /tmp/shared
+# What the document says that stays: the events of the runs, in the project, and the empty lock
+# file in its git directory. And directories that belong to no program, and that were not there
+# on this machine.
+comm -13 /tmp/before /tmp/after |
+  grep -v "^$HOME/project/.microbox-runs\(/[^/]*[.]jsonl\)\{0,1\}$" |
+  grep -vx "$HOME/project/.git/microbox-worktrees.lock" > /tmp/stays
+printf '%s\n' ~/.local ~/.local/bin ~/.local/share ~/.local/state | sort | diff /tmp/stays -
+EOF
+
+scenario "without KVM, or without the right to use it, it says so and installs"
+machine
+as_user <<'EOF'
+install 2>&1 | tee /tmp/said
+grep -qF "/dev/kvm is missing" /tmp/said
+[ "$(~/.local/bin/microbox --version)" = "microbox $VERSION" ]
+EOF
+machine with-kvm
+as_user <<'EOF'
+install 2>&1 | tee /tmp/said
+if grep -F /dev/kvm /tmp/said; then exit 1; fi
+EOF
+docker exec "$name" chmod 660 /dev/kvm
+as_user <<'EOF'
+install 2>&1 | tee /tmp/said
+grep -qF "/dev/kvm is not open to you" /tmp/said
 EOF
 
 scenario "an installation that was killed can be repeated"
@@ -238,8 +291,9 @@ install
 EOF
 
 scenario "another microsandbox and another cosign on the machine are neither used nor changed"
-machine
+machine with-kvm
 as_user <<'EOF'
+project
 mkdir -p ~/.microsandbox/bin ~/.microsandbox/sandboxes/theirs ~/other
 echo '{"theirs": true}' > ~/.microsandbox/config.json
 for program in ~/.microsandbox/bin/msb ~/other/msb ~/other/cosign; do
@@ -249,11 +303,7 @@ done
 export PATH="$HOME/.local/bin:$HOME/other:$PATH"
 files ~/.microsandbox ~/other > /tmp/theirs
 install
-microbox stop --all
-# Without network it cannot fetch an image, but it starts a cosign to try.
-if microbox fetch --image microbox-base --store ~/store; then exit 1; fi
-# Without KVM it starts no box, but it looks at the runtime first or right after.
-if microbox run --task true; then exit 1; fi
+use_microbox
 files ~/.microsandbox ~/other | diff /tmp/theirs -
 [ ! -e /tmp/started ]
 EOF

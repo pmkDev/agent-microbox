@@ -79,12 +79,18 @@ rm -rf "${TMPDIR:-/tmp}/microbox-worktrees"
 rm -rf ~/.sigstore
 ```
 
-What stays is yours: the events of your runs (`.microbox-runs` where you started them, or `--events-dir`), an image store you made with `microbox fetch --store`, the branches of `microbox branch`, and `~/.local/bin` and its neighbours, which other programs use too.
+If `stop --all` names boxes of another `microbox` on this machine, such as one from `cargo build`, run it with that one too. Both use the state directory, so delete that only when you remove both.
+
+What stays:
+
+- What is yours: the events of your runs (`.microbox-runs` where you started them, or `--events-dir`), an image store you made with `microbox fetch --store`, and the branches of `microbox branch`.
+- An empty file, `microbox-worktrees.lock`, in the git directory of each repository you used `microbox run` in. You can delete it when no run is going on.
+- `~/.local/bin` and its neighbours, which other programs use too.
 
 ## How it is tested
 
 `crates/microbox-cli/tests/install_script.rs` runs the script against stand-ins, on every pull request: each check, a kill at every step, a script that arrived only in part.
 
-`install/test/run.sh` runs it with the real downloads in a fresh Ubuntu 24.04 container, on every pull request ([`install.yml`](../.github/workflows/install.yml)) and once more with the signed files before a release is published.
+`install/test/run.sh` runs it with the real downloads in a fresh Ubuntu 24.04 container, uses `microbox` there up to the start of a box, which needs KVM, and removes it as described above, on every pull request ([`install.yml`](../.github/workflows/install.yml)) and once more with the signed files before a release is published.
 
 The script has no option and no variable for another address, not even for tests: whoever could set it could bring other programs. In the tests the network lies instead. The container is in a network without a way out, where the name `github.com` leads to a server of the test, and it trusts a certificate authority that the test makes and throws away. Whoever can do that to your machine is already root on it.
