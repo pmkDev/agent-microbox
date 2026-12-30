@@ -4,11 +4,12 @@
 # crates in it), push it, attach SBOM and provenance attestations, sign it keyless
 # with cosign (GitHub OIDC), and publish a GitHub release. The release holds the
 # same binary as a download, with its SHA-256 and its own keyless signature,
-# install.sh, which holds the checksums of exactly these files (docs/install.md), and
-# notes that start with release-notes/<tag>.md (.github/scripts/release-notes.sh).
+# install.sh, which holds the checksums of exactly these files (docs/install.md), with a
+# signature of its own, which `microbox update` checks before it runs the script (ADR-0020),
+# and notes that start with release-notes/<tag>.md (.github/scripts/release-notes.sh).
 #
 # Consumers verify the signature identity of this workflow on the release tag, for
-# the image and for the binary:
+# the image, for the binary and for install.sh:
 #   https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/<tag>
 # issued by https://token.actions.githubusercontent.com.
 #
@@ -256,6 +257,19 @@ jobs:
       - name: Write install.sh with the checksums of the program and its signature
         run: sh .github/scripts/install-script.sh dist
 
+      # Without network and with the keys that are compiled into microbox: this is how every
+      # installed microbox checks it before an update (crates/microbox/src/update.rs).
+      - name: Sign install.sh (keyless), and verify it as microbox update does
+        run: |
+          set -euo pipefail
+          cosign sign-blob --yes --bundle dist/install.sh.sigstore.json dist/install.sh
+          sudo unshare --net -- "$(command -v cosign)" verify-blob \
+            --trusted-root crates/microbox/src/image/sigstore-trusted-root.json \
+            --bundle dist/install.sh.sigstore.json \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            dist/install.sh
+
       - name: Log in to GHCR
         env:
           GH_TOKEN: ${{ github.token }}
@@ -342,6 +356,7 @@ jobs:
           name: release
           path: |
             dist/install.sh
+            dist/install.sh.sigstore.json
             dist/microbox
             dist/microbox.sha256
             dist/microbox.sigstore.json
@@ -371,10 +386,11 @@ jobs:
       - name: Install the release in a fresh Ubuntu
         run: install/test/run.sh released dist
 
-  # The GitHub release for the tag: install.sh, the program, its checksum and signature, the licences, and
-  # the notes of `publish`. The only job with contents write access; of the repository's code it
-  # runs only .github/scripts/release.sh. The release is a draft until every file it offers was
-  # compared with the one made here. The job can run again after a failure.
+  # The GitHub release for the tag: install.sh and the program, each with its signature, the
+  # program's checksum, the licences, and the notes of `publish`. The only job with contents write
+  # access; of the repository's code it runs only .github/scripts/release.sh. The release is a
+  # draft until every file it offers was compared with the one made here. The job can run again
+  # after a failure.
   release:
     needs: [build, publish, installation]
     runs-on: ubuntu-24.04

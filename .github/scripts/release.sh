@@ -56,7 +56,8 @@ stop_if_published() {
 publish() {
   dir="$1"
   : "${SHA256:?}"
-  set -- install.sh microbox microbox.sha256 microbox.sigstore.json THIRD-PARTY-LICENSES.txt
+  set -- install.sh install.sh.sigstore.json microbox microbox.sha256 microbox.sigstore.json \
+    THIRD-PARTY-LICENSES.txt
   for file in "$@" notes.md; do
     [ -s "$dir/$file" ] || stop "$dir/$file is missing or empty"
   done
