@@ -402,6 +402,29 @@ installed_with() {
   docker exec "$name" sh -c "chown user:user '$place' && chmod 755 '$place'"
 }
 
+scenario "the pinned cosign, without network and with microbox's keys, accepts a genuine signature"
+# As `microbox update` calls it. Before a release this is the signature of its install.sh, which every
+# installed microbox will look at. Here nobody can make one, so it is one of cosign's makers.
+if [ "$mode" = released ]; then
+  cp "$given/install.sh" "$work/test/signed"
+  cp "$given/install.sh.sigstore.json" "$work/test/signed.sigstore.json"
+  identity="https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/v$version"
+  issuer=https://token.actions.githubusercontent.com
+else
+  cp "$downloads/cosign_checksums.txt" "$work/test/signed"
+  cp "$downloads/cosign_checksums.txt.sigstore.json" "$work/test/signed.sigstore.json"
+  identity=keyless@projectsigstore.iam.gserviceaccount.com
+  issuer=https://accounts.google.com
+fi
+cp crates/microbox/src/image/sigstore-trusted-root.json "$work/test/"
+installed_with "$downloads/cosign-linux-amd64"
+as_user <<EOF
+"\$root/\$VERSION/microbox-private/cosign" verify-blob \
+  --trusted-root /dev/stdin --bundle /test/signed.sigstore.json \
+  --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" \
+  -- /test/signed < /test/sigstore-trusted-root.json
+EOF
+
 scenario "microbox update installs the next release beside this one"
 installed_with "$agreeing"
 serve "$work/next-github" -HTTP
