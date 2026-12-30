@@ -418,7 +418,7 @@ microbox claude "Fix the failing test"
 
 | Choice | Value |
 |---|---|
-| Base commit | `HEAD`, with its [project policy](#project-policy-consuming-repo-microboxtoml) once you said yes to it. Uncommitted changes are left out, and the command says how many there are. |
+| Base commit | `HEAD`, with its [project policy](#project-policy-consuming-repo-microboxtoml) once you said yes to it. Uncommitted changes are left out, and the command says how many there are. The results of earlier runs (`.microbox-runs/`) do not count. |
 | Agent | the [agent bundle](#agent-bundles) `claude-code`, in the image `microbox-base` |
 | Profile | the one for [your kind of key](#which-key-it-uses) |
 | Limits | the [defaults](#default-limits) and what the project policy sets, but no idle limit of its own (see below) |

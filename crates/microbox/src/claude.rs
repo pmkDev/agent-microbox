@@ -290,7 +290,9 @@ fn approved_policy(
             return Err(ClaudeError::ApprovalMissing { changed });
         }
         (before, Some(terminal)) => {
-            let without = own_limits(&effective.limits_over(Limits::default()));
+            // Without the file it is this command's own profile alone.
+            let alone = EffectivePolicy::build(&ours, None)?.limits_over(Limits::default());
+            let without = own_limits(&alone);
             terminal.show(&format!(
                 "microbox: {}\nThe file {PROJECT_POLICY_FILE} in the last commit says what a run may \
                  do. It allows:\n\n{}\n",
@@ -335,7 +337,8 @@ fn what_it_works_on(request: &ClaudeRequest, commit: &str) -> Result<String, Cla
 }
 
 /// How many entries `git status` has: changed, staged, deleted and new files that are not ignored.
-/// The directory that runs write their results to does not count.
+/// The directories that runs write their results to do not count: this run's, and the default one
+/// of runs from other folders of the repository.
 fn uncommitted(repo: &Path, events_dir: &Path) -> Result<usize, WorkspaceError> {
     let top = git(repo, &["rev-parse", "--show-toplevel"])?;
     if !top.status.success() {
@@ -356,8 +359,13 @@ fn uncommitted(repo: &Path, events_dir: &Path) -> Result<usize, WorkspaceError> 
         .map_err(io_err("run git"))?;
     let listed = status.stdout.clone();
     check(status, "status")?;
-    let entries = listed.split(|&b| b == 0).filter_map(|entry| entry.get(3..));
-    Ok(entries
-        .filter(|path| Some(top.join(OsStr::from_bytes(path))) != results)
-        .count())
+    let is_results = |entry: &[u8]| {
+        // Two letters for the state, a space, and the path, which ends with `/` for a directory.
+        let path = Path::new(OsStr::from_bytes(entry.get(3..).unwrap_or_default()));
+        let new_directory = entry.starts_with(b"??") && entry.ends_with(b"/");
+        Some(top.join(path)) == results
+            || (new_directory && path.file_name() == Some(OsStr::new(DEFAULT_EVENTS_DIR)))
+    };
+    let entries = listed.split(|&b| b == 0).filter(|entry| !entry.is_empty());
+    Ok(entries.filter(|entry| !is_results(entry)).count())
 }

@@ -309,7 +309,15 @@ fn uncommitted_changes_are_left_out_and_it_says_so() {
         assert!(text.contains("LEFT OUT: 2 change(s)"), "{text}");
         assert!(String::from_utf8_lossy(&archive).contains("base readme"));
     }
+    // Later runs from the top do not count the results of those from the subfolder.
+    let (_, text) = run(&request);
+    assert!(text.contains("LEFT OUT: 2 change(s)"), "{text}");
     std::fs::remove_dir_all(&subfolder.events_dir).unwrap();
+    // A file of that name is no such folder.
+    std::fs::write(repo.join("src/.microbox-runs"), "").unwrap();
+    let (_, text) = run(&request);
+    assert!(text.contains("LEFT OUT: 3 change(s)"), "{text}");
+    std::fs::remove_file(repo.join("src/.microbox-runs")).unwrap();
     assert_eq!(std::fs::read(repo.join(".git/index")).unwrap(), index);
 
     git(&repo, &["add", "README.md", ".env"]);
@@ -632,7 +640,7 @@ fn an_agent_that_changes_nothing_or_fails_offers_no_branch() {
         (0, "Claude Code changed no file", ExitCode::Success),
         (
             1,
-            "agent exited with code 1\nmicrobox: if that was right at the start, look at the key",
+            "agent exited with code 1\nmicrobox: if this happened within seconds, look at the key",
             ExitCode::AgentFailed,
         ),
     ] {

@@ -393,6 +393,13 @@ fn the_line_beside_the_question_counts_everything_and_compares_with_a_run_withou
             "idle 10m (default 31m)\r\n",
             "In short: 1 lowered limit(s).",
         ),
+        // The file raises the wall-clock limit too, and with it nothing that it is compared with.
+        (
+            "[limits]\nwall_clock = { value = \"2h\", reason = \"slow\" }\n\
+             idle = { value = \"60m\", reason = \"slow\" }\n",
+            "idle 1h (default 31m), RAISED\r\n",
+            "In short: 2 raised limit(s).",
+        ),
         ("# nothing\n", "", "In short: nothing more than without"),
     ] {
         let dir = TempDir::new("approval-short");

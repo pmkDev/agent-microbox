@@ -97,7 +97,7 @@ fn hint(status: &RunStatus) -> Option<&'static str> {
     match status {
         // Claude Code's own words stay in the box.
         RunStatus::AgentFailed { .. } => Some(
-            "if that was right at the start, look at the key: a wrong or expired one, or an \
+            "if this happened within seconds, look at the key: a wrong or expired one, or an \
              account without credit, ends Claude Code like this",
         ),
         RunStatus::PolicyRejected(_)
