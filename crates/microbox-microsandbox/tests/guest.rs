@@ -149,7 +149,8 @@ fn an_agent_bundle_is_unpacked_like_a_toolchain_and_started_through_a_launcher_o
     assert!(script.starts_with(unpack), "{script}");
     // Root's, and readable for the agent. `agent_contract` (L2) shows the result in a box.
     for step in [
-        "install -d -o root -g root -m 0755 \"$(dirname \"$2\")\"",
+        "[ ! -L \"$dir\" ] || { echo \"$dir is a link\" >&2; exit 1; }",
+        "install -d -o root -g root -m 0755 \"$dir\"",
         "chown root:root \"$2\"",
         "root_file 0755 \"$3\" \"$4\"",
         "root_file 0644 \"$5\" \"$6\"",

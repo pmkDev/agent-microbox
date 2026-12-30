@@ -663,6 +663,20 @@ untouched
     });
     let refused = copy_in(&other).unwrap_err().to_string();
     assert!(refused.contains("no program bin/other"), "{refused}");
+
+    // A link in place of a directory could lead to one that the agent owns.
+    boxed.probe("mkdir /tmp/owned && ln -s /tmp/owned /etc/linked-agent");
+    let linked = AgentRecipe::for_tests(RecipeFields {
+        version: "3",
+        settings: RootFile {
+            path: "/etc/linked-agent/settings.json",
+            content: "",
+        },
+        ..*HELLO
+    });
+    let refused = copy_in(&linked).unwrap_err().to_string();
+    assert!(refused.contains("/etc/linked-agent is a link"), "{refused}");
+    assert_eq!(boxed.probe("ls -A /tmp/owned").stdout, "");
 }
 
 /// The directory of a bundle whose one program is `bin/hello`.

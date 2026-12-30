@@ -59,8 +59,10 @@ impl AgentFetcher for CurlFetcher {
         let mut child = child_env::command(&self.program)
             .args(["-q", "--silent", "--show-error", "--fail"])
             .args(["--proto", "=https", "--connect-timeout", "30"])
-            // For a curl that outlives a killed microbox; the limit below is the one that counts.
-            .args(["--max-time", "600", "--url", url])
+            // For a curl that outlives a killed microbox; the limit below is the one that counts
+            // and comes first.
+            .args(["--max-time", &(self.timeout.as_secs() + 1).to_string()])
+            .args(["--url", url])
             .stdin(Stdio::null())
             .stdout(out)
             .stderr(Stdio::piped())

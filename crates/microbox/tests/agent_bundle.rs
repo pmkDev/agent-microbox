@@ -503,7 +503,7 @@ fn curl_gets_fixed_arguments_and_its_output_is_the_archive() {
     assert_eq!(
         curl("printf '%s\\n' \"$@\"", PLENTY).unwrap(),
         "-q\n--silent\n--show-error\n--fail\n--proto\n=https\n--connect-timeout\n30\n\
-         --max-time\n600\n--url\nhttps://example.org/a.tgz\n"
+         --max-time\n61\n--url\nhttps://example.org/a.tgz\n"
     );
 }
 

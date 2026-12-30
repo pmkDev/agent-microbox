@@ -108,10 +108,12 @@ EOF
 /// program `$2` is there, then writes the launcher `$3` with the content `$4` and the settings
 /// `$5` with the content `$6`. Both belong to root, and everyone can read them and enter their
 /// directories. What the image has in their place goes first: it could be a link that leads
-/// elsewhere.
+/// elsewhere. A link in place of a directory fails the copy: the agent might own what is there.
 const AGENT_FILES_SCRIPT: &str = r#"[ -f "$1/$2" ] && [ -x "$1/$2" ] || { echo "the bundle holds no program $2" >&2; exit 1; }
 root_file() {
-  install -d -o root -g root -m 0755 "$(dirname "$2")"
+  dir=$(dirname "$2")
+  [ ! -L "$dir" ] || { echo "$dir is a link" >&2; exit 1; }
+  install -d -o root -g root -m 0755 "$dir"
   rm -rf "$2"
   printf '%s' "$3" > "$2"
   chown root:root "$2"
