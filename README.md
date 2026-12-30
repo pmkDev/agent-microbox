@@ -7,11 +7,14 @@ agent-microbox is a Rust CLI on top of [microsandbox](https://github.com/superra
 - **Deny-by-default egress**: only reviewed hostnames are reachable; every blocked attempt becomes a structured event.
 - **Secrets as placeholders**: the guest never sees real credentials; the host substitutes them only for allowed destinations.
 - **Copied-in workspace, patch-only output**: the agent works on a copy of a clean checkout, with no host mount; only a validated patch leaves the box.
-- **Policy as code**: profiles and per-project policies are versioned TOML, read from the reviewed default branch, never from the agent's working tree.
-- **Signed images**: the CLI only boots pinned, signature-verified images.
+- **Policy as code**: profiles and per-project policies are versioned TOML, read from the commit that a run starts from, never from the agent's working tree.
+- **Signed images**: the CLI boots pinned, signature-verified images only. Toolchains such as Python, Node and Rust come in as signed bundles.
+- **A record of every run**: what it reached, what it was refused and how it ended, as one JSON object per line.
 - **No KVM, no box**: there is no weaker fallback mode.
 
-> **Status:** pre-alpha. The proof of concept (M0 to M4) is implemented: host side with L1 tests, the microsandbox adapter with integration tests on a real VM (L2) and an end-to-end run with Claude Code (L3), signed and pinned images, and a first [deny-by-default loop](docs/loop.md#the-first-loop) on real tasks.
+> **Status:** pre-alpha, one maintainer. CI boots real boxes for every change to the code, and v0.4.0 solved its test task with [real Claude Code](https://github.com/pmkDev/agent-microbox/actions/runs/52592561184). [Releases](https://github.com/pmkDev/agent-microbox/releases) are 0.x, and only the newest one gets fixes. Next is an [easy start](docs/spec/easy-start.md): an installer, a setup wizard and `microbox claude "<task>"` ([progress](https://github.com/pmkDev/agent-microbox/issues/135)). It runs on x86_64 Linux and has one agent, Claude Code; what else it cannot do is in [limits](docs/limits.md).
+
+**Two projects build on it:** [AMP](https://github.com/pmkDev/agent-microbox-platform) runs agents in boxes on Kubernetes, with monitoring; it has a [live demo](https://amp-live-demo.philippkoulen.workers.dev). The [factory](https://github.com/pmkDev/agent-microbox-factory) turns GitHub issues into reviewed pull requests, with AMP.
 
 ## Set it up yourself
 
@@ -108,10 +111,11 @@ All options are in [configuration](docs/configuration.md).
 
 ## Documentation
 
-- [Architecture](docs/architecture.md), [configuration](docs/configuration.md) and [limits](docs/limits.md)
-- [Security invariants](SECURITY_INVARIANTS.md) and [decision records](docs/adr/)
-- [AMP on this repository](docs/amp.md): what `.amp.toml` checks and what it cannot
-- [Proof-of-concept spec](docs/spec/poc.md)
+- **Use it:** [configuration](docs/configuration.md) has every option, profile, event and exit code. [Limits](docs/limits.md) says what the box does not protect you from. [The deny-by-default loop](docs/loop.md) shows how to decide what an agent may reach.
+- **Adapt it:** [own toolchains](docs/own-toolchains.md) for a company's box; [images](images/README.md) and how a release is made and checked.
+- **Understand it:** [architecture](docs/architecture.md), [security invariants](SECURITY_INVARIANTS.md), [decision records](docs/adr/), [glossary](GLOSSARY.md), the [process recorder](docs/process-recorder.md) that lets AMP see what runs in a box.
+- **Specs:** [proof of concept](docs/spec/poc.md) (implemented), [easy start](docs/spec/easy-start.md) (in work).
+- [AMP on this repository](docs/amp.md): what `.amp.toml` checks and what it cannot.
 
 ## Build and test
 
