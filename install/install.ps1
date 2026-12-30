@@ -104,9 +104,13 @@ function Get-ConfigPath {
     Join-Path ([Environment]::GetFolderPath('UserProfile')) '.wslconfig'
 }
 
+function Test-KeyWaiting { [Console]::KeyAvailable }
+
+function Skip-Key { $null = [Console]::ReadKey($true) }
+
 function Read-Answer([string] $Question) {
     # What was typed before the question is no answer to it.
-    while ([Console]::KeyAvailable) { $null = [Console]::ReadKey($true) }
+    while (Test-KeyWaiting) { Skip-Key }
     Read-Host $Question
 }
 
@@ -117,6 +121,8 @@ function Join-Argument([string[]] $Arguments) {
     }
     $quoted -join ' '
 }
+
+function Start-Program([Diagnostics.ProcessStartInfo] $Start) { [Diagnostics.Process]::Start($Start) }
 
 # Runs a program with nothing to read, and gives its exit code and what it wrote to stdout.
 function Get-Output([string] $Program, [string[]] $Arguments) {
@@ -129,7 +135,7 @@ function Get-Output([string] $Program, [string[]] $Arguments) {
     # Without this, wsl.exe writes UTF-16. An older one does so anyway: of the ASCII in it, which is
     # all that is looked at here, only zeros between the letters are left to remove.
     $start.EnvironmentVariables['WSL_UTF8'] = '1'
-    $process = [Diagnostics.Process]::Start($start)
+    $process = Start-Program $start
     $process.StandardInput.Close()
     $errors = $process.StandardError.ReadToEndAsync()
     $text = $process.StandardOutput.ReadToEnd()
@@ -142,12 +148,15 @@ function Get-Output([string] $Program, [string[]] $Arguments) {
 function Invoke-Here([string] $Program, [string[]] $Arguments) {
     $start = New-Object System.Diagnostics.ProcessStartInfo $Program, (Join-Argument $Arguments)
     $start.UseShellExecute = $false
-    $process = [Diagnostics.Process]::Start($start)
+    $process = Start-Program $start
     $process.WaitForExit()
     $process.ExitCode
 }
 
-function Get-SystemProgram([string] $Name) { Join-Path ([Environment]::SystemDirectory) $Name }
+function Get-SystemDirectory { [Environment]::SystemDirectory }
+
+# With its whole path: Windows looks for a bare name in other directories too.
+function Get-SystemProgram([string] $Name) { "$(Get-SystemDirectory)\$Name" }
 
 function Get-WslOutput([string[]] $Arguments) { Get-Output (Get-SystemProgram 'wsl.exe') $Arguments }
 
@@ -163,7 +172,7 @@ function Invoke-Elevated([string] $Name, [string] $Arguments) {
         Get-SystemProgram 'WindowsPowerShell\v1.0\powershell.exe'), "-NoProfile -Command `"$inside`""
     $start.UseShellExecute = $true
     $start.Verb = 'runas'
-    try { $process = [Diagnostics.Process]::Start($start) } catch { return $null }
+    try { $process = Start-Program $start } catch { return $null }
     $process.WaitForExit()
     $process.ExitCode
 }

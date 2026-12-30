@@ -663,6 +663,45 @@ Test 'it reads what wsl.exe answers, also an old one' {
     }
 }
 
+# What stands between the script and the programs of Windows. The programs themselves are not started.
+Test 'it starts the programs of Windows from their own directory, never by a name that could be found elsewhere' {
+    function Get-SystemDirectory { 'C:\Windows\System32' }
+    function Get-Output($Program, $Arguments) { "$Program $Arguments" }
+    function Invoke-Here($Program, $Arguments) { "$Program $Arguments" }
+    Assert-Equal (Get-WslOutput '--list', '--verbose') 'C:\Windows\System32\wsl.exe --list --verbose'
+    Assert-Equal (Invoke-Wsl '--shutdown') 'C:\Windows\System32\wsl.exe --shutdown'
+}
+
+Test 'only one named program runs as administrator, with nothing that a profile could change' {
+    function Get-SystemDirectory { 'C:\Windows\System32' }
+    function Start-Program($Start) {
+        $script:started = $Start
+        $process = New-Object PSObject -Property @{ ExitCode = 3010 }
+        $process | Add-Member ScriptMethod WaitForExit {} -PassThru
+    }
+    Assert-Equal (Invoke-Elevated 'dism.exe' '/online /norestart') 3010
+    Assert-Equal $script:started.FileName 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+    Assert-Equal $script:started.Verb 'runas'
+    Assert-Equal $script:started.UseShellExecute $true
+    $begin = "-NoProfile -Command `"`$global:LASTEXITCODE = 1; & 'C:\Windows\System32\dism.exe' /online /norestart; "
+    if (-not $script:started.Arguments.StartsWith($begin)) { throw "it runs: $($script:started.Arguments)" }
+    if ($script:started.Arguments -match 'Bypass|Unrestricted') { throw 'it loosens the execution policy' }
+
+    # As Windows answers a no to its question.
+    function Start-Program { throw 'The operation was canceled by the user' }
+    Assert-Equal (Invoke-Elevated 'dism.exe' '/online') $null
+}
+
+Test 'what was typed before a question is no answer to it' {
+    $script:keys = 'y', 'Enter', 'y'
+    function Test-KeyWaiting { [bool] $script:keys }
+    function Skip-Key { $script:keys = @($script:keys | Select-Object -Skip 1) }
+    # The user types a no after seeing the question. What is still there would be read first.
+    function Read-Host($Question) { if ($script:keys) { $script:keys[0] } else { "no to: $Question" } }
+    Assert-Equal (Read-Answer 'Do it now?') 'no to: Do it now?'
+    Assert-Equal (Confirm-Yes 'Do it now?') $false
+}
+
 Test 'it hands over no argument that Windows would take apart' {
     foreach ($argument in 'a "b"', 'a\') {
         $refused = $false
@@ -695,6 +734,7 @@ if ($onWindows) {
         Assert-Equal (Split-Path (Get-ConfigPath)) $env:USERPROFILE
     }
     Test 'the programs of Windows that it starts are there' {
+        Assert-Equal (Get-SystemDirectory) (Join-Path $env:SystemRoot 'System32')
         foreach ($name in 'wsl.exe', 'dism.exe', 'WindowsPowerShell\v1.0\powershell.exe') {
             if (-not (Test-Path (Get-SystemProgram $name))) { throw "no $name" }
         }
