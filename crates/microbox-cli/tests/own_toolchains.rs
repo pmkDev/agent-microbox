@@ -176,4 +176,12 @@ fn no_build_of_microbox_can_have_a_recipe_that_is_not_compiled_in() {
     }
     // Where it is defined.
     assert_eq!(found, ["microbox/Cargo.toml features test-recipes"]);
+    // And the function that makes them exists only with it.
+    let code = fs::read_to_string(crates.join("microbox/src/agent.rs")).unwrap();
+    let lines: Vec<&str> = code.lines().map(str::trim).collect();
+    let made: Vec<usize> = (0..lines.len())
+        .filter(|&at| lines[at].contains("fn for_tests"))
+        .collect();
+    assert_eq!(made.len(), 1);
+    assert_eq!(lines[made[0] - 1], "#[cfg(feature = \"test-recipes\")]");
 }
