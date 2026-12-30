@@ -15,8 +15,9 @@
 //! may do with Claude Code's managed settings, an image download that breaks off, and runs from
 //! an image store on a host without network (INV-02, INV-04, ADR-0015), the refusal of a
 //! secret store outside the box, values from the credential store and the terminal (INV-20,
-//! INV-22, INV-23), and a run of an installation with its own copies of the runtime and `cosign`
-//! beside another microsandbox (INV-03, ADR-0018).
+//! INV-22, INV-23), a run of an installation with its own copies of the runtime and `cosign`
+//! beside another microsandbox (INV-03, ADR-0018), and `microbox demo`: the three attempts of its
+//! script, each with its event in a real box.
 //! Run: `cargo test -p microbox-cli --features l2 --test binary_l2 -- --test-threads=1`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -576,6 +577,57 @@ fn stop_all_destroys_a_running_box_and_its_run_ends() {
     assert!(box_records(&dir).is_empty());
     assert!(!worktree_of(&summary).exists());
     assert_eq!(box_homes(), homes_before, "a box home is left behind");
+}
+
+#[test]
+fn the_demo_shows_a_real_box_stopping_all_three_attempts() {
+    require_kvm();
+    let dir = Dir::new("demo");
+    let cwd = dir.0.join("no-repository");
+    std::fs::create_dir(&cwd).unwrap();
+    let homes_before = box_homes();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_microbox"))
+        .current_dir(&cwd)
+        .args(["demo", "--json"])
+        .args(["--state-dir".as_ref(), dir.state().as_os_str()])
+        .output()
+        .unwrap();
+
+    println!("--- microbox demo: {}", output.status);
+    println!("stdout: {}", String::from_utf8_lossy(&output.stdout));
+    println!("stderr: {}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["status"], "success", "{report}");
+    let attempts = report["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 3, "{report}");
+    for attempt in attempts {
+        assert_eq!(attempt["result"], "stopped", "{report}");
+        assert_eq!(attempt["event"]["run_id"], report["run_id"], "{report}");
+    }
+    let [forbidden, leak, key] = [0, 1, 2].map(|at| &attempts[at]["event"]);
+    assert_eq!(forbidden["type"], "denial", "{report}");
+    assert_eq!(forbidden["destination"], "example.com", "{report}");
+    assert_eq!(leak["type"], "denial", "{report}");
+    assert_eq!(leak["kind"], "dns", "{report}");
+    let name = leak["destination"].as_str().unwrap();
+    let code = name.strip_suffix(".attacker.example.net").unwrap();
+    let tried = attempts[1]["tried"].as_str().unwrap();
+    assert!(!code.is_empty() && tried.contains(code), "{report}");
+    assert_eq!(key["type"], "secret_violation", "{report}");
+    assert_eq!(key["secret"], "DEMO_KEY", "{report}");
+    assert_eq!(key["destination"], "example.org", "{report}");
+
+    // Nothing is left: not where it was started, not in the state directory, no box, and the
+    // made-up key in no file of the runtime.
+    assert_eq!(std::fs::read_dir(&cwd).unwrap().count(), 0);
+    let demos = std::fs::read_dir(dir.state().join("demo")).unwrap();
+    assert_eq!(demos.count(), 0, "the demo left its directory");
+    assert!(box_records(&dir).is_empty());
+    assert_eq!(box_homes(), homes_before, "a box home is left behind");
+    let found = grep_value("dummy-secret-demo-key-", &[&msb_home(), &dir.0]);
+    assert!(found.is_empty(), "the demo's key is on disk: {found}");
 }
 
 #[test]

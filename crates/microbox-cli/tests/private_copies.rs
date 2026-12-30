@@ -91,7 +91,11 @@ fn copies_that_others_can_change_start_nothing() {
     let error = report["error"].as_str().unwrap();
     assert!(error.contains("can be written by other users"), "{error}");
 
-    for command in [&["run", "--task", "true"][..], &["stop", "--all"]] {
+    for command in [
+        &["run", "--task", "true"][..],
+        &["stop", "--all"],
+        &["demo"],
+    ] {
         let done = Command::new(&program)
             .args(command)
             .current_dir(host.path("home"))
@@ -100,6 +104,28 @@ fn copies_that_others_can_change_start_nothing() {
             .unwrap();
         assert_eq!(done.status.code(), Some(3), "{command:?}: {done:?}");
         assert!(!host.path("home/.microbox").exists());
+    }
+}
+
+/// Which `cosign` checks an image shows only behind preflight, so with KVM. So the source is
+/// checked: every command names the program, and none takes the default, the one on `PATH`.
+#[test]
+fn no_command_takes_the_default_cosign_or_runtime() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    for entry in fs::read_dir(src).unwrap() {
+        let path = entry.unwrap().path();
+        let text = fs::read_to_string(&path).unwrap();
+        for default in [
+            "CosignVerifier::new(",
+            "CosignFetcher::new(",
+            "ImageStore::new(",
+        ] {
+            assert!(!text.contains(default), "{}: {default}", path.display());
+        }
+        // Only `runtime()` in main.rs makes the runtime.
+        let runtimes = text.matches("MicrosandboxRuntime::new(").count();
+        let allowed = usize::from(path.ends_with("main.rs"));
+        assert!(runtimes <= allowed, "{}", path.display());
     }
 }
 
@@ -160,7 +186,11 @@ fn an_installation_without_a_home_directory_is_a_usage_error() {
     let host = host();
     with_private_copies(&host);
     for home in [None, Some("relative")] {
-        for command in [&["run", "--task", "true"][..], &["stop", "--all"]] {
+        for command in [
+            &["run", "--task", "true"][..],
+            &["stop", "--all"],
+            &["demo"],
+        ] {
             let mut microbox = Command::new(host.path("share/1.0.0/microbox"));
             microbox
                 .args(command)

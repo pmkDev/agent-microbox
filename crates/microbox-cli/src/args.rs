@@ -9,6 +9,7 @@ use microbox::{
     profile_names,
 };
 
+use crate::demo::DemoArgs;
 use crate::key::KeyArgs;
 
 pub const USAGE: &str = "\
@@ -21,6 +22,7 @@ Usage:
   microbox stop --all [--state-dir <dir>] [--json]
   microbox events <run-id | event-file> [--type <type>]... [--events-dir <dir>] [--json]
   microbox branch <run-id> [--events-dir <dir>] [--json]
+  microbox demo [--state-dir <dir>] [--json]
   microbox key store <NAME> [--stdin] [--json]
   microbox key remove <NAME> [--json]
   microbox --version [--json]
@@ -43,6 +45,8 @@ source keyring finds it; --stdin reads it from stdin instead. A secret is never 
 It stores no Claude subscription token: take the source prompt or env for that.
 branch commits the changes of a run, unsigned, to the new branch microbox/<run-id> of the current
 repository. Your checkout stays as it is.
+demo runs a hostile script in a box, on an invented repository with a made-up key, and reports
+what it tried and what stopped it. It needs no account and works from any directory.
 Exit codes: docs/configuration.md.
 ";
 
@@ -60,6 +64,7 @@ pub enum Command {
     Events(EventsArgs),
     Key(KeyArgs),
     Branch(BranchArgs),
+    Demo(DemoArgs),
 }
 
 #[derive(Debug)]
@@ -139,6 +144,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> 
         Some("events") => parse_events(args).map(Command::Events),
         Some("key") => crate::key::parse(args).map(Command::Key),
         Some("branch") => parse_branch(args).map(Command::Branch),
+        Some("demo") => crate::demo::parse(args).map(Command::Demo),
         Some(other) => Err(format!("unknown command `{other}`")),
     }
 }

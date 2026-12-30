@@ -8,6 +8,7 @@ mod agent;
 mod branch;
 mod child_env;
 mod clean_checkout;
+mod demo;
 mod events;
 mod hooks;
 mod image;
@@ -35,6 +36,7 @@ pub use agent::{
     DownloadError, RecipeFields, RootFile,
 };
 pub use branch::{BranchError, BranchRequest, RunBranch, create_branch};
+pub use demo::{Attempt, AttemptKind, AttemptResult, DemoReport, DemoRequest, demo};
 pub use events::{
     Denial, DenialGroup, DenialKind, EVENT_SCHEMA_VERSION, EgressAllowed, EgressEvent,
     EventsReport, EventsReportError, RunId, RuntimeLogParser,

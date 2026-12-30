@@ -413,7 +413,8 @@ pub(crate) fn remove_abandoned(state_dir: &Path) -> io::Result<()> {
     remove_abandoned_below(&scratch_parent(state_dir))
 }
 
-/// Removes every [`Scratch`] below `parent` whose process is gone.
+/// Removes every [`Scratch`] below `parent` whose process is gone. One that cannot be removed
+/// stops every later call, so the error says what to delete.
 pub(crate) fn remove_abandoned_below(parent: &Path) -> io::Result<()> {
     let entries = match std::fs::read_dir(parent) {
         Ok(entries) => entries,
@@ -429,26 +430,41 @@ pub(crate) fn remove_abandoned_below(parent: &Path) -> io::Result<()> {
         if !RunId::is_well_formed(id) {
             continue;
         }
+        let (dir, lock) = (parent.join(id), parent.join(format!("{id}.lock")));
         if id == name {
             // The lock comes before the directory and goes after it. A directory without one was
             // made again by the cosign of a killed process, which outlives it.
-            if !parent.join(format!("{id}.lock")).exists() {
-                match std::fs::remove_dir_all(parent.join(id)) {
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            if !lock.exists() {
+                match std::fs::remove_dir_all(&dir) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                        return Err(by_hand(&dir.display().to_string(), e));
+                    }
                     _ => {}
                 }
             }
             continue;
         }
-        if let Some(lock) = OwnerLock::claim_abandoned(&parent.join(name))? {
-            let dir = parent.join(id);
-            Scratch { dir, lock }.remove()?;
+        let both = format!("{} and {}", dir.display(), lock.display());
+        let claimed = OwnerLock::claim_abandoned(&lock).map_err(|e| by_hand(&both, e))?;
+        if let Some(lock) = claimed {
+            let dir = dir.clone();
+            Scratch { dir, lock }
+                .remove()
+                .map_err(|e| by_hand(&both, e))?;
         }
     }
     Ok(())
 }
 
-/// A directory something is fetched into, owned through a lock file.
+/// The error for a leftover that only the user can remove.
+fn by_hand(what: &str, e: io::Error) -> io::Error {
+    io::Error::new(
+        e.kind(),
+        format!("cannot remove a leftover, delete {what} by hand: {e}"),
+    )
+}
+
+/// A directory for what lives only as long as its owner (a fetch, a demo), owned through a lock file.
 pub(crate) struct Scratch {
     dir: PathBuf,
     lock: OwnerLock,

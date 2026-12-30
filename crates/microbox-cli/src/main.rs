@@ -3,6 +3,7 @@
 //! exit code.
 
 mod args;
+mod demo;
 mod key;
 
 use std::path::PathBuf;
@@ -36,6 +37,7 @@ fn main() -> ProcessExitCode {
         Ok(Command::Events(events_args)) => events_command(events_args),
         Ok(Command::Key(key_args)) => key::run(key_args),
         Ok(Command::Branch(branch_args)) => branch_command(branch_args),
+        Ok(Command::Demo(demo_args)) => demo::command(demo_args),
         // Arguments that do not parse have no `json` field to read; any `--json` among them
         // asks for the error object.
         Err(e) if argv.iter().any(|a| a == "--json") => fail(true, ExitCode::Usage, &e),
