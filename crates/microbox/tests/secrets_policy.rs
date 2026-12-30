@@ -40,6 +40,62 @@ fn the_llm_anthropic_profile_binds_the_oauth_token_to_the_api_host_and_authoriza
 }
 
 #[test]
+fn the_llm_anthropic_key_profile_binds_an_api_key_to_the_api_host_and_the_x_api_key_header() {
+    let policy = EffectivePolicy::build(&["llm-anthropic-key".to_owned()], None).unwrap();
+
+    let allowed: Vec<&str> = policy
+        .egress_allow()
+        .iter()
+        .map(|e| e.host.as_str())
+        .collect();
+    assert_eq!(allowed, ["api.anthropic.com"]);
+    assert_eq!(policy.secrets().len(), 1);
+    let secret = &policy.secrets()[0];
+    // The variable Claude Code reads an API key from, and the header it sends it in.
+    assert_eq!(secret.name, "ANTHROPIC_API_KEY");
+    assert_eq!(
+        secret.source,
+        SecretSource::Env {
+            var: "ANTHROPIC_API_KEY".to_owned()
+        }
+    );
+    let hosts: Vec<&str> = secret.hosts.iter().map(|h| h.as_str()).collect();
+    assert_eq!(hosts, ["api.anthropic.com"]);
+    assert_eq!(secret.headers, ["x-api-key"]);
+    assert_eq!(secret.origin, "profile:llm-anthropic-key");
+}
+
+#[test]
+fn a_project_policy_adds_secrets_from_the_credential_store_and_the_terminal() {
+    let project = project(
+        r#"
+        profiles = ["llm-anthropic"]
+        [secrets.STORED_TOKEN]
+        source = "keyring"
+        hosts = ["api.anthropic.com"]
+        headers = ["X-Example"]
+        reason = "stored"
+        [secrets.TYPED_TOKEN]
+        source = "prompt"
+        hosts = ["api.anthropic.com"]
+        headers = ["X-Example"]
+        reason = "typed"
+        "#,
+    )
+    .unwrap();
+
+    let policy = EffectivePolicy::build(&[], Some(&project)).unwrap();
+
+    let sources: Vec<(&str, String)> = policy
+        .secrets()
+        .iter()
+        .map(|s| (s.name.as_str(), s.source.to_string()))
+        .collect();
+    assert!(sources.contains(&("STORED_TOKEN", "keyring".to_owned())));
+    assert!(sources.contains(&("TYPED_TOKEN", "prompt".to_owned())));
+}
+
+#[test]
 fn the_offline_profile_has_no_secrets() {
     let policy = EffectivePolicy::build(&[], None).unwrap();
     assert!(policy.secrets().is_empty());
@@ -157,6 +213,8 @@ fn unknown_sources_and_malformed_references_are_rejected() {
         "env:lower-case",
         "keepassxc:",
         "keepassxc:with \"quote\"",
+        "keyring:OTHER",
+        "prompt:Which key?",
     ] {
         let text = format!(
             "[secrets.MY_TOKEN]\nsource = '{source}'\nhosts = [\"api.anthropic.com\"]\nheaders = [\"Authorization\"]\nreason = \"test\"\n"

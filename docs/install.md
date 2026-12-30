@@ -17,7 +17,7 @@ You need:
 - A home directory whose path has at most 36 bytes, as in `/home/maximilian.mustermann` (27): the runtime makes sockets below it, and Linux allows only short paths for these.
 - About 270 MB to download and 330 MB on disk, much of it `cosign`.
 
-The installation does not need KVM or `git`, but a run does.
+The installation does not need KVM or `git`, but a run does. To keep an API key in the desktop's credential store, install `secret-tool` too (`sudo apt install libsecret-tools`); without it a run can [ask for the key](configuration.md#providers).
 
 ### KVM
 
@@ -42,7 +42,7 @@ The script changes no shell profile. When `~/.local/bin` is not on your `PATH`, 
 - **An interrupted run** leaves the version from before working. Run the script again; it removes what the interrupted one left.
 - **A newer version** is put beside the older one, then the link changes. The older one stays, because a run may still use it. Delete its directory when you no longer need it.
 
-A `microbox` that finds the directory `microbox-private` beside it starts the programs in there and no others, whatever is on your `PATH`. It keeps its boxes and images in `~/.microbox`, away from another microsandbox's `~/.microsandbox`. Details: [Configuration](configuration.md#the-runtime-and-cosign).
+A `microbox` that finds the directory `microbox-private` beside it takes the runtime and `cosign` from there and from nowhere else, whatever is on your `PATH`. Everything else it starts, such as `git`, `secret-tool` and `keepassxc-cli`, it takes from your `PATH`. It keeps its boxes and images in `~/.microbox`, away from another microsandbox's `~/.microsandbox`. Details: [Configuration](configuration.md#the-runtime-and-cosign).
 
 ## What is checked, and what you trust
 
@@ -63,7 +63,9 @@ The keys in the script are the ones Sigstore had when the version was made. When
 
 ## Remove microbox
 
-First end what runs, then delete the program and everything it wrote:
+If you stored an API key with `microbox key store`, remove it while `microbox` is still there: `~/.local/bin/microbox key remove ANTHROPIC_API_KEY`. It is in your desktop's credential store, where the commands below do not reach.
+
+Then end what runs, and delete the program and the files it wrote:
 
 ```sh
 ~/.local/bin/microbox stop --all
@@ -83,6 +85,7 @@ If `stop --all` names boxes of another `microbox` on this machine, such as one f
 
 What stays:
 
+- A key in the credential store that you did not remove first. `secret-tool clear service microbox name ANTHROPIC_API_KEY` removes it without `microbox`.
 - What is yours: the events of your runs (`.microbox-runs` where you started them, or `--events-dir`), an image store you made with `microbox fetch --store`, and the branches of `microbox branch`.
 - An empty file, `microbox-worktrees.lock`, in the git directory of each repository you used `microbox run` in. You can delete it when no run is going on.
 - `~/.local/bin` and its neighbours, which other programs use too.

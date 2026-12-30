@@ -8,7 +8,12 @@ mod support;
 
 use std::path::Path;
 
-use microbox::{BoxSpec, ExitCode, HostEnv, RunOutcome, RunRequest, SecretViolation, run};
+use microbox::{
+    BoxSpec, ExitCode, HostEnv, Keyring, RunOutcome, RunRequest, SecretProviders, SecretSource,
+    SecretViolation, Terminal, run,
+};
+use support::pty::Pty;
+use support::secret_tool::FakeSecretTool;
 use support::{Call, FakeRuntime, Script, TempDir, kvm_present, request};
 
 const DUMMY: &str = "dummy-secret-0000";
@@ -305,4 +310,68 @@ fn on_violation_hook_stderr_is_redacted() {
         output.contains("[redacted:CLAUDE_CODE_OAUTH_TOKEN]"),
         "{output}"
     );
+}
+
+// ---- the credential store and the terminal ---------------------------------------------------
+
+/// Not in the fixture repository, unlike [`DUMMY`].
+const API_KEY: &str = "dummy-secret-0000-api-key";
+
+/// Runs with the profile for an API key, which comes from `source`. The runtime's error repeats
+/// the value, as in the worst case.
+fn run_with_api_key(dir: &TempDir, source: SecretSource, terminal: Option<Terminal>) {
+    let tool = FakeSecretTool::new(dir.path());
+    tool.put("ANTHROPIC_API_KEY", API_KEY);
+    let mut req = request(dir, kvm_present(dir));
+    req.policy.profiles = vec!["llm-anthropic-key".to_owned()];
+    req.secrets = SecretProviders {
+        env: HostEnv::from_vars([("PATH", std::env::var("PATH").unwrap())]),
+        keyring: Keyring::with_program(tool.program()),
+        terminal,
+        source_overrides: [("ANTHROPIC_API_KEY".to_owned(), source)].into(),
+        ..SecretProviders::default()
+    };
+    let events_dir = req.events_dir.clone();
+    let runtime = FakeRuntime::new(Script {
+        exec_exit_code: Err(format!("exec failed, env was {API_KEY}")),
+        ..Script::default()
+    });
+
+    let outcome = run(req, &runtime);
+
+    let output = all_output(&outcome);
+    assert!(output.contains("[redacted:ANTHROPIC_API_KEY]"), "{output}");
+    assert!(!output.contains(API_KEY), "{output}");
+    assert!(!format!("{outcome:?}").contains(API_KEY));
+    let spec = started_spec(&runtime);
+    assert_eq!(spec.secrets[0].value.expose(), API_KEY);
+    assert_eq!(spec.secrets[0].headers, ["x-api-key"]);
+    assert!(spec.guest_env().iter().all(|(_, v)| !v.contains(API_KEY)));
+    assert!(!format!("{spec:?}").contains(API_KEY), "{spec:?}");
+    // No file of the run holds it, the state directory included.
+    std::fs::remove_dir_all(dir.path().join("store")).unwrap();
+    assert!(events_dir.starts_with(dir.path()));
+    for file in support::list_tree(dir.path()) {
+        let bytes = std::fs::read(dir.path().join(&file)).unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains(API_KEY), "{file} holds the value");
+    }
+}
+
+#[test]
+fn a_key_from_the_credential_store_appears_in_no_output_and_no_file() {
+    let dir = TempDir::new("secret-keyring");
+    run_with_api_key(&dir, SecretSource::Keyring, None);
+}
+
+#[test]
+fn a_typed_key_appears_in_no_output_and_no_file() {
+    let dir = TempDir::new("secret-prompt");
+    let pty = Pty::new();
+    let terminal = Some(Terminal::at(&pty.device));
+    std::thread::scope(|scope| {
+        scope.spawn(|| run_with_api_key(&dir, SecretSource::Prompt, terminal));
+        pty.answer("ANTHROPIC_API_KEY", &format!("{API_KEY}\r"));
+    });
+    assert!(!pty.screen().contains(API_KEY), "{}", pty.screen());
 }

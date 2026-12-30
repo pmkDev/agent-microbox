@@ -156,7 +156,7 @@ Few pull requests are open at a time: a new one that waits for a review opens on
 | Grype in `toolchains/scan.sh` | The new version | Update `grype_sha256`, or the scan fails. |
 | cargo-deny in `.github/workflows/deny.yml`, cargo-about in `images/cli/third-party-licences.sh` | The new version | Nothing for a minor or patch version. |
 | Crates | One pull request for all minor and patch versions: `Cargo.toml` and `Cargo.lock`, for a crate the process recorder also uses in both workspaces | Review. A test fails when the two lock files disagree and says how to repair it. cargo-deny fails for a licence or an advisory that `deny.toml` has no exception for. |
-| microsandbox runtime | After a tick in the dependency dashboard, one pull request with the crates (`microsandbox`, `microsandbox-image`, `oci-client`, `reqwest`), `MSB_VERSION` in the workflows, `runtime_version` in `install/install.sh` and `PINNED_RUNTIME_VERSION` (INV-03) | Finish it: [the checksum in `install.sh`](#raising-what-installsh-downloads), `oci-client` and `reqwest` in the versions the new SDK uses, the version in the tests, the runtime-log fixtures, the docs and the review of [ADR-0011](../docs/adr/0011-runtime-channel-msb.md). |
+| microsandbox runtime | After a tick in the dependency dashboard, one pull request with the crates (`microsandbox`, `microsandbox-image`, `oci-client`, `reqwest`), `MSB_VERSION` in the workflows, `runtime_version` in `install/install.sh` and `PINNED_RUNTIME_VERSION` (INV-03) | Finish it: [the checksum in `install.sh`](#raising-what-installsh-downloads), `oci-client` and `reqwest` in the versions the new SDK uses, the version in the tests, the runtime-log fixtures, the docs (the setup in `README.md` installs it, with a `cosign` that is raised by hand too) and the review of [ADR-0011](../docs/adr/0011-runtime-channel-msb.md). |
 
 After the merge of an image change, `images.yml` publishes new digests on `main`. `image-digests.json` and `toolchain-digests.json` are not Renovate's: a person copies the digests from the job summary in a second pull request ([Release](#release)).
 
@@ -185,7 +185,7 @@ install/checksums.sh update
 
 It downloads the two files, compares each with the list of checksums that its maker publishes beside it, and writes SHA-256 and the name of the runtime's library into the script. It stops when the runtime's archive holds anything but `msb` and that library.
 
-Review: `install/checksums.sh check` on the reviewer's machine agrees; the check `install` runs it too. `cosign` must stay at 3.1.6 or newer, because an [image store](../docs/configuration.md#image-store) needs it. The L2 test (`binary_l2`) starts a box with both files.
+Review: `install/checksums.sh check` on the reviewer's machine agrees; the check `install` runs it too. `cosign` must stay at 3.1.6 or newer, because an [image store](../docs/configuration.md#image-store) needs it. The setup in the main `README.md` names the same two versions and the checksum of `cosign`: raise them there too. The L2 test (`binary_l2`) starts a box with both files.
 
 ## Local build
 

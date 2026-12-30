@@ -5,6 +5,7 @@ use std::fmt;
 use serde::Serialize;
 
 use super::Hostname;
+use super::token_shape::looks_like_token;
 
 /// Where the host fetches a secret's value from. Never the value itself (INV-21).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,6 +14,10 @@ pub enum SecretSource {
     Env { var: String },
     /// The password of an entry in a KeePassXC database (`keepassxc:<entry path>`).
     Keepassxc { entry: String },
+    /// The desktop's credential store, under the secret's own name (`keyring`).
+    Keyring,
+    /// Asked on the terminal in every run, without echo (`prompt`).
+    Prompt,
 }
 
 impl SecretSource {
@@ -56,7 +61,9 @@ impl SecretSource {
                     })
                 }
             }
-            _ => reject("must be `env`, `env:<VAR>` or `keepassxc:<entry>`"),
+            ("keyring", None) => Ok(Self::Keyring),
+            ("prompt", None) => Ok(Self::Prompt),
+            _ => reject("must be `env`, `env:<VAR>`, `keepassxc:<entry>`, `keyring` or `prompt`"),
         }
     }
 }
@@ -66,6 +73,8 @@ impl fmt::Display for SecretSource {
         match self {
             Self::Env { var } => write!(f, "env:{var}"),
             Self::Keepassxc { entry } => write!(f, "keepassxc:{entry}"),
+            Self::Keyring => f.write_str("keyring"),
+            Self::Prompt => f.write_str("prompt"),
         }
     }
 }
@@ -87,6 +96,42 @@ pub struct SecretEntry {
     pub reason: String,
     /// Where the entry comes from: `profile:<name>` or `project`.
     pub origin: String,
+}
+
+/// The name of a secret, as a policy writes it and as the credential store files it. Never a
+/// value: a string that looks like one is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretName(String);
+
+impl SecretName {
+    /// The error does not repeat `name`: somebody may have typed the value in its place.
+    pub fn parse(name: &str) -> Result<Self, String> {
+        if looks_like_token(name) {
+            return Err(
+                "the name of the secret looks like its value. A value is never an argument; \
+                 this one can now be in the history of your shell"
+                    .to_owned(),
+            );
+        }
+        if !is_env_name(name) {
+            return Err(
+                "the name of a secret is an upper-case variable name (A-Z, 0-9, _), such as \
+                 ANTHROPIC_API_KEY"
+                    .to_owned(),
+            );
+        }
+        Ok(Self(name.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SecretName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 /// An environment variable name: `[A-Z_][A-Z0-9_]*`.

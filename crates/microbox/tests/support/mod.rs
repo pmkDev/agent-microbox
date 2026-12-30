@@ -2,6 +2,9 @@
 
 #![allow(dead_code)]
 
+pub mod pty;
+pub mod secret_tool;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
