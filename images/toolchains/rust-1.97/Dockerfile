@@ -11,7 +11,7 @@ FROM docker.io/library/rust:1.97.0-slim-trixie@sha256:686a437ead83701e8f871e66e8
 # rust:1.100.1-slim-trixie (multi-arch index digest) of 2026-12-19, for its Debian packages: gcc,
 # binutils and glibc's development files. Its Rust is not used. Raise it when the scan finds a
 # fixed vulnerability in them.
-FROM docker.io/library/rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS build
+FROM docker.io/library/rust:1.101.0-slim-trixie@sha256:80ef3a39857119e38e07dec5b547e64e0834a0454a94786fd3b4addf82d18f97 AS build
 
 # What the bundle is called in images/toolchain-digests.json. The build fails unless the
 # compiler is exactly this version.
