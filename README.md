@@ -4,7 +4,7 @@ Let a coding agent work on your repository without trusting it with your machine
 
 **For whom:** developers who want to give an agent a whole task and not confirm each of its steps. You need x86_64 Linux with KVM and your own Claude subscription or Anthropic API key. The demo needs KVM, but no account.
 
-> **Status:** pre-alpha, one maintainer. [Releases](https://github.com/pmkDev/agent-microbox/releases) are 0.x, and only the newest one gets fixes. The code of v0.5.0 solved its test tasks with [real Claude Code](https://github.com/pmkDev/agent-microbox/actions/runs/52849560627) through `microbox claude`, and CI boots real boxes for every change to the code. Nobody has followed this page on a fresh machine or on Windows yet ([progress](https://github.com/pmkDev/agent-microbox/issues/147)). What else it cannot do is in [limits](docs/limits.md).
+> **Status:** pre-alpha, one maintainer. [Releases](https://github.com/pmkDev/agent-microbox/releases) are 0.x, and only the newest one gets fixes. The code of v0.5.0 solved its test task with [real Claude Code](https://github.com/pmkDev/agent-microbox/actions/runs/52849560627) through `microbox claude`, and CI boots real boxes for every change to the code. Nobody has followed this page on a fresh machine or on Windows yet ([progress](https://github.com/pmkDev/agent-microbox/issues/147)). What else it cannot do is in [limits](docs/limits.md).
 
 ## Get started
 
@@ -12,15 +12,15 @@ From nothing to the first branch with changes from Claude Code.
 
 ### 1. Install
 
-On Linux:
+On Linux. A new Ubuntu desktop has neither `curl` nor `git`, so get them first with `sudo apt install curl git`. Then:
 
 ```sh
 curl -fsSL https://github.com/pmkDev/agent-microbox/releases/latest/download/install.sh | sh
 ```
 
-It installs `microbox` for your user, without `sudo`, with everything it starts, and checks each download ([what it does](docs/install.md)). It goes into `~/.local/bin`; if your shell does not find it there, the script says what to do.
+It installs `microbox` for your user, without `sudo`, with the runtime and `cosign`, and checks each download ([what it does](docs/install.md)). It goes into `~/.local/bin`; if your shell does not find it there, the script says what to do.
 
-On Windows 11, type this in PowerShell instead. It sets up WSL2 with Ubuntu 24.04, asks before each change, and installs `microbox` there ([details](docs/install.md#windows)):
+On Windows 11, type this in PowerShell instead, not as administrator. It sets up WSL2 with Ubuntu 24.04, asks before each change, installs `microbox` there and starts `microbox setup` ([details](docs/install.md#windows)):
 
 ```powershell
 powershell -NoProfile -Command "irm https://github.com/pmkDev/agent-microbox/releases/latest/download/install.ps1 | iex"
@@ -31,7 +31,6 @@ What the machine needs:
 - **x86_64 Linux with KVM and glibc 2.39 or newer**, for example Ubuntu 24.04. `ls /dev/kvm` says whether KVM is there; if not, [this helps](docs/install.md#kvm). Without KVM there is no box, and no weaker mode.
 - **Or Windows 11 with Ubuntu 24.04 in WSL2.** `microbox` itself is [not tested there yet](docs/limits.md#platform-limits).
 - **A home directory with a short path:** at most 36 bytes, as in `/home/maximilian.mustermann` (27).
-- **git** for a run: `sudo apt install git`
 
 <details>
 <summary>Build it yourself instead</summary>
