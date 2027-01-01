@@ -8,7 +8,7 @@
 curl -fsSL https://github.com/pmkDev/agent-microbox/releases/latest/download/install.sh | sh
 ```
 
-The address is the one of the newest release. The script of a release installs that release, so for another version replace `latest/download` by `download/<tag>`. The first release with the script is v0.5.0. While an older one is the newest, the command ends with `The requested URL returned error: 404` and changes nothing: [build `microbox` yourself](../README.md#1-install) until then.
+The address is the one of the newest release. The script of a release installs that release, so for another version replace `latest/download` by `download/<tag>`. The first release with the script is v0.5.0.
 
 You need:
 
@@ -43,7 +43,7 @@ For Windows 11 on an x86_64 processor. Type this in PowerShell, not as administr
 powershell -NoProfile -Command "irm https://github.com/pmkDev/agent-microbox/releases/latest/download/install.ps1 | iex"
 ```
 
-`install.ps1` prepares Windows, then starts the installation from above and `microbox setup` in Ubuntu. The first release with it is v0.5.0; with an older one as the newest, the command ends with an error (404) and changes nothing.
+`install.ps1` prepares Windows, then starts the installation from above and `microbox setup` in Ubuntu. The first release with it is v0.5.0.
 
 It looks at Windows' version and the processor's virtualization first. If one of them does not fit, it says what helps and changes nothing. In a virtual machine Windows does not show whether the host allows nested virtualization: the script then says so, and what to do on the host, before its first question. WSL2 works there when the host allows it, but a box may still not start: Microsoft [supports](https://learn.microsoft.com/windows-server/virtualization/hyper-v/nested-virtualization) WSL2 in a virtual machine of Hyper-V, but no virtualization other than Hyper-V, and a box uses KVM. What is missing it brings in this order, and before each step it says what changes, how to undo it and which command it runs. Nothing changes before a yes, and Enter is a no.
 
