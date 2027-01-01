@@ -8,12 +8,12 @@
 curl -fsSL https://github.com/pmkDev/agent-microbox/releases/latest/download/install.sh | sh
 ```
 
-The address is the one of the newest release. The script of a release installs that release, so for another version replace `latest/download` by `download/<tag>`. The first release with the script is v0.5.0. While an older one is the newest, the command ends with `The requested URL returned error: 404` and changes nothing: [build `microbox` yourself](../README.md#1-install) until then.
+The address is the one of the newest release. The script of a release installs that release, so for another version replace `latest/download` by `download/<tag>`. The first release with the script is v0.5.0.
 
 You need:
 
 - Linux on x86_64 with glibc 2.39 or newer, for example Ubuntu 24.04, also in WSL2. On Windows 11 [one command](#windows) sets that up first. On another system the script says why it stops, and changes nothing. The [live demo](https://amp-live-demo.philippkoulen.workers.dev) runs in a browser.
-- `curl`, `tar`, `gzip`, `find`, `flock`, `sha256sum` and `wc`. Ubuntu has them; its small container images lack `curl`.
+- `curl`, `tar`, `gzip`, `find`, `flock`, `sha256sum` and `wc`. Ubuntu has them, except `curl` on a new desktop and in small container images: `sudo apt install curl`.
 - A home directory whose path has at most 36 bytes, as in `/home/maximilian.mustermann` (27): the runtime makes sockets below it, and Linux allows only short paths for these.
 - About 270 MB to download and 330 MB on disk, much of it `cosign`.
 
@@ -43,7 +43,7 @@ For Windows 11 on an x86_64 processor. Type this in PowerShell, not as administr
 powershell -NoProfile -Command "irm https://github.com/pmkDev/agent-microbox/releases/latest/download/install.ps1 | iex"
 ```
 
-`install.ps1` prepares Windows, then starts the installation from above and `microbox setup` in Ubuntu. The first release with it is v0.5.0; with an older one as the newest, the command ends with an error (404) and changes nothing.
+`install.ps1` prepares Windows, then starts the installation from above and `microbox setup` in Ubuntu. The first release with it is v0.5.0.
 
 It looks at Windows' version and the processor's virtualization first. If one of them does not fit, it says what helps and changes nothing. In a virtual machine Windows does not show whether the host allows nested virtualization: the script then says so, and what to do on the host, before its first question. WSL2 works there when the host allows it, but a box may still not start: Microsoft [supports](https://learn.microsoft.com/windows-server/virtualization/hyper-v/nested-virtualization) WSL2 in a virtual machine of Hyper-V, but no virtualization other than Hyper-V, and a box uses KVM. What is missing it brings in this order, and before each step it says what changes, how to undo it and which command it runs. Nothing changes before a yes, and Enter is a no.
 
@@ -225,7 +225,7 @@ What no runner can show, in an order in which one person can do it. None of it h
 powershell -NoProfile -Command "irm https://github.com/pmkDev/agent-microbox/releases/latest/download/install.ps1 | iex"
 ```
 
-It needs a release with `install.ps1`, `install.sh` and `microbox setup`. Before that, the same command works with `https://raw.githubusercontent.com/pmkDev/agent-microbox/<commit>/install/install.ps1` as the address. Then points 10 and 11 and the installation in point 6 have to wait, because the script takes `install.sh` from the newest release, and at a restart it shows the documented command, not yours.
+To try a version of the script that is not released, use `https://raw.githubusercontent.com/pmkDev/agent-microbox/<commit>/install/install.ps1` as the address. It still takes `install.sh` from the newest release, and at a restart it shows the documented command, not yours.
 
 **You need two machines:**
 

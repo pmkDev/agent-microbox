@@ -4,7 +4,7 @@ Let a coding agent work on your repository without trusting it with your machine
 
 **For whom:** developers who want to give an agent a whole task and not confirm each of its steps. You need x86_64 Linux with KVM and your own Claude subscription or Anthropic API key. The demo needs KVM, but no account.
 
-> **Status:** pre-alpha, one maintainer. [Releases](https://github.com/pmkDev/agent-microbox/releases) are 0.x, and only the newest one gets fixes. v0.4.0 solved its test task with [real Claude Code](https://github.com/pmkDev/agent-microbox/actions/runs/52592561184), but has no installer and none of the commands `setup`, `demo`, `claude` and `branch` below. These are on `main` and come with the next release, v0.5.0. CI boots real boxes for every change to the code; what it has not shown for the new commands is a finished task of real Claude Code. Nobody has followed this page on a fresh machine or on Windows yet ([progress](https://github.com/pmkDev/agent-microbox/issues/147)). What else it cannot do is in [limits](docs/limits.md).
+> **Status:** pre-alpha, one maintainer. [Releases](https://github.com/pmkDev/agent-microbox/releases) are 0.x, and only the newest one gets fixes. The code of v0.5.0 solved its test task with [real Claude Code](https://github.com/pmkDev/agent-microbox/actions/runs/52849560627) through `microbox claude`, and CI boots real boxes for every change to the code. Nobody has followed this page on a fresh machine or on Windows yet ([progress](https://github.com/pmkDev/agent-microbox/issues/147)). What else it cannot do is in [limits](docs/limits.md).
 
 ## Get started
 
@@ -12,17 +12,30 @@ From nothing to the first branch with changes from Claude Code.
 
 ### 1. Install
 
-**Until v0.5.0 is released, you build `microbox` yourself.** From v0.5.0 on, a release has [one command](docs/install.md) that installs it with everything it starts, and one for Windows 11 that sets up WSL2 first. With v0.4.0 as the newest release, these commands end with "404".
+On Linux. A new Ubuntu desktop has neither `curl` nor `git`, so get them first with `sudo apt install curl git`. Then:
+
+```sh
+curl -fsSL https://github.com/pmkDev/agent-microbox/releases/latest/download/install.sh | sh
+```
+
+It installs `microbox` for your user, without `sudo`, with the runtime and `cosign`, and checks each download ([what it does](docs/install.md)). It goes into `~/.local/bin`; if your shell does not find it there, the script says what to do.
+
+On Windows 11, type this in PowerShell instead, not as administrator. It sets up WSL2 with Ubuntu 24.04, asks before each change, installs `microbox` there and starts `microbox setup` ([details](docs/install.md#windows)):
+
+```powershell
+powershell -NoProfile -Command "irm https://github.com/pmkDev/agent-microbox/releases/latest/download/install.ps1 | iex"
+```
 
 What the machine needs:
 
-- **x86_64 Linux with KVM**, for example Ubuntu 24.04. `ls /dev/kvm` says whether KVM is there; if not, [this helps](docs/install.md#kvm). Without KVM there is no box, and no weaker mode.
-- **Or Windows 11 with Ubuntu 24.04 in WSL2.** `microbox` on its own is [not tested there yet](docs/limits.md#platform-limits).
-- **A home directory with a short path:** at most 29 bytes, as in `/home/maximilian.mustermann` (27) ([why](docs/configuration.md#the-runtime-and-cosign)).
-- **git, curl and a C compiler:** `sudo apt install git curl build-essential`
-- **Rust 1.94 or newer**, from [rustup.rs](https://rustup.rs). Ubuntu's own package is too old.
+- **x86_64 Linux with KVM and glibc 2.39 or newer**, for example Ubuntu 24.04. `ls /dev/kvm` says whether KVM is there; if not, [this helps](docs/install.md#kvm). Without KVM there is no box, and no weaker mode.
+- **Or Windows 11 with Ubuntu 24.04 in WSL2.** `microbox` itself is [not tested there yet](docs/limits.md#platform-limits).
+- **A home directory with a short path:** at most 36 bytes, as in `/home/maximilian.mustermann` (27).
 
-Then:
+<details>
+<summary>Build it yourself instead</summary>
+
+You need git, curl and a C compiler (`sudo apt install git curl build-essential`), Rust 1.94 or newer from [rustup.rs](https://rustup.rs) (Ubuntu's own package is too old), and a home directory path of at most 29 bytes ([why](docs/configuration.md#the-runtime-and-cosign)).
 
 ```sh
 cd "$(mktemp -d)"
@@ -41,6 +54,8 @@ echo "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe  cosign-l
 git clone https://github.com/pmkDev/agent-microbox.git
 cargo install --locked --path agent-microbox/crates/microbox-cli
 ```
+
+</details>
 
 ### 2. Set up, and see a box stop an attack
 
@@ -96,7 +111,7 @@ Read the changes before you switch to that branch or merge it: the box does not 
 - **Toolchains and further hosts:** commit a `.microbox.toml` to the repository ([toolchains](docs/configuration.md#toolchains), [hosts](docs/configuration.md#project-policy-consuming-repo-microboxtoml)). Such a file can also start programs on your machine, so `microbox claude` shows what it allows and [asks you once](docs/configuration.md#the-project-policy-needs-your-yes).
 - **`.microbox-runs/`** holds the events of each run, and its patch if something was changed. You can add it to your `.gitignore`.
 - **Other commands:** `microbox run` runs any command in a box, `microbox fetch` fills an [image store](docs/configuration.md#image-store) for runs without network, and `microbox stop --all` ends every box at once.
-- **A newer version:** a `microbox` that you built you build again, as in step 1. One from [`install.sh`](docs/install.md#update) updates itself with `microbox update`.
+- **A newer version:** `microbox update` installs it ([update](docs/install.md#update)). A `microbox` that you built yourself you build again.
 
 All options are in [configuration](docs/configuration.md).
 
