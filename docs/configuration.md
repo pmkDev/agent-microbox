@@ -735,6 +735,7 @@ A run can ask for language toolchains by name and **exact** version (INV-04, [AD
 
 - **What is available** is pinned in `images/toolchain-digests.json`, compiled into the binary. Any other version ends the run before a box starts (`toolchain_rejected`, exit 11) and lists the available ones. Neither side can name an image, a registry or a digest.
 - **Check:** as for [images](#images), with the same signature identity. The bundle is then fetched with `cosign save` (10 min timeout), and the host compares its manifest and its layer with the pinned digest. With `--store` both come from the [image store](#image-store).
+- **Chromium** for browser tests is a toolchain like the others, [below](#chromium).
 - **In the box:** each toolchain has its own directory `/opt/microbox/toolchains/<name>/<version>`. It belongs to root and the agent cannot change it. Its `bin` is first on `PATH`, also in login shells. Toolchains combine freely.
 - **Limits:** the copy counts towards the `setup` limit and the box disk; the download does not. Times: [limits](limits.md#platform-limits).
 
@@ -747,6 +748,21 @@ A run can ask for language toolchains by name and **exact** version (INV-04, [AD
 `commit` is the `main` commit whose publish run gave the digests added last; a digest pinned before that stays as it is.
 
 Today it pins `node@22.24.0`, `python@3.13.18`, `rust@1.97.0` and `rust@1.100.1` ([content](../images/README.md#toolchain-bundles)). How a bundle is added and reviewed: [images/README.md](../images/README.md#toolchain-bundles). How a company adds its own: [own toolchains](own-toolchains.md).
+
+### Chromium
+
+`chromium@<version>` is Chrome's headless shell, for a project's [Playwright](https://playwright.dev) tests. The box downloads nothing: the bundle sets `PLAYWRIGHT_BROWSERS_PATH`, and Playwright finds the browser there. Playwright drives exactly the build it was released with, so each bundle fits one Playwright version. No build pins the bundle yet: it can be copied into a box only after it is published and pinned ([#151](https://github.com/pmkDev/agent-microbox/issues/151)).
+
+| Toolchain | Playwright (`playwright`, `@playwright/test`) |
+|---|---|
+| `chromium@161.0.8219.4` | 1.66.1 |
+
+- **Bring Playwright yourself**, and its language: `node@22.24.0` as a second toolchain, and Playwright's packages with the project's other [prepared packages](#prepared-packages).
+- **Python's Playwright** was not tried. It would need the driver of 1.66.1.
+- **Another Playwright version** fails at the launch of the browser, and the error says `microbox: this box has Chromium …, which only Playwright … drives`. Pin your project to that version.
+- **Headless only.** A headed browser, `channel: 'chromium'`, Firefox, WebKit and videos are not there.
+- **No sandbox of Chromium's own.** The box refuses the namespaces it needs, so it must be off; it is off in Playwright unless a project sets `chromiumSandbox: true`. What that means: [limits](limits.md#security-limits).
+- **Fonts:** Liberation, which has the metrics of Arial, Times New Roman and Courier, and emoji. Text in other scripts, Chinese or Japanese for example, draws as empty boxes, and screenshots differ from those of a desktop.
 
 ## Agent bundles
 

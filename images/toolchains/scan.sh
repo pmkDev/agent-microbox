@@ -19,6 +19,23 @@ grype_version="v0.124.0"
 grype_sha256="eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe"
 
 image="$1" name="${2%@*}" version="${2#*@}" sbom="$3"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+# No scanner finds a Chromium in the image: the build Playwright drives comes without a package
+# record, and nothing in the binary is recognised. So it is written into the SBOM here, and
+# checked by its CPE below.
+cpe=""
+if [ "$name" = chromium ]; then
+    cpe="cpe:2.3:a:google:chrome:$version:*:*:*:*:*:*:*"
+    jq --arg version "$version" --arg cpe "$cpe" '.packages += [{
+        name: "chromium", SPDXID: "SPDXRef-Package-chromium-headless-shell",
+        versionInfo: $version, downloadLocation: "NOASSERTION",
+        licenseConcluded: "NOASSERTION", licenseDeclared: "BSD-3-Clause",
+        externalRefs: [{referenceCategory: "SECURITY", referenceType: "cpe23Type",
+                        referenceLocator: $cpe}]}]' "$sbom" > "$work/sbom.json"
+    cp "$work/sbom.json" "$sbom"
+fi
 
 cid="$(docker create "$image" /bin/true)"
 listed="$(docker export "$cid" | tar -t | sed -n 's|^var/lib/dpkg/status.d/\(..*\)|\1|p')"
@@ -33,10 +50,21 @@ jq -e --arg name "$name" --arg version "$version" --arg packages "$listed" '
 ' "$sbom" > /dev/null
 echo "the SBOM lists $name $version and: $(echo "$listed" | tr '\n' ' ')"
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
 curl --fail --silent --show-error --location --output "$work/grype.tar.gz" \
     "https://github.com/anchore/grype/releases/download/$grype_version/grype_${grype_version#v}_linux_amd64.tar.gz"
 echo "$grype_sha256  $work/grype.tar.gz" | sha256sum --check --strict
 tar -xzf "$work/grype.tar.gz" -C "$work" grype
 "$work/grype" "docker:$image" --only-fixed --fail-on high
+if [ -n "$cpe" ]; then
+    # The scanner has to know Chromium's vulnerabilities at all, or no finding means nothing: an
+    # old version has to have some.
+    old="$("$work/grype" "cpe:2.3:a:google:chrome:100.0.0.0:*:*:*:*:*:*:*" --output json \
+        | jq '.matches | length')"
+    if [ "$old" -eq 0 ]; then
+        echo "the scanner knows no vulnerability of Chrome 100" >&2
+        exit 1
+    fi
+    echo "the scanner knows $old vulnerabilities of Chrome 100"
+    # Without --only-fixed: the records for a CPE often do not say what fixes them.
+    "$work/grype" "$cpe" --fail-on high
+fi

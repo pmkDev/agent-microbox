@@ -94,6 +94,7 @@ chmod -R u-s,g-s,go-w "$1"
 
 /// Toolchain copy-in, after [`UNPACK_BUNDLE_SCRIPT`] (INV-04, ADR-0013). The profile script puts
 /// every toolchain on `PATH`; it is a file so that login shells, which reset `PATH`, read it too.
+/// It also reads `etc/microbox-env.sh` of a bundle that has one, for what `PATH` cannot say.
 const TOOLCHAIN_PATH_SCRIPT: &str = r#"mkdir -p /etc/profile.d
 cat > /etc/profile.d/microbox-toolchains.sh <<'EOF'
 for dir in /opt/microbox/toolchains/*/*/bin; do
@@ -103,6 +104,9 @@ for dir in /opt/microbox/toolchains/*/*/bin; do
   esac
 done
 export PATH
+for dir in /opt/microbox/toolchains/*/*/etc/microbox-env.sh; do
+  [ ! -f "$dir" ] || . "$dir"
+done
 unset dir
 EOF
 "#;
