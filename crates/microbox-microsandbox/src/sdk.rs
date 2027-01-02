@@ -1549,6 +1549,8 @@ exit 1
             limits: microbox::Limits::default(),
         };
         println!("refused: {}", adapter.start(&spec).unwrap_err());
+        let left = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
+        assert_eq!(left, Some(1024), "what microbox starts later inherits this limit");
     }
 
     /// The runtime shares stderr with microbox until its log goes to a file.
