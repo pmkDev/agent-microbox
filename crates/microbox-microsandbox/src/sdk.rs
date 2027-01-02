@@ -663,29 +663,40 @@ async fn create(
             s
         });
     }
-    raise_open_files_limit();
+    let _limit = RaisedOpenFilesLimit::new();
     builder.create().await.map_err(creation_failed)
 }
 
-/// Raises this process's limit of open files as far as the runtime would raise its own, which it
-/// inherits from here.
+/// This process's limit of open files, raised while the runtime starts, which inherits it, as far
+/// as the runtime would raise its own. Dropping it puts the limit back for what starts later.
 ///
 /// microsandbox 0.8.7 raises it before its log goes to `runtime.log`, and says so on the stderr it
 /// shares with microbox. That line is a debug one, and the events need this log level
 /// ([`RUNTIME_LOG_LEVEL`]). With nothing left to raise it says nothing, and its errors still reach
 /// the user. Without success here, the line is all that is different.
-fn raise_open_files_limit() {
-    /// The runtime's own target.
-    const TARGET: u64 = 1_048_576;
-    let limit = getrlimit(Resource::Nofile);
-    // `None` is no limit.
-    let want = limit.maximum.map_or(TARGET, |most| most.min(TARGET));
-    if limit.current.is_some_and(|now| now < want) {
+struct RaisedOpenFilesLimit(Option<Rlimit>);
+
+impl RaisedOpenFilesLimit {
+    fn new() -> Self {
+        /// The runtime's own target.
+        const TARGET: u64 = 1_048_576;
+        let limit = getrlimit(Resource::Nofile);
+        // `None` is no limit.
+        let want = limit.maximum.map_or(TARGET, |most| most.min(TARGET));
+        let low = limit.current.is_some_and(|now| now < want);
         let raised = Rlimit {
             current: Some(want),
             ..limit
         };
-        let _ = setrlimit(Resource::Nofile, raised);
+        Self((low && setrlimit(Resource::Nofile, raised).is_ok()).then_some(limit))
+    }
+}
+
+impl Drop for RaisedOpenFilesLimit {
+    fn drop(&mut self) {
+        if let Some(before) = self.0.take() {
+            let _ = setrlimit(Resource::Nofile, before);
+        }
     }
 }
 
@@ -1550,7 +1561,11 @@ exit 1
         };
         println!("refused: {}", adapter.start(&spec).unwrap_err());
         let left = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
-        assert_eq!(left, Some(1024), "what microbox starts later inherits this limit");
+        assert_eq!(
+            left,
+            Some(1024),
+            "what microbox starts later inherits this limit"
+        );
     }
 
     /// The runtime shares stderr with microbox until its log goes to a file.
