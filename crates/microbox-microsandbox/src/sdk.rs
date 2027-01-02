@@ -1486,4 +1486,78 @@ mod download_tests {
         let other = format!("127.0.0.1:1/test/image@sha256:{:064}", 1);
         assert!(stored.load(&other).is_err());
     }
+
+    /// What `msb` 0.8.7 does first, before its log goes to a file: it raises the limit of open
+    /// files and says so, at the log level that the events need. Then it fails, as without KVM.
+    const TALKATIVE_MSB: &str = r#"#!/bin/sh
+case "$1" in
+  --version) echo "msb 0.8.7"; exit ;;
+  __launch-protocol) echo '{"protocols":[2,1],"header_fields":true,"nested_virt":false,"protected_guest_state":true}'; exit ;;
+esac
+want=$(ulimit -Hn)
+if [ "$want" = unlimited ] || [ "$want" -gt 1048576 ]; then want=1048576; fi
+if [ "$(ulimit -Sn)" -lt "$want" ]; then
+  echo "DEBUG microsandbox_runtime::runner::vm: raised RLIMIT_NOFILE from=$(ulimit -Sn) to=$want" >&2
+fi
+echo "sandbox error: what the user has to see" >&2
+exit 1
+"#;
+
+    /// Set for the process that starts a box: the directory of the stand-in runtime.
+    const TALKS: &str = "MICROBOX_TEST_TALKS";
+
+    /// What the other test runs, in a process of its own: its stderr is the user's terminal.
+    #[test]
+    fn starts_a_box_with_a_runtime_that_talks() {
+        let Some(dir) = std::env::var_os(TALKS).map(PathBuf::from) else {
+            return;
+        };
+        let stored = StoredImage::new("talks");
+        let adapter =
+            MicrosandboxRuntime::with_private_copy(dir.join("msb"), dir.join("home")).unwrap();
+        let spec = BoxSpec {
+            image: microbox::BootImage::Stored {
+                image: microbox::ImageRef::parse(&stored.reference).unwrap(),
+                archive: stored.archive.clone(),
+            },
+            policy: microbox::EffectivePolicy::build(&[], None).unwrap(),
+            secrets: Vec::new(),
+            limits: microbox::Limits::default(),
+        };
+        println!("refused: {}", adapter.start(&spec).unwrap_err());
+    }
+
+    /// The runtime shares stderr with microbox until its log goes to a file.
+    #[test]
+    fn a_start_shows_errors_of_the_runtime_but_not_its_debug_output() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("mb-talks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let msb = dir.join("msb");
+        std::fs::write(&msb, TALKATIVE_MSB).unwrap();
+        std::fs::set_permissions(&msb, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("libkrunfw.so.5.6.1"), "dummy").unwrap();
+
+        // A usual shell: the limit is lower than it may be.
+        let output = Command::new("sh")
+            .args(["-c", "ulimit -Sn 1024 && exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("sdk::download_tests::starts_a_box_with_a_runtime_that_talks")
+            .env(TALKS, &dir)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let shown = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            shown.contains("what the user has to see"),
+            "the runtime did not start: {output:?}"
+        );
+        assert!(!shown.contains("DEBUG"), "{shown}");
+    }
 }
