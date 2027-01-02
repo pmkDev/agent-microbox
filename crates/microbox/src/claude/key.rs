@@ -98,8 +98,8 @@ impl ClaudeKey {
         let next_time = match stored {
             Ok(_) => "`microbox key store ANTHROPIC_API_KEY` stores it for the next time.",
             Err(_) => {
-                "It cannot be stored on this machine, so each run asks for it. `microbox setup \
-                 --check` says why."
+                "It cannot be stored right now, so each run asks for it. `microbox setup` says \
+                 whether this machine can keep one."
             }
         };
         terminal.show(&format!(
