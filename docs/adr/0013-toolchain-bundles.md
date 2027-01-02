@@ -42,3 +42,9 @@ A host mount per toolchain would start faster, but INV-30 allows none, and the o
 - **The official builds of Rust and Node are used although they have libraries linked in that a scanner cannot see**, OpenSSL among them. That is the drawback for which a standalone Python was rejected above. The difference is the choice: the official Python image links Debian's libraries, while Rust and Node publish only builds like these. Building both here would add a large build to the trusted computing base, and the result would no longer be what projects test with. The gap is documented in [limits](../limits.md#security-limits).
 - **npm in the Node bundle has an exception to the scan**, the first one. It is limited to one package, version, path and list of advisories, with its reason and the condition for removing it in [`.grype.yaml`](../../.grype.yaml).
 - **The sample projects may use `unsafe`** where they prove that Rust links with C or loads into Python. They run only in a container or a box and are not part of any crate of this workspace, whose own code stays without it.
+
+## Amendment: Chromium (#151, 2027-01-02)
+
+- **Chromium is a toolchain like the others**, one bundle per build, for the Playwright version that drives it. The source is Playwright's official image, pinned by digest. Debian's `chromium-headless-shell` was considered: a scanner sees it, but it is not the build Playwright drives, and its version moves with Debian, so no Playwright version could be promised.
+- **A bundle may say what else its programs need**, in `etc/microbox-env.sh`, which the profile for toolchains reads. The file comes from the signed, pinned bundle and belongs to root, so it adds no one who decides what runs in a box. The Chromium bundle needs it to point Playwright at the browser and the fontconfig library at its fonts.
+- **The scan looks the version up itself**, because no scanner finds the browser in the image ([limits](../limits.md#security-limits)).

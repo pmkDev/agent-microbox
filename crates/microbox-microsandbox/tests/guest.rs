@@ -436,3 +436,37 @@ fn a_host_without_box_homes_has_no_leftovers() {
     let boxes = std::env::temp_dir().join(format!("microbox-guest-none-{}", std::process::id()));
     assert!(abandoned_boxes(&boxes).unwrap().is_empty());
 }
+
+#[test]
+fn the_profile_of_toolchains_sets_what_a_bundle_says_it_needs() {
+    // A bundle can say in `etc/microbox-env.sh` what its programs need to be found, as the
+    // Chromium bundle does for Playwright (ADR-0013). A bundle without the file adds nothing.
+    let root = std::env::temp_dir().join(format!("microbox-guest-env-{}", std::process::id()));
+    for directory in ["with/1/bin", "with/1/etc", "without/2/bin"] {
+        std::fs::create_dir_all(root.join(directory)).unwrap();
+    }
+    std::fs::write(
+        root.join("with/1/etc/microbox-env.sh"),
+        "export FROM_THE_BUNDLE='set by it'\n",
+    )
+    .unwrap();
+    let python = Toolchain::new("python", "3.13.18").unwrap();
+    let copy = copy_in_command(CopyIn::Toolchain(&python));
+    let (_, profile) = copy.args[1].split_once("<<'EOF'\n").unwrap();
+    let (profile, _) = profile.split_once("\nEOF\n").unwrap();
+    let profile = profile.replace("/opt/microbox/toolchains", root.to_str().unwrap());
+
+    let out = std::process::Command::new("/bin/sh")
+        .args(["-euc", &format!("{profile}\nenv")])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let env = String::from_utf8(out.stdout).unwrap();
+    assert!(env.contains("FROM_THE_BUNDLE=set by it\n"), "{env}");
+    assert!(env.contains("/with/1/bin:"), "{env}");
+    assert!(env.contains("/without/2/bin:"), "{env}");
+}

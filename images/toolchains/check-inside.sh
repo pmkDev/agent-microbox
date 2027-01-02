@@ -21,6 +21,9 @@ if awk -v home="$home/" '/not found/ || ($2 == "=>" && index($3, home) != 1) { p
 fi
 
 export PATH="$home/bin:$PATH"
+# As the box's profile for toolchains does.
+# shellcheck disable=SC1091 # only some bundles have the file
+[ ! -f "$home/etc/microbox-env.sh" ] || . "$home/etc/microbox-env.sh"
 sh /smoke.sh "$version"
 cp -R /project /tmp/project
 cd /tmp/project

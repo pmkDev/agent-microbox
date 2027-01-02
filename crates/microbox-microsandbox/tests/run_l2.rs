@@ -812,6 +812,82 @@ fn builds_offline_in_a_box(project: &str, toolchains: Vec<Toolchain>, supply: To
     }
 }
 
+/// The Playwright that the Chromium bundle is built for, and the SHA-256 of each npm archive of
+/// it. The versions are those of `images/toolchains/chromium-161/Dockerfile`.
+const PLAYWRIGHT: &str = "1.66.1";
+const PLAYWRIGHT_PACKAGES: [(&str, &str, &str); 3] = [
+    (
+        "playwright-core",
+        "playwright-core",
+        "278b23535e0c0047aba3e773dc6733320afcc029d045664ee56b6e0d272ec743",
+    ),
+    (
+        "playwright",
+        "playwright",
+        "572dae9215ae554dcb8356ca57ca636766ca7968bf0acee666156c06dc2af1c2",
+    ),
+    (
+        "@playwright/test",
+        "test",
+        "73f5df3a085b9d23ec84a2aa659b7c103fbb0eb63c1f9d5bc994a3e27f48f726",
+    ),
+];
+
+/// Downloads one npm archive, compares it and unpacks it into `$1`, as `npm ci` would.
+const FETCH_PACKAGE: &str = r#"
+mkdir -p "$1"
+curl --fail --silent --show-error --location --retry 3 --output "$1/archive.tgz" "$2"
+echo "$3  $1/archive.tgz" | sha256sum --check --strict
+tar -xzf "$1/archive.tgz" -C "$1" --strip-components=1 --no-same-owner
+rm "$1/archive.tgz"
+"#;
+
+#[test]
+fn a_playwright_test_drives_the_chromium_bundle_against_a_page_in_the_box() {
+    let (built, supply) = local_bundles();
+    let toolchains: Vec<_> = built
+        .into_iter()
+        .filter(|t| t.name() == "chromium" || t.name() == "node")
+        .collect();
+    assert_eq!(toolchains.len(), 2, "{toolchains:?}");
+    let dir = Dir::new("playwright");
+    let repo = dir.0.join("repo");
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/playwright");
+    let copied = Command::new("cp")
+        .arg("-R")
+        .args([&project, &repo])
+        .status();
+    assert!(copied.unwrap().success());
+    for (package, archive, sha256) in PLAYWRIGHT_PACKAGES {
+        let url = format!("https://registry.npmjs.org/{package}/-/{archive}-{PLAYWRIGHT}.tgz");
+        let fetched = Command::new("sh")
+            .args(["-euc", FETCH_PACKAGE, "sh"])
+            .arg(repo.join("node_modules").join(package))
+            .args([&url, sha256])
+            .status();
+        assert!(fetched.unwrap().success(), "cannot fetch {package}");
+    }
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "-A", "-f"]);
+    git(&repo, &["commit", "-q", "-m", "base"]);
+    let task = "./test.sh > /tmp/output 2>&1; echo $? > status.txt
+        tail -c 4000 /tmp/output > output.txt";
+    let mut request = request_in(&dir.0, &repo, task, &[]);
+    request.toolchains = supply;
+    request.policy.toolchains = toolchains;
+
+    let outcome = run_l2(request);
+
+    let output = added_lines(&outcome, "output.txt").join("\n");
+    assert_eq!(added_lines(&outcome, "status.txt"), ["0"], "{output}");
+    assert!(output.contains("1 passed"), "{output}");
+    let denials: Vec<_> = events(&outcome)
+        .into_iter()
+        .filter(|e| e["type"] == "denial")
+        .collect();
+    assert!(denials.is_empty(), "the test used the network: {denials:?}");
+}
+
 /// The bundles of `images/toolchains/`: each directory with what its Dockerfile calls it.
 fn bundle_directories() -> Vec<(Toolchain, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../images/toolchains");

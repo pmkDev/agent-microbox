@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Words</title>
+<ul id="list"></ul>
+<script>
+  for (const word of ["box", "bundle", "browser"]) {
+    const item = document.createElement("li");
+    item.textContent = word;
+    document.getElementById("list").append(item);
+  }
+</script>

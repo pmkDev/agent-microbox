@@ -105,6 +105,7 @@ jobs:
           - python-3.13
           - rust-1.97
           - rust-1.100
+          - chromium-161
     env:
       BUNDLE: ${{ matrix.bundle }}
       IMAGE: microbox-toolchain:ci
@@ -315,6 +316,7 @@ jobs:
           - python-3.13
           - rust-1.97
           - rust-1.100
+          - chromium-161
     env:
       BUNDLE: ${{ matrix.bundle }}
       IMAGE: microbox-toolchain:ci
