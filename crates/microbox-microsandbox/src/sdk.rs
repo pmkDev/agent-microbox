@@ -945,7 +945,9 @@ fn destroy_home(
             let sandbox = match context.sandboxes().get(name).await {
                 Ok(sandbox) => sandbox,
                 Err(MicrosandboxError::SandboxNotFound(_)) => return Ok(()),
-                Err(e) => return Err(err(&format!("cannot look up box {name}"))(e).into()),
+                Err(e) => {
+                    return Err(destroy_failure(&format!("cannot look up box {name}"), e));
+                }
             };
             let options = DestroyOptions {
                 force: true,
@@ -953,15 +955,7 @@ fn destroy_home(
             };
             match sandbox.destroy_with(options).await {
                 Ok(()) | Err(MicrosandboxError::SandboxNotFound(_)) => Ok(()),
-                Err(e) => {
-                    let unclear = may_be_ending(&e);
-                    let error = err(&format!("cannot destroy box {name}"))(e);
-                    Err(if unclear {
-                        DestroyError::MayBeEnding(error)
-                    } else {
-                        DestroyError::Final(error)
-                    })
-                }
+                Err(e) => Err(destroy_failure(&format!("cannot destroy box {name}"), e)),
             }
         })
     })?;
@@ -978,12 +972,27 @@ fn destroy_home(
     }
 }
 
+/// The failure of one attempt to destroy a box, in the words of `context`.
+fn destroy_failure(context: &str, error: MicrosandboxError) -> DestroyError {
+    let unclear = may_be_ending(&error);
+    let error = err(context)(error);
+    if unclear {
+        DestroyError::MayBeEnding(error)
+    } else {
+        DestroyError::Final(error)
+    }
+}
+
 /// Whether the failure to destroy a box may only mean that the box's process is ending.
 fn may_be_ending(error: &MicrosandboxError) -> bool {
-    // `Runtime` is the SDK's general error, so its text has to tell. `binary_l2` fails when a
-    // new version words it differently.
-    matches!(error, MicrosandboxError::Runtime(reason)
-        if reason.contains("cannot prove runtime ownership"))
+    match error {
+        // `Runtime` is the SDK's general error, so its text has to tell. `binary_l2` fails when a
+        // new version words it differently.
+        MicrosandboxError::Runtime(reason) => reason.contains("cannot prove runtime ownership"),
+        // A runtime that goes away resets a connection to its endpoint that it never accepted.
+        MicrosandboxError::Io(e) => e.kind() == std::io::ErrorKind::ConnectionReset,
+        _ => false,
+    }
 }
 
 /// Creates `dir` (and missing parents), readable by the CLI user only.
