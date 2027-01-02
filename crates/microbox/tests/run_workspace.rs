@@ -7,8 +7,8 @@ mod support;
 use microbox::{AgentCommand, DEFAULT_PATCH_LIMIT_BYTES, ExitCode, RunOutcome, RunStatus, run};
 use serde_json::Value;
 use support::{
-    Call, FakeRuntime, Script, TempDir, extract_tar, kvm_present, list_tree, read_events, request,
-    worktree_count,
+    Call, FakeRuntime, Script, TempDir, extract_tar, git, kvm_present, list_tree, read_events,
+    request, worktree_count,
 };
 
 const VALID_PATCH: &str = "\
@@ -293,4 +293,43 @@ fn an_unknown_base_commit_starts_no_box() {
     assert_eq!(outcome.exit_code(), ExitCode::InternalError);
     assert!(outcome.status.error().unwrap().contains("no-such-branch"));
     assert!(!runtime.started());
+}
+
+/// A directory of another user, closed to this one, looks to git like one that is gone. A run
+/// must leave its worktree registered (#157).
+#[test]
+fn a_run_leaves_worktrees_registered_that_it_cannot_see() {
+    let dir = TempDir::new("rw-others-worktree");
+    let request = request(&dir, kvm_present(&dir));
+    let repo = request.workspace.base.repo.clone();
+    let other = dir.path().join("of-another-user");
+    git(
+        &repo,
+        &["worktree", "add", "-q", "--detach", other.to_str().unwrap()],
+    );
+    std::fs::remove_dir_all(&other).unwrap();
+    let outcome = run(request, &FakeRuntime::new(Script::default()));
+
+    assert_eq!(outcome.status, RunStatus::Succeeded);
+    let listed = git(&repo, &["worktree", "list", "--porcelain"]);
+    assert!(listed.contains("of-another-user"), "{listed}");
+    assert_eq!(worktree_count(&repo), 2, "{listed}");
+}
+
+#[test]
+fn a_run_does_not_use_a_link_as_its_worktrees_directory() {
+    let dir = TempDir::new("rw-linked-worktrees");
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, dir.path().join("worktrees")).unwrap();
+
+    let (outcome, runtime) = run_with(&dir, Script::default());
+
+    assert!(
+        matches!(&outcome.status, RunStatus::InternalError(e) if e.contains("worktrees directory")),
+        "{:?}",
+        outcome.status
+    );
+    assert!(std::fs::read_dir(&elsewhere).unwrap().next().is_none());
+    assert!(runtime.calls().is_empty(), "{:?}", runtime.calls());
 }
