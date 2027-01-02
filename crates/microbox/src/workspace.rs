@@ -17,7 +17,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use crate::clean_checkout::{init_own, link_into, without_config};
+use crate::clean_checkout::{init_own, without_config};
 use crate::patch::ValidatedPatch;
 use crate::tar::{BLOCK, Entry, EntryKind, header_for, padding};
 
@@ -103,13 +103,20 @@ impl Workspace {
     /// here is what git stores, such as the pointer file of Git LFS.
     pub(crate) fn filtered(&self) -> Result<Filtered, WorkspaceError> {
         let listed = own_git(&self.path)
-            .args(["ls-files", "-z"])
+            // `-t` marks with `S` what a sparse checkout left out.
+            .args(["ls-files", "-z", "-t"])
             .stdin(Stdio::null())
             .output()
             .map_err(io_err("run git"))?;
         let mut attributes = own_git(&self.path);
         attributes.args(["check-attr", "--cached", "--stdin", "-z", "filter"]);
-        let paths = listed.stdout.clone();
+        let mut paths = Vec::new();
+        // `<tag> <path>` NUL, for each file.
+        for entry in listed.stdout.split_inclusive(|&b| b == 0) {
+            if !entry.starts_with(b"S ") {
+                paths.extend_from_slice(entry.get(2..).unwrap_or_default());
+            }
+        }
         check(listed, "ls-files")?;
         let out = output_with_stdin(attributes, &paths)?;
         // `<path>` NUL `filter` NUL `<value>` NUL, for each path.
@@ -138,12 +145,12 @@ impl Workspace {
         &self.path
     }
 
-    /// The repository of this worktree, see [`repository`].
+    /// The repository of this checkout, see [`repository`].
     pub(crate) fn repository(&self) -> Result<PathBuf, WorkspaceError> {
         repository(&self.repo)
     }
 
-    /// The directories the repository's files belong to, without links in their paths. The worktree
+    /// The directories the repository's files belong to, without links in their paths. The checkout
     /// has another name, but what a file is can depend on these (INV-24). There are two: the one of
     /// the checkout the repository is named by, which may be a linked worktree, and the one of the
     /// git directory that all worktrees share. In an ordinary repository both are the same.
@@ -154,7 +161,7 @@ impl Workspace {
         ])
     }
 
-    /// A tar stream of the worktree without its `.git` link: regular files, directories and
+    /// A tar stream of the checkout without its `.git`: regular files, directories and
     /// symlinks, owned by 0:0 with mtime 0, so no host user names or times reach the box.
     pub fn archive(&self) -> Result<WorkspaceArchive, WorkspaceError> {
         let mut entries = Vec::new();
@@ -184,7 +191,7 @@ impl Drop for Workspace {
     }
 }
 
-/// The lock file a run holds while its worktree `<worktrees_dir>/<run_id>` exists.
+/// The lock file a run holds while its checkout `<worktrees_dir>/<run_id>` exists.
 pub(crate) fn worktree_lock(worktrees_dir: &Path, run_id: &str) -> PathBuf {
     worktrees_dir.join(format!("{run_id}.lock"))
 }
@@ -214,7 +221,7 @@ pub(crate) fn remove_abandoned_worktrees(
     for id in run_ids {
         let Some(lock) =
             crate::owner_lock::OwnerLock::claim_abandoned(&worktree_lock(worktrees_dir, &id))
-                .map_err(io_err("claim a leftover worktree"))?
+                .map_err(io_err("claim a leftover checkout"))?
         else {
             continue;
         };
@@ -295,18 +302,19 @@ fn own_git(path: &Path) -> Command {
     git
 }
 
-/// Makes `path`, which must not exist, a repository of its own with the objects of `repo` and
-/// checks `base` out there.
+/// Makes `path`, which must not exist, a repository of its own that borrows the objects of `repo`
+/// and checks `base` out there. What git writes in it stays in it.
 fn check_out(repo: &Path, base: &CommitId, path: &Path) -> Result<(), WorkspaceError> {
     if path.symlink_metadata().is_ok() {
         return Err(WorkspaceError::TargetExists(path.to_path_buf()));
     }
-    let common_dir = repository(repo)?;
+    let objects = repository(repo)?.join("objects");
+    let sparse = SparseCheckout::of(repo)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(io_err("create the checkout's parent"))?;
     }
     std::fs::create_dir(path).map_err(io_err("create the checkout"))?;
-    let filled = fill(&common_dir, base, path);
+    let filled = fill(&objects, sparse.as_ref(), base, path);
     if filled.is_err() {
         let _ = remove_checkout(path);
     }
@@ -314,10 +322,26 @@ fn check_out(repo: &Path, base: &CommitId, path: &Path) -> Result<(), WorkspaceE
 }
 
 /// The steps of [`check_out`] that are undone when one fails.
-fn fill(common_dir: &Path, base: &CommitId, path: &Path) -> Result<(), WorkspaceError> {
+fn fill(
+    objects: &Path,
+    sparse: Option<&SparseCheckout>,
+    base: &CommitId,
+    path: &Path,
+) -> Result<(), WorkspaceError> {
     init_own(path, base, &[])?;
-    link_into(&path.join(".git"), common_dir, "objects")
-        .map_err(io_err("link the repository's objects"))?;
+    let info = path.join(".git/objects/info");
+    let mut alternates = objects.as_os_str().as_bytes().to_vec();
+    // A line of that file is one path.
+    if alternates.contains(&b'\n') {
+        return Err(WorkspaceError::Git {
+            action: "checkout",
+            message: "the repository's path has a line break".to_owned(),
+        });
+    }
+    alternates.push(b'\n');
+    std::fs::create_dir_all(&info)
+        .and_then(|()| std::fs::write(info.join("alternates"), alternates))
+        .map_err(io_err("borrow the repository's objects"))?;
     let run = |args: &[&str], action| {
         let out = own_git(path)
             .args(args)
@@ -326,6 +350,15 @@ fn fill(common_dir: &Path, base: &CommitId, path: &Path) -> Result<(), Workspace
             .map_err(io_err("run git"))?;
         check(out, action)
     };
+    if let Some(sparse) = sparse {
+        let info = path.join(".git/info");
+        std::fs::create_dir_all(&info)
+            .and_then(|()| std::fs::write(info.join("sparse-checkout"), &sparse.patterns))
+            .map_err(io_err("take over the sparse checkout"))?;
+        run(&["config", "core.sparseCheckout", "true"], "config")?;
+        let cone = if sparse.cone { "true" } else { "false" };
+        run(&["config", "core.sparseCheckoutCone", cone], "config")?;
+    }
     run(
         &["update-ref", "--no-deref", "HEAD", base.as_str()],
         "update-ref",
@@ -334,6 +367,38 @@ fn fill(common_dir: &Path, base: &CommitId, path: &Path) -> Result<(), Workspace
         &["reset", "--hard", "--quiet", "--no-recurse-submodules"],
         "checkout",
     )
+}
+
+/// Which files the user's checkout has, when it does not have all of them. Patterns name no
+/// program, so they are taken over: the box gets no file that the checkout leaves out.
+struct SparseCheckout {
+    patterns: Vec<u8>,
+    cone: bool,
+}
+
+impl SparseCheckout {
+    fn of(repo: &Path) -> Result<Option<Self>, WorkspaceError> {
+        let on = |name| {
+            let out = git(repo, &["config", "--type=bool", "--get", name])?;
+            Ok::<_, WorkspaceError>(out.stdout.starts_with(b"true"))
+        };
+        if !on("core.sparseCheckout")? {
+            return Ok(None);
+        }
+        let out = git(repo, &["rev-parse", "--git-path", "info/sparse-checkout"])?;
+        let file = out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout);
+        // Relative to `repo`, or absolute.
+        let file = repo.join(OsStr::from_bytes(file));
+        check(out, "rev-parse --git-path")?;
+        match std::fs::read(file) {
+            Ok(patterns) => Ok(Some(Self {
+                patterns,
+                cone: on("core.sparseCheckoutCone")?,
+            })),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_err("read the sparse checkout")(e)),
+        }
+    }
 }
 
 /// Removes a checkout. Its links are removed, not what they lead to.
@@ -392,6 +457,14 @@ const REDIRECTING_ENV: [&str; 7] = [
     "GIT_NAMESPACE",
 ];
 
+/// A partial clone fetches a missing object by itself, with a program that its config can name.
+/// No git here may reach anything: since git 2.45 it does not try, and no version may use any
+/// protocol.
+pub(crate) fn no_transport(git: &mut Command) {
+    git.env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "");
+}
+
 pub(crate) fn git_command(dir: &Path) -> Command {
     // No inherited environment: a secret in the CLI's environment never reaches git.
     let mut cmd = crate::child_env::command("git");
@@ -401,8 +474,7 @@ pub(crate) fn git_command(dir: &Path) -> Command {
         "-c",
         "core.fsmonitor=false",
     ]);
-    // A partial clone fetches a missing object with a program its config can name.
-    cmd.env("GIT_NO_LAZY_FETCH", "1");
+    no_transport(&mut cmd);
     for var in REDIRECTING_ENV {
         cmd.env_remove(var);
     }
@@ -425,11 +497,21 @@ pub(crate) fn output_with_stdin(mut git: Command, input: &[u8]) -> Result<Output
         .stderr(Stdio::piped())
         .spawn()
         .map_err(io_err("run git"))?;
-    let written = match child.stdin.take() {
-        Some(mut stdin) => stdin.write_all(input),
-        None => Ok(()),
-    };
-    let out = child.wait_with_output().map_err(io_err("run git"))?;
+    let stdin = child.stdin.take();
+    // Written while the output is read: git answers before it has read everything, and with
+    // enough of both, each side would wait for the other to take from a full pipe.
+    let (written, out) = std::thread::scope(|threads| {
+        let writing = threads.spawn(move || match stdin {
+            Some(mut stdin) => stdin.write_all(input),
+            None => Ok(()),
+        });
+        let out = child.wait_with_output();
+        let written = writing
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("writing to git panicked")));
+        (written, out)
+    });
+    let out = out.map_err(io_err("run git"))?;
     written.map_err(io_err("write to git"))?;
     Ok(out)
 }
@@ -446,7 +528,7 @@ pub(crate) fn check(out: Output, action: &'static str) -> Result<(), WorkspaceEr
 }
 
 /// Walks `root/rel` without following symlinks, sorted for a reproducible archive. Skips the
-/// worktree's top-level `.git` link.
+/// checkout's top-level `.git`.
 fn collect_entries(root: &Path, rel: &Path, out: &mut Vec<Entry>) -> Result<(), WorkspaceError> {
     let mut children: Vec<_> = std::fs::read_dir(root.join(rel))
         .map_err(io_err("read workspace"))?

@@ -141,7 +141,7 @@ pub(crate) enum Event {
         bytes: u64,
         duration_ms: u64,
     },
-    /// The run's worktree exists: from which repository and commit the patch will be.
+    /// The run's checkout exists: from which repository and commit the patch will be.
     WorkspaceCreated {
         /// The git directory that all worktrees of the repository share, without links in its
         /// path.

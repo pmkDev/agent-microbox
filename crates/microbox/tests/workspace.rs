@@ -1,4 +1,4 @@
-//! L1 with real git: the workspace is a clean worktree of the base commit, streamed as a tar
+//! L1 with real git: the workspace is a clean checkout of the base commit, streamed as a tar
 //! archive (INV-30), removed after use; patches are applied only in a separate clean checkout
 //! with hooks disabled (INV-33).
 
@@ -303,4 +303,44 @@ fn applying_into_an_existing_directory_is_refused() {
 
     assert!(apply_in_clean_checkout(&repo, &base, &patch, &dest).is_err());
     assert!(dest.join("keep").exists());
+}
+
+#[test]
+fn a_sparse_checkout_gives_the_box_no_more_than_it_has_itself() {
+    let dir = TempDir::new("ws-sparse");
+    let repo = fixture_repo(&dir);
+    git(&repo, &["checkout", "-q", "README.md"]);
+    git(&repo, &["sparse-checkout", "set", "--cone", "deep"]);
+    assert!(!repo.join("src/lib.rs").exists());
+
+    let ws = Workspace::create(&repo, "HEAD", &dir.path().join("wt")).unwrap();
+
+    assert!(ws.path().join("README.md").exists());
+    assert!(ws.path().join(LONG_PATH).exists());
+    assert!(!ws.path().join("src/lib.rs").exists());
+}
+
+#[test]
+fn a_cleanup_by_git_in_the_clean_checkout_deletes_nothing_of_the_repository() {
+    let dir = TempDir::new("apply-gc");
+    let repo = fixture_repo(&dir);
+    // A commit that only another branch leads to.
+    git(&repo, &["checkout", "-q", "-b", "side"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "only here"]);
+    let side = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    let base = Workspace::create(&repo, "HEAD", &dir.path().join("wt"))
+        .unwrap()
+        .base()
+        .clone();
+    let patch =
+        validate_patch(UntrustedPatch::new(MODIFY_LIB.as_bytes().to_vec()), 1 << 20).unwrap();
+    let dest = dir.path().join("review");
+    let objects = list_tree(&repo.join(".git/objects"));
+
+    apply_in_clean_checkout(&repo, &base, &patch, &dest).unwrap();
+    git(&dest, &["gc", "-q", "--prune=now"]);
+
+    assert_eq!(list_tree(&repo.join(".git/objects")), objects);
+    git(&repo, &["cat-file", "-e", side.trim()]);
 }

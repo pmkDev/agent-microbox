@@ -59,13 +59,13 @@ pub struct RunRequest {
     pub agent: Option<AgentBundle>,
 }
 
-/// The base commit the workspace is built from, and where its worktree lives during the run.
+/// The base commit the workspace is built from, and where its checkout lives during the run.
 #[derive(Debug, Clone)]
 pub struct WorkspaceRequest {
     /// Repository and revision of the base commit. Only the committed tree is used, never the
     /// developer's working tree (INV-30).
     pub base: BaseCommit,
-    /// Directory that holds per-run worktrees (`<worktrees_dir>/<run_id>`), removed after the run.
+    /// Directory that holds per-run checkouts (`<worktrees_dir>/<run_id>`), removed after the run.
     pub worktrees_dir: PathBuf,
 }
 
@@ -593,7 +593,7 @@ fn with_workspace(
     std::fs::create_dir_all(&ws.worktrees_dir).map_err(|e| {
         RunStatus::InternalError(format!("cannot create {}: {e}", ws.worktrees_dir.display()))
     })?;
-    // Held while the worktree exists, so that no other run takes it for a leftover.
+    // Held while the checkout exists, so that no other run takes it for a leftover.
     let lock_path = workspace::worktree_lock(&ws.worktrees_dir, run_id.as_str());
     let lock = OwnerLock::create(&lock_path).map_err(|e| {
         RunStatus::InternalError(format!("cannot lock {}: {e}", lock_path.display()))
@@ -622,7 +622,7 @@ fn with_workspace(
         });
     match removed {
         Ok(()) => result,
-        // A worktree left behind is residue of the run (INV-42).
+        // A checkout left behind is residue of the run (INV-42).
         Err(e) => Err(RunStatus::InternalError(format!(
             "cannot remove the workspace {}: {e}",
             path.display()

@@ -195,4 +195,50 @@ traps! {
         assert_eq!(read(&dest, "src/lib.rs"), "a\nc\n");
         trapped.assert_sprung_by(&["checkout-index", "--prefix=out/", "src/lib.rs"]);
     }
+
+    fn a_repository_with_many_files_does_not_hang_the_run(trapped) {
+        // More names, and answers about them, than the pipes to and from git hold.
+        std::fs::create_dir(trapped.repo.join("many")).unwrap();
+        for n in 0..5000 {
+            std::fs::write(trapped.repo.join(format!("many/a-file-with-a-long-name-{n}")), "").unwrap();
+        }
+        git(&trapped.repo, &["add", "many"]);
+        git(&trapped.repo, &["commit", "-q", "-m", "many"]);
+        let request = request(&trapped.dir, kvm_present(&trapped.dir));
+        let (done, finished) = std::sync::mpsc::channel();
+
+        std::thread::spawn(move || {
+            let runtime = FakeRuntime::new(Script::default());
+            done.send(run(request, &runtime).status).unwrap();
+        });
+
+        let status = finished.recv_timeout(std::time::Duration::from_secs(60));
+        assert_eq!(status, Ok(RunStatus::Succeeded), "the run hangs or failed");
+    }
+
+    fn the_transport_for_a_missing_policy_file(trapped) {
+        trapped.commit(&[(".microbox.toml", "schema_version = 1\n")]);
+        let blob = git(&trapped.repo, &["rev-parse", "HEAD:.microbox.toml"]);
+        let blob = blob.trim();
+        let (dir, file) = blob.split_at(2);
+        std::fs::remove_file(trapped.repo.join(".git/objects").join(dir).join(file)).unwrap();
+        for (key, value) in [
+            ("extensions.partialClone", "origin"),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.url", &format!("ext::{} %S", trapped.program)),
+            ("protocol.ext.allow", "always"),
+        ] {
+            trapped.config(key, value);
+        }
+        trapped.forget_starts();
+        let runtime = FakeRuntime::new(Script::default());
+        let mut request = request(&trapped.dir, kvm_present(&trapped.dir));
+        request.policy.base = Some(request.workspace.base.clone());
+
+        let outcome = run(request, &runtime);
+
+        assert_eq!(trapped.starts(), "", "reading the policy started the program");
+        assert!(!runtime.started(), "{outcome:?}");
+        trapped.assert_sprung_by(&["cat-file", "-p", blob]);
+    }
 }

@@ -10,7 +10,7 @@ The workspace was a `git worktree` of the user's repository, so git checked it o
 
 ## Decision
 
-- The host checks the base commit out in a git directory of its own, which borrows the repository's objects. No config of the repository, the user or the system is read for it, as `microbox branch` does already.
+- The host checks the base commit out in a git directory of its own, which borrows the repository's objects through `objects/info/alternates`, so that git writes nothing into the repository. A sparse checkout's patterns are taken over, because they name no program. No config of the repository, the user or the system is read for it, as `microbox branch` does already.
 - No git filter runs. There is no switch to run them. A file that the commit's `.gitattributes` send through a filter reaches the box as git stores it, and the run says so (`filters_not_run`).
 - Missing objects of a partial clone are not fetched.
 

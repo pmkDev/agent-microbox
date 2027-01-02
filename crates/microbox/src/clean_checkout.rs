@@ -241,7 +241,7 @@ pub(crate) fn init_own(
 }
 
 /// Replaces `<git_dir>/<name>` with a link to `<common_dir>/<name>`.
-pub(crate) fn link_into(git_dir: &Path, common_dir: &Path, name: &str) -> io::Result<()> {
+fn link_into(git_dir: &Path, common_dir: &Path, name: &str) -> io::Result<()> {
     let own = git_dir.join(name);
     match std::fs::remove_dir_all(&own) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
