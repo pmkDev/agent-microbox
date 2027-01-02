@@ -200,7 +200,7 @@ What stays:
 
 - A key in the credential store that you did not remove first. `secret-tool clear service microbox name ANTHROPIC_API_KEY` removes it without `microbox`.
 - What is yours: the events of your runs (`.microbox-runs` where you started them, or `--events-dir`), an image store you made with `microbox fetch --store`, and the branches of `microbox branch`.
-- An empty file, `microbox-worktrees.lock`, in the git directory of each repository you used `microbox run` or `microbox claude` in. You can delete it when no run is going on.
+- An empty file, `microbox-worktrees.lock`, in the git directory of a repository that `microbox` 0.5.0 or older ran in. You can delete it.
 - `~/.local/bin` and its neighbours, which other programs use too.
 
 ## How it is tested

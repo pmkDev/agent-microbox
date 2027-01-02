@@ -7,6 +7,7 @@ pub mod demo_box;
 pub mod pty;
 pub mod quiet_git;
 pub mod secret_tool;
+pub mod traps;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard};

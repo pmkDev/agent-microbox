@@ -141,13 +141,23 @@ pub(crate) enum Event {
         bytes: u64,
         duration_ms: u64,
     },
-    /// The run's worktree exists: from which repository and commit the patch will be.
+    /// The run's checkout exists: from which repository and commit the patch will be.
     WorkspaceCreated {
         /// The git directory that all worktrees of the repository share, without links in its
         /// path.
         repository: String,
         /// Full object id.
         base_commit: String,
+    },
+    /// The base commit switches git filters on, which no run executes: the box has these files
+    /// as git stores them (INV-33).
+    FiltersNotRun {
+        /// Their names, such as `lfs`.
+        filters: Vec<String>,
+        /// How many files they are switched on for.
+        files: usize,
+        /// The first of those paths, at most 20.
+        paths: Vec<String>,
     },
     /// The patch from the box broke a patch rule; names every reason and path (INV-32).
     PatchRejected { violations: Vec<Violation> },
@@ -235,6 +245,7 @@ impl Event {
             Event::PackagesRejected { .. } => "packages_rejected",
             Event::PackagesCopied { .. } => "packages_copied",
             Event::WorkspaceCreated { .. } => "workspace_created",
+            Event::FiltersNotRun { .. } => "filters_not_run",
             Event::Denial(_) => "denial",
             Event::EgressAllowed(_) => "egress_allowed",
             Event::SecretViolation(_) => "secret_violation",

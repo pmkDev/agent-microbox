@@ -5,20 +5,16 @@
 //! program writes a file, so that a start is seen. First the branch is made, which must work and
 //! start nothing. Then the test runs ordinary git commands in the same repository and asserts
 //! that they do start the program. A trap that does not work therefore fails its test.
-//!
-//! Some machines put a script named `git` in front of git that ignores such config. There the
-//! traps would look harmless, so the tests run themselves again without it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod support;
 
-use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use microbox::{BranchError, BranchRequest, RunOutcome, create_branch, run};
-use support::quiet_git::quiet_git;
-use support::{FakeRuntime, Script, TempDir, fixture_repo, git, kvm_present, request, script};
+use support::traps::{HOOKS, Trapped, hooks_in, traps};
+use support::{FakeRuntime, Script, git, kvm_present, request};
 
 const MODIFY_LIB: &str = "\
 diff --git a/src/lib.rs b/src/lib.rs
@@ -31,49 +27,14 @@ index 422c2b7..0f7bc76 100644
 +c
 ";
 
-/// A repository to set a trap in.
-struct Trapped {
-    dir: TempDir,
-    repo: PathBuf,
-    /// The program that no one may start.
-    program: String,
-    started: PathBuf,
+/// What the tests of `create_branch` do with a [`Trapped`] repository.
+trait Branching {
+    fn run(&self, patch: &str) -> RunOutcome;
+    fn branch(&self, outcome: &RunOutcome) -> Result<String, BranchError>;
+    fn check(&self, set: impl FnOnce(&Self), springs: &[&str]) -> String;
 }
 
-impl Trapped {
-    fn new(label: &str) -> Self {
-        let dir = TempDir::new(label);
-        let repo = fixture_repo(&dir);
-        let started = dir.path().join("started");
-        let program = script(
-            &dir,
-            "trap",
-            &format!("echo \"$0 $*\" >> '{}'\nexit 1", started.display()),
-        );
-        let trapped = Self {
-            program: program.to_str().unwrap().to_owned(),
-            dir,
-            repo,
-            started,
-        };
-        trapped.config("user.name", "Ada Example");
-        trapped.config("user.email", "ada@example.invalid");
-        trapped
-    }
-
-    fn config(&self, key: &str, value: &str) {
-        git(&self.repo, &["config", "--add", key, value]);
-    }
-
-    /// Commits `files` to the base, before the trap is set.
-    fn commit(&self, files: &[(&str, &str)]) {
-        for (name, content) in files {
-            std::fs::write(self.repo.join(name), content).unwrap();
-            git(&self.repo, &["add", name]);
-        }
-        git(&self.repo, &["commit", "-q", "-m", "more"]);
-    }
-
+impl Branching for Trapped {
     /// A run in the repository whose box hands back `patch`. The trap comes after it: this is
     /// about the branch, not about the run.
     fn run(&self, patch: &str) -> RunOutcome {
@@ -85,7 +46,7 @@ impl Trapped {
     }
 
     fn branch(&self, outcome: &RunOutcome) -> Result<String, BranchError> {
-        let _ = std::fs::remove_file(&self.started);
+        self.forget_starts();
         let made = create_branch(&BranchRequest {
             repo: self.repo.clone(),
             run_id: outcome.run_id.clone(),
@@ -94,33 +55,6 @@ impl Trapped {
         });
         assert_eq!(self.starts(), "", "making the branch started the program");
         made.map(|made| made.branch)
-    }
-
-    fn starts(&self) -> String {
-        std::fs::read_to_string(&self.started).unwrap_or_default()
-    }
-
-    /// Asserts that the trap works: `git <args>`, as a developer runs it in the repository,
-    /// starts the program. Only the repository's config counts, but all of it.
-    fn assert_sprung_by(&self, args: &[&str]) {
-        self.assert_sprung(quiet_git().args(args));
-    }
-
-    fn assert_sprung(&self, command: &mut Command) {
-        let _ = std::fs::remove_file(&self.started);
-        let input = self.dir.path().join("credential");
-        std::fs::write(&input, "protocol=https\nhost=example.invalid\n\n").unwrap();
-        let out = command
-            .current_dir(&self.repo)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("TERM", "xterm")
-            .env_remove("GIT_EDITOR")
-            .env_remove("GIT_PAGER")
-            .stdin(std::fs::File::open(input).unwrap())
-            .output()
-            .unwrap();
-        assert_ne!(self.starts(), "", "no trap: {command:?}: {out:?}");
     }
 
     /// The whole story for a trap that `set` puts into the repository after the run. Returns the
@@ -139,78 +73,7 @@ impl Trapped {
     }
 }
 
-/// Runs `test` with a `git` on `PATH` that is git and not a script around it.
-fn with_plain_git(name: &str, test: impl FnOnce()) {
-    let is_script = |git: &Path| std::fs::read(git).is_ok_and(|bytes| bytes.starts_with(b"#!"));
-    let path = std::env::var_os("PATH").unwrap();
-    let (scripts, plain): (Vec<_>, Vec<_>) =
-        std::env::split_paths(&path).partition(|dir| is_script(&dir.join("git")));
-    if scripts.is_empty() {
-        return test();
-    }
-    let out = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--nocapture"])
-        .env("PATH", std::env::join_paths(plain).unwrap())
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success(),
-        "{text}{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(text.contains("1 passed"), "`{name}` did not run: {text}");
-}
-
-macro_rules! traps {
-    ($(fn $name:ident($trapped:ident) $body:block)*) => {
-        $(
-            #[test]
-            fn $name() {
-                with_plain_git(stringify!($name), || {
-                    let $trapped = Trapped::new(stringify!($name));
-                    $body
-                });
-            }
-        )*
-    };
-}
-
 const NEW_BRANCH: [&str; 2] = ["branch", "another"];
-
-/// Every hook git has, client and server side.
-const HOOKS: [&str; 21] = [
-    "applypatch-msg",
-    "pre-applypatch",
-    "post-applypatch",
-    "pre-commit",
-    "pre-merge-commit",
-    "prepare-commit-msg",
-    "commit-msg",
-    "post-commit",
-    "pre-rebase",
-    "post-checkout",
-    "post-merge",
-    "pre-push",
-    "pre-receive",
-    "update",
-    "post-receive",
-    "post-update",
-    "reference-transaction",
-    "push-to-checkout",
-    "pre-auto-gc",
-    "post-rewrite",
-    "post-index-change",
-];
-
-fn hooks_in(dir: &Path, program: &str) {
-    std::fs::create_dir_all(dir).unwrap();
-    for hook in HOOKS {
-        let link = dir.join(hook);
-        let _ = std::fs::remove_file(&link);
-        std::os::unix::fs::symlink(program, link).unwrap();
-    }
-}
 
 traps! {
     fn hooks_in_the_git_directory(trapped) {
@@ -239,9 +102,7 @@ traps! {
 
         trapped.branch(&outcome).unwrap();
 
-        let version = git(&trapped.repo, &["version"]);
-        let minor = version.trim_start_matches("git version 2.").split('.').next();
-        if minor.unwrap().parse::<u32>().unwrap() >= 54 {
+        if trapped.git_has_config_hooks() {
             trapped.assert_sprung_by(&["-c", "core.hooksPath=/dev/null", "branch", "another"]);
         }
     }

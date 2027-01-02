@@ -44,10 +44,10 @@ Test layers: **L1** unit (no KVM), **L2** integration (real VM, KVM required), *
 
 | ID | Invariant | Proven by |
 |---|---|---|
-| INV-30 | The workspace is a clean worktree of the base commit, copied into the box. The box has no host mount, with one accepted exception: the runtime's own control channel `/.msb`, characterised in [ADR-0011](docs/adr/0011-runtime-channel-msb.md). | L1: runtime request carries no mounts; L2: guest sees no virtiofs/host mount but `/.msb`, host worktree unchanged after the run; the contract test (`runtime_channel_contract`) pins every property of `/.msb` that ADR-0011 relies on |
+| INV-30 | The workspace is a clean checkout of the base commit, copied into the box. The box has no host mount, with one accepted exception: the runtime's own control channel `/.msb`, characterised in [ADR-0011](docs/adr/0011-runtime-channel-msb.md). | L1: runtime request carries no mounts; L2: guest sees no virtiofs/host mount but `/.msb`, host worktree unchanged after the run; the contract test (`runtime_channel_contract`) pins every property of `/.msb` that ADR-0011 relies on |
 | INV-31 | The only artefact leaving the box is a patch against the base commit. | L2 |
 | INV-32 | Patches touching `.git/` or `.github/workflows/`, creating symlinks, or exceeding the size limit are rejected. | L1: patch validator; before a patch gets on a branch, the validator again and then the files it leads to, compared with the base commit (`branch`); L2: agent plants a git hook, edits `.git/config`, creates a symlink to `/etc`; none reaches the host. **Not delivered for `microbox run`:** it accepts a patch that moves, copies or changes a symlink of the base commit without stating its mode ([docs/limits.md](docs/limits.md#security-limits)) |
-| INV-33 | A patch is applied only in a separate clean checkout with hooks disabled, never in the directory the box saw. `microbox branch` applies it in a git directory of its own that does not have the repository's config, so no program that the config or the patch names is started ([docs/architecture.md](docs/architecture.md#a-patch-on-a-branch)). | L1: `workspace`; `branch` (checkout, index and current branch unchanged); `branch_programs` (hooks, filters, drivers, signing, transports and others: plain git starts each, `microbox branch` none); L2: the patch of a real box on a branch (`binary_l2`) |
+| INV-33 | A patch is applied only in a separate clean checkout with hooks disabled, never in the directory the box saw. The host checks files out and applies patches only in git directories of its own that do not have the repository's config, so no program that the config or the patch names is started, neither before a run nor by `microbox branch` ([docs/architecture.md](docs/architecture.md#a-patch-on-a-branch)). | L1: `workspace`; `run_programs` (hooks, filters and transports: plain git starts each, a run none); `branch` (checkout, index and current branch unchanged); `branch_programs` (hooks, filters, drivers, signing, transports and others: plain git starts each, `microbox branch` none); L2: the patch of a real box on a branch (`binary_l2`) |
 
 ## Limits and lifecycle
 
@@ -55,7 +55,7 @@ Test layers: **L1** unit (no KVM), **L2** integration (real VM, KVM required), *
 |---|---|---|
 | INV-40 | Every phase of a run that has a box has a host-side limit: a setup limit (box start, image scan, copy-in), then a wall-clock and an idle limit for the agent. Hitting any of them destroys the box and yields no patch. The runtime's own lifetime limit covers all of them, so the host always ends a run first. | L1: setup, wall-clock and idle limits with a fake runtime, runtime lifetime in the box plan; L2: wall-clock and setup limit, aborted copy-in (contract test) |
 | INV-41 | `microbox stop --all` destroys every running box immediately. A box of another `microbox` with another runtime home, which it cannot destroy, is reported as not stopped and stays recorded. | L1: `lifecycle`, `private_copies` (two runtime homes and one state directory, records of an older version); L2: a running box and one that is just ending (`binary_l2`) |
-| INV-42 | On start, the CLI cleans up leftovers of earlier runs (VMs, worktrees, secret residue). | L2 |
+| INV-42 | On start, the CLI cleans up leftovers of earlier runs (VMs, workspace checkouts, secret residue). | L2 |
 
 ## Events
 

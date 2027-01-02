@@ -312,6 +312,10 @@ pub struct RunOutcome {
     /// The validated patch, `<events_dir>/<run_id>.patch`. `None` for an empty diff and for
     /// every run that did not succeed.
     pub patch_file: Option<PathBuf>,
+    /// What a person should know although it does not change the status, such as a git filter
+    /// that was not run. Texts may name files of the repository: show them through a
+    /// [`Screen`](crate::Screen).
+    pub warnings: Vec<String>,
 }
 
 impl RunOutcome {

@@ -252,7 +252,6 @@ export PATH="$HOME/.local/bin:$PATH"
 use_microbox
 echo "What it left:"
 everything | comm -13 /tmp/before - | tee /tmp/left
-grep -qx "$HOME/project/.git/microbox-worktrees.lock" /tmp/left
 rm /tmp/left
 # Only a run that had its image, or that was killed, leaves these.
 mkdir -p ~/.microbox/cache/x ~/.microbox/01234567/x /tmp/microbox-worktrees/x ~/.sigstore/x
@@ -260,12 +259,10 @@ echo "Removing it:"
 cat /test/remove
 sh -eu /test/remove
 everything > /tmp/after
-# What the document says that stays: the events of the runs, in the project, and the empty lock
-# file in its git directory. And directories that belong to no program, and that were not there
+# What the document says that stays: the events of the runs, in the project. And directories that belong to no program, and that were not there
 # on this machine.
 comm -13 /tmp/before /tmp/after |
-  grep -v "^$HOME/project/.microbox-runs\(/[^/]*[.]jsonl\)\{0,1\}$" |
-  grep -vx "$HOME/project/.git/microbox-worktrees.lock" > /tmp/stays
+  grep -v "^$HOME/project/.microbox-runs\(/[^/]*[.]jsonl\)\{0,1\}$" > /tmp/stays
 printf '%s\n' ~/.local ~/.local/bin ~/.local/share ~/.local/state | sort | diff /tmp/stays -
 EOF
 

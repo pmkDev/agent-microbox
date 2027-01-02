@@ -19,7 +19,7 @@ mod result;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -247,6 +247,9 @@ pub fn claude(
         };
         (run(run_request, &runtime), progress.elapsed())
     });
+    for warning in &outcome.warnings {
+        screen.say(warning);
+    }
     let branch = result::review(&request, &outcome, effective.patch_bytes, elapsed, screen);
     Ok(ClaudeReport { outcome, branch })
 }
@@ -336,6 +339,50 @@ fn what_it_works_on(request: &ClaudeRequest, commit: &str) -> Result<String, Cla
     ))
 }
 
+/// `git status` reads a file that looks changed through its clean filter. Takes away each filter
+/// that a config of the repository defines, so that none of them is started (#152). Those of the
+/// user's own and the system's config stay.
+fn without_repository_filters(command: &mut Command, repo: &Path) -> Result<(), WorkspaceError> {
+    let out = git(
+        repo,
+        &[
+            "config",
+            "-z",
+            "--show-scope",
+            "--name-only",
+            "--get-regexp",
+            r"^filter\..*\.(clean|smudge|process|required)$",
+        ],
+    )?;
+    // 1: there is none.
+    if out.status.code() == Some(1) {
+        return Ok(());
+    }
+    // `<scope>` NUL `<key>` NUL, for each.
+    let listed = out.stdout.clone();
+    check(out, "config --get-regexp")?;
+    let fields: Vec<&[u8]> = listed.split(|&b| b == 0).collect();
+    let mut count = 0;
+    for setting in fields.as_chunks::<2>().0 {
+        let [scope, key] = *setting;
+        if scope != b"local" && scope != b"worktree" {
+            continue;
+        }
+        let value = if key.ends_with(b".required") {
+            "false"
+        } else {
+            ""
+        };
+        // In the environment, not with `-c`, which could not take a name with a `=`.
+        command
+            .env(format!("GIT_CONFIG_KEY_{count}"), OsStr::from_bytes(key))
+            .env(format!("GIT_CONFIG_VALUE_{count}"), value);
+        count += 1;
+    }
+    command.env("GIT_CONFIG_COUNT", count.to_string());
+    Ok(())
+}
+
 /// How many entries `git status` has: changed, staged, deleted and new files that are not ignored.
 /// The directories that runs write their results to do not count: this run's, and the default one
 /// of runs from other folders of the repository.
@@ -348,7 +395,9 @@ fn uncommitted(repo: &Path, events_dir: &Path) -> Result<usize, WorkspaceError> 
     let top = top.stdout.strip_suffix(b"\n").unwrap_or(&top.stdout);
     let top = Path::new(OsStr::from_bytes(top));
     let results = events_dir.canonicalize().ok();
-    let status = git_command(repo)
+    let mut git = git_command(repo);
+    without_repository_filters(&mut git, repo)?;
+    let status = git
         // Looking must not write to the index.
         .env("GIT_OPTIONAL_LOCKS", "0")
         .args(["status", "--porcelain=v1", "-z", "--no-renames"])

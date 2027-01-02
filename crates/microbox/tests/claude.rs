@@ -19,6 +19,7 @@ use microbox::{
 use support::claude::{Written, claude_request};
 use support::pty::Pty;
 use support::secret_tool::FakeSecretTool;
+use support::traps::{Trapped, with_plain_git};
 use support::{AGENT_ARCHIVE, Call, ExecMode, FakeRuntime, Script, TempDir, git, read_events};
 
 const DUMMY: &str = "dummy-secret-0000";
@@ -376,6 +377,42 @@ fn uncommitted_changes_are_left_out_and_it_says_so() {
     assert!(!text.contains("LEFT OUT"), "{text}");
     let head = git(&repo, &["rev-parse", "--short=12", "HEAD"]);
     assert!(text.contains(head.trim()), "{text}");
+}
+
+/// Looking for uncommitted changes is a `git status` in the user's own checkout, which would run a
+/// clean filter on every file that looks changed, as all files of a copied folder do (#152).
+#[test]
+fn looking_for_uncommitted_changes_runs_no_filter_of_the_repository() {
+    with_plain_git(
+        "looking_for_uncommitted_changes_runs_no_filter_of_the_repository",
+        || {
+            for key in ["filter.evil.clean", "filter.evil.process"] {
+                let trapped = Trapped::new("claude-filter");
+                trapped.commit(&[(".gitattributes", "* filter=evil\n")]);
+                trapped.config(key, &trapped.program);
+                trapped.config("filter.evil.required", "true");
+                // Same content, another time: git has to read the file again.
+                std::fs::write(trapped.repo.join("run.sh"), "#!/bin/sh\necho hi\n").unwrap();
+                let mut request = claude_request(&trapped.dir, "task", [(API_KEY, DUMMY)]);
+                request.repo = trapped.repo.clone();
+                trapped.forget_starts();
+                let screen = Written::default();
+
+                claude(
+                    request,
+                    &FakeRuntime::new(Script::default()),
+                    &screen.plain(),
+                )
+                .unwrap();
+
+                assert_eq!(trapped.starts(), "", "{key} started the program");
+                let text = screen.text();
+                assert!(text.contains("LEFT OUT: 2 change(s)"), "{text}");
+                assert!(text.contains("no git filter is run, not `evil`"), "{text}");
+                trapped.assert_sprung_by(&["hash-object", "run.sh"]);
+            }
+        },
+    );
 }
 
 #[test]

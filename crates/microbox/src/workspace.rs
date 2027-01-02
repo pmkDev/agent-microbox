@@ -1,14 +1,12 @@
-//! The workspace: a clean worktree of the base commit, streamed into the box as a tar archive
-//! (ADR-0009, INV-30), and the trusted path that applies a validated patch in a separate clean
-//! checkout with hooks disabled (INV-33).
+//! The workspace: the files of the base commit in a directory of their own, streamed into the box
+//! as a tar archive (ADR-0009, INV-30), and the trusted path that applies a validated patch in a
+//! separate clean checkout (INV-33).
 //!
 //! Git is driven through its CLI (no git library in the TCB). Every invocation disables hooks
 //! and fsmonitor and ignores environment variables that would redirect git to another
-//! repository.
-//!
-//! `git worktree` commands in one repository can collide, so runs take turns with them (see
-//! [`Turn`]). Only the bookkeeping in `.git/worktrees` is done in turn; files are
-//! checked out and deleted outside the lock.
+//! repository. Git checks files out only in a git directory made here, which borrows the
+//! repository's objects and has none of its config: what a config names (filters, hooks) is
+//! never started, and nothing is registered in the repository.
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
@@ -18,10 +16,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
 
+use crate::clean_checkout::{init_own, without_config};
 use crate::patch::ValidatedPatch;
-use crate::shared_lock::lock_within;
 use crate::tar::{BLOCK, Entry, EntryKind, header_for, padding};
 
 /// A failure while preparing, archiving, removing or applying to a checkout.
@@ -68,7 +65,16 @@ impl CommitId {
     }
 }
 
-/// A clean worktree of the base commit on the host. Removed by [`Workspace::remove`], or on
+/// A filter that the base commit's `.gitattributes` switch on, and that was not run.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Filtered {
+    /// Their names, such as `lfs`, sorted.
+    pub(crate) filters: Vec<String>,
+    /// The files they are switched on for, sorted.
+    pub(crate) paths: Vec<String>,
+}
+
+/// A clean checkout of the base commit on the host. Removed by [`Workspace::remove`], or on
 /// drop as a fallback.
 #[derive(Debug)]
 pub struct Workspace {
@@ -79,17 +85,56 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    /// Resolves `base` in `repo` and checks it out as a new detached worktree at `path`, which
-    /// must not exist. Only tracked files of the commit end up there.
+    /// Resolves `base` in `repo` and checks it out at `path`, which must not exist. Only tracked
+    /// files of the commit end up there, as git stores them and the commit's `.gitattributes`
+    /// shape their line ends: no filter of any git config runs.
     pub fn create(repo: &Path, base: &str, path: &Path) -> Result<Self, WorkspaceError> {
         let base = resolve_base(repo, base)?;
-        add_worktree(repo, &base, path)?;
+        check_out(repo, &base, path)?;
         Ok(Self {
             repo: repo.to_path_buf(),
             path: path.to_path_buf(),
             base,
             removed: false,
         })
+    }
+
+    /// The files that would go through a filter in a checkout of the user's own. Their content
+    /// here is what git stores, such as the pointer file of Git LFS.
+    pub(crate) fn filtered(&self) -> Result<Filtered, WorkspaceError> {
+        let listed = own_git(&self.path)
+            // `-t` marks with `S` what a sparse checkout left out.
+            .args(["ls-files", "-z", "-t"])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(io_err("run git"))?;
+        let mut attributes = own_git(&self.path);
+        attributes.args(["check-attr", "--cached", "--stdin", "-z", "filter"]);
+        let mut paths = Vec::new();
+        // `<tag> <path>` NUL, for each file.
+        for entry in listed.stdout.split_inclusive(|&b| b == 0) {
+            if !entry.starts_with(b"S ") {
+                paths.extend_from_slice(entry.get(2..).unwrap_or_default());
+            }
+        }
+        check(listed, "ls-files")?;
+        let out = output_with_stdin(attributes, &paths)?;
+        // `<path>` NUL `filter` NUL `<value>` NUL, for each path.
+        let fields: Vec<&[u8]> = out.stdout.split(|&b| b == 0).collect();
+        let mut filtered = Filtered::default();
+        for file in fields.as_chunks::<3>().0 {
+            let value = String::from_utf8_lossy(file[2]);
+            if !matches!(&*value, "unspecified" | "set" | "unset") {
+                filtered.filters.push(value.into_owned());
+                filtered
+                    .paths
+                    .push(String::from_utf8_lossy(file[0]).into_owned());
+            }
+        }
+        check(out, "check-attr")?;
+        filtered.filters.sort();
+        filtered.filters.dedup();
+        Ok(filtered)
     }
 
     pub fn base(&self) -> &CommitId {
@@ -100,12 +145,12 @@ impl Workspace {
         &self.path
     }
 
-    /// The repository of this worktree, see [`repository`].
+    /// The repository of this checkout, see [`repository`].
     pub(crate) fn repository(&self) -> Result<PathBuf, WorkspaceError> {
         repository(&self.repo)
     }
 
-    /// The directories the repository's files belong to, without links in their paths. The worktree
+    /// The directories the repository's files belong to, without links in their paths. The checkout
     /// has another name, but what a file is can depend on these (INV-24). There are two: the one of
     /// the checkout the repository is named by, which may be a linked worktree, and the one of the
     /// git directory that all worktrees share. In an ordinary repository both are the same.
@@ -116,7 +161,7 @@ impl Workspace {
         ])
     }
 
-    /// A tar stream of the worktree without its `.git` link: regular files, directories and
+    /// A tar stream of the checkout without its `.git`: regular files, directories and
     /// symlinks, owned by 0:0 with mtime 0, so no host user names or times reach the box.
     pub fn archive(&self) -> Result<WorkspaceArchive, WorkspaceError> {
         let mut entries = Vec::new();
@@ -131,34 +176,31 @@ impl Workspace {
         })
     }
 
-    /// Removes the worktree directory and unregisters it from the repository.
+    /// Removes the checkout.
     pub fn remove(mut self) -> Result<(), WorkspaceError> {
         self.removed = true;
-        remove_worktree(&self.repo, &self.path)
+        remove_checkout(&self.path)
     }
 }
 
 impl Drop for Workspace {
     fn drop(&mut self) {
         if !self.removed {
-            let _ = remove_worktree(&self.repo, &self.path);
+            let _ = remove_checkout(&self.path);
         }
     }
 }
 
-/// The lock file a run holds while its worktree `<worktrees_dir>/<run_id>` exists.
+/// The lock file a run holds while its checkout `<worktrees_dir>/<run_id>` exists.
 pub(crate) fn worktree_lock(worktrees_dir: &Path, run_id: &str) -> PathBuf {
     worktrees_dir.join(format!("{run_id}.lock"))
 }
 
-/// Removes the worktrees of runs that ended without removing them (a killed CLI): every
-/// `<worktrees_dir>/<run_id>` whose lock no live run holds, and lock files without a worktree.
-/// Entries not named like a run id are never touched. The removed worktrees are unregistered
-/// from `repo`; a leftover of another repository is removed from disk and stays registered
-/// there until git prunes it. Returns the removed worktree paths.
+/// Removes the checkouts of runs that ended without removing them (a killed CLI): every
+/// `<worktrees_dir>/<run_id>` whose lock no live run holds, and lock files without a checkout.
+/// Entries not named like a run id are never touched. Returns the removed paths.
 pub(crate) fn remove_abandoned_worktrees(
     worktrees_dir: &Path,
-    repo: &Path,
 ) -> Result<Vec<PathBuf>, WorkspaceError> {
     let entries = match std::fs::read_dir(worktrees_dir) {
         Ok(entries) => entries,
@@ -179,14 +221,14 @@ pub(crate) fn remove_abandoned_worktrees(
     for id in run_ids {
         let Some(lock) =
             crate::owner_lock::OwnerLock::claim_abandoned(&worktree_lock(worktrees_dir, &id))
-                .map_err(io_err("claim a leftover worktree"))?
+                .map_err(io_err("claim a leftover checkout"))?
         else {
             continue;
         };
         let path = worktrees_dir.join(&id);
         match path.symlink_metadata() {
             Ok(meta) if meta.is_dir() => {
-                remove_worktree(repo, &path)?;
+                remove_checkout(&path)?;
                 removed.push(path);
             }
             // Never follow anything else; git is not asked about it either.
@@ -201,24 +243,25 @@ pub(crate) fn remove_abandoned_worktrees(
     Ok(removed)
 }
 
-/// Applies `patch` in a new clean checkout of `base` at `dest` (which must not exist), with git
-/// hooks disabled, and stages the result for review. Never touches the directory the box saw.
-/// On failure nothing is left at `dest`.
+/// Applies `patch` in a new clean checkout of `base` at `dest` (which must not exist) and stages
+/// the result for review. Never touches the directory the box saw, and starts nothing that the
+/// repository's config names. `dest` is a git directory of its own that borrows the repository's
+/// objects, not a worktree of it. On failure nothing is left at `dest`.
 pub fn apply_in_clean_checkout(
     repo: &Path,
     base: &CommitId,
     patch: &ValidatedPatch,
     dest: &Path,
 ) -> Result<(), WorkspaceError> {
-    add_worktree(repo, base, dest)?;
+    check_out(repo, base, dest)?;
     if patch.is_empty() {
         return Ok(());
     }
-    let mut apply = git_command(dest);
+    let mut apply = own_git(dest);
     apply.args(["apply", "--index", "--whitespace=nowarn", "-"]);
     let applied = output_with_stdin(apply, patch.as_bytes()).and_then(|out| check(out, "apply"));
     if let Err(e) = applied {
-        let _ = remove_worktree(repo, dest);
+        let _ = remove_checkout(dest);
         return Err(e);
     }
     Ok(())
@@ -250,109 +293,120 @@ pub(crate) fn resolve_base(repo: &Path, base: &str) -> Result<CommitId, Workspac
     CommitId::parse(String::from_utf8_lossy(&out.stdout).trim()).ok_or_else(unknown)
 }
 
-fn add_worktree(repo: &Path, base: &CommitId, path: &Path) -> Result<(), WorkspaceError> {
+/// Git in a checkout that [`check_out`] made. Both directories are named, so that git never
+/// looks for another repository further up, and no config but its own counts.
+fn own_git(path: &Path) -> Command {
+    let mut git = git_command(path);
+    without_config(&mut git);
+    git.args(["--git-dir=.git", "--work-tree=."]);
+    git
+}
+
+/// Makes `path`, which must not exist, a repository of its own that borrows the objects of `repo`
+/// and checks `base` out there. What git writes in it stays in it.
+fn check_out(repo: &Path, base: &CommitId, path: &Path) -> Result<(), WorkspaceError> {
     if path.symlink_metadata().is_ok() {
         return Err(WorkspaceError::TargetExists(path.to_path_buf()));
     }
+    let objects = repository(repo)?.join("objects");
+    let sparse = SparseCheckout::of(repo)?;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(io_err("create worktree parent"))?;
+        std::fs::create_dir_all(parent).map_err(io_err("create the checkout's parent"))?;
     }
-    {
-        let common_dir = common_dir(repo)?;
-        let turn = Turn::wait_for(&common_dir);
-        if turn.has_lock() {
-            remove_half_written_entries(&common_dir.join("worktrees"));
-        }
-        let out = git(
-            repo,
-            &[
-                OsStr::new("worktree"),
-                OsStr::new("add"),
-                OsStr::new("--no-checkout"),
-                OsStr::new("--detach"),
-                OsStr::new("--quiet"),
-                path.as_os_str(),
-                OsStr::new(base.as_str()),
-            ],
-        )?;
-        turn.check(out, "worktree add")?;
+    std::fs::create_dir(path).map_err(io_err("create the checkout"))?;
+    let filled = fill(&objects, sparse.as_ref(), base, path);
+    if filled.is_err() {
+        let _ = remove_checkout(path);
     }
-    // What `git worktree add` runs itself without `--no-checkout`. It can take long in a large
-    // repository and touches only this worktree, so other runs need not wait for it.
-    let checked_out = git(
-        path,
-        &[
-            // Named, not discovered: git must never reset a repository further up.
-            "--git-dir=.git",
-            "--work-tree=.",
-            "reset",
-            "--hard",
-            "--quiet",
-            "--no-recurse-submodules",
-        ],
+    filled
+}
+
+/// The steps of [`check_out`] that are undone when one fails.
+fn fill(
+    objects: &Path,
+    sparse: Option<&SparseCheckout>,
+    base: &CommitId,
+    path: &Path,
+) -> Result<(), WorkspaceError> {
+    init_own(path, base, &[])?;
+    let info = path.join(".git/objects/info");
+    let mut alternates = objects.as_os_str().as_bytes().to_vec();
+    // A line of that file is one path.
+    if alternates.contains(&b'\n') {
+        return Err(WorkspaceError::Git {
+            action: "checkout",
+            message: "the repository's path has a line break".to_owned(),
+        });
+    }
+    alternates.push(b'\n');
+    std::fs::create_dir_all(&info)
+        .and_then(|()| std::fs::write(info.join("alternates"), alternates))
+        .map_err(io_err("borrow the repository's objects"))?;
+    let run = |args: &[&str], action| {
+        let out = own_git(path)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(io_err("run git"))?;
+        check(out, action)
+    };
+    if let Some(sparse) = sparse {
+        let info = path.join(".git/info");
+        std::fs::create_dir_all(&info)
+            .and_then(|()| std::fs::write(info.join("sparse-checkout"), &sparse.patterns))
+            .map_err(io_err("take over the sparse checkout"))?;
+        run(&["config", "core.sparseCheckout", "true"], "config")?;
+        let cone = if sparse.cone { "true" } else { "false" };
+        run(&["config", "core.sparseCheckoutCone", cone], "config")?;
+    }
+    run(
+        &["update-ref", "--no-deref", "HEAD", base.as_str()],
+        "update-ref",
+    )?;
+    run(
+        &["reset", "--hard", "--quiet", "--no-recurse-submodules"],
+        "checkout",
     )
-    .and_then(|out| check(out, "worktree checkout"));
-    if checked_out.is_err() {
-        let _ = remove_worktree(repo, path);
-    }
-    checked_out
 }
 
-/// Deletes the worktree directory, then lets git unregister what is gone.
-fn remove_worktree(repo: &Path, path: &Path) -> Result<(), WorkspaceError> {
-    if path.symlink_metadata().is_ok() {
-        std::fs::remove_dir_all(path).map_err(io_err("remove worktree directory"))?;
-    }
-    let turn = Turn::wait_for(&common_dir(repo)?);
-    git(repo, &["worktree", "prune"]).and_then(|out| turn.check(out, "worktree prune"))
+/// Which files the user's checkout has, when it does not have all of them. Patterns name no
+/// program, so they are taken over: the box gets no file that the checkout leaves out.
+struct SparseCheckout {
+    patterns: Vec<u8>,
+    cone: bool,
 }
 
-/// The lock file in the repository's git directory. It stays there: removing it would let two
-/// runs lock two different files.
-const WORKTREES_LOCK: &str = "microbox-worktrees.lock";
-
-/// How long a run waits for its turn. A turn takes milliseconds, so whoever needs longer hangs.
-const WORKTREES_LOCK_WAIT: Duration = Duration::from_secs(10);
-
-/// One run's turn at the `git worktree` commands of a repository. Other runs, in this or
-/// another process, wait until it is dropped.
-///
-/// Without turns, `add` fails on an entry of `.git/worktrees` that another `add` has half
-/// written, and on the directory itself when another run's last entry, and the directory with
-/// it, is deleted at that moment.
-///
-/// The lock only prevents such collisions, so it never costs a run its result: a run that
-/// cannot get it goes on without it, and at worst git reports a collision. The kernel drops the
-/// lock when its holder dies. Git itself does not know the lock and never waits for it.
-struct Turn {
-    /// The locked file, or why this run goes on without the lock.
-    lock: Result<File, String>,
-}
-
-impl Turn {
-    /// Waits at most [`WORKTREES_LOCK_WAIT`] for the lock of the repository with `common_dir`.
-    fn wait_for(common_dir: &Path) -> Self {
-        let path = common_dir.join(WORKTREES_LOCK);
-        Self {
-            lock: lock_within(&path, WORKTREES_LOCK_WAIT)
-                .map_err(|e| format!("without the lock {}: {e}", path.display())),
+impl SparseCheckout {
+    fn of(repo: &Path) -> Result<Option<Self>, WorkspaceError> {
+        let on = |name| {
+            let out = git(repo, &["config", "--type=bool", "--get", name])?;
+            Ok::<_, WorkspaceError>(out.stdout.starts_with(b"true"))
+        };
+        if !on("core.sparseCheckout")? {
+            return Ok(None);
+        }
+        let out = git(repo, &["rev-parse", "--git-path", "info/sparse-checkout"])?;
+        let file = out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout);
+        // Relative to `repo`, or absolute.
+        let file = repo.join(OsStr::from_bytes(file));
+        check(out, "rev-parse --git-path")?;
+        match std::fs::read(file) {
+            Ok(patterns) => Ok(Some(Self {
+                patterns,
+                cone: on("core.sparseCheckoutCone")?,
+            })),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_err("read the sparse checkout")(e)),
         }
     }
+}
 
-    fn has_lock(&self) -> bool {
-        self.lock.is_ok()
+/// Removes a checkout. Its links are removed, not what they lead to.
+fn remove_checkout(path: &Path) -> Result<(), WorkspaceError> {
+    if path.symlink_metadata().is_ok() {
+        std::fs::remove_dir_all(path).map_err(io_err("remove the checkout"))?;
     }
-
-    /// Like [`check`]; the error also says if this run had to go on without the lock.
-    fn check(&self, out: Output, action: &'static str) -> Result<(), WorkspaceError> {
-        check(out, action).map_err(|e| match (e, &self.lock) {
-            (WorkspaceError::Git { action, message }, Err(reason)) => WorkspaceError::Git {
-                action,
-                message: format!("{message} ({reason})"),
-            },
-            (e, _) => e,
-        })
-    }
+    Ok(())
 }
 
 /// The directory whose files are tracked by the repository at `path`, a checkout or a git
@@ -392,28 +446,6 @@ pub(crate) fn repository(repo: &Path) -> Result<PathBuf, WorkspaceError> {
         .map_err(io_err("resolve the repository's path"))
 }
 
-/// Removes the entries of runs that were killed together with their `git worktree add` before
-/// it had filled `commondir`. Every later `add` would fail on such an entry, and `prune` keeps
-/// it, because git marks an unfinished entry as locked. Call with the lock held, so that the
-/// entry of a live run is never half written. Entries not named like a run id are not ours and
-/// stay. An entry that cannot be removed stays too; `add` then names it in its error.
-fn remove_half_written_entries(entries: &Path) {
-    let Ok(entries) = std::fs::read_dir(entries) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let ours = entry
-            .file_name()
-            .to_str()
-            .is_some_and(crate::events::RunId::is_well_formed);
-        let half_written =
-            || std::fs::metadata(entry.path().join("commondir")).is_ok_and(|file| file.len() == 0);
-        if ours && half_written() {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
-}
-
 /// Variables that would point git at another repository, index or object store.
 const REDIRECTING_ENV: [&str; 7] = [
     "GIT_DIR",
@@ -425,6 +457,14 @@ const REDIRECTING_ENV: [&str; 7] = [
     "GIT_NAMESPACE",
 ];
 
+/// A partial clone fetches a missing object by itself, with a program that its config can name.
+/// No git here may reach anything: since git 2.45 it does not try, and no version may use any
+/// protocol.
+pub(crate) fn no_transport(git: &mut Command) {
+    git.env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "");
+}
+
 pub(crate) fn git_command(dir: &Path) -> Command {
     // No inherited environment: a secret in the CLI's environment never reaches git.
     let mut cmd = crate::child_env::command("git");
@@ -434,6 +474,7 @@ pub(crate) fn git_command(dir: &Path) -> Command {
         "-c",
         "core.fsmonitor=false",
     ]);
+    no_transport(&mut cmd);
     for var in REDIRECTING_ENV {
         cmd.env_remove(var);
     }
@@ -456,11 +497,21 @@ pub(crate) fn output_with_stdin(mut git: Command, input: &[u8]) -> Result<Output
         .stderr(Stdio::piped())
         .spawn()
         .map_err(io_err("run git"))?;
-    let written = match child.stdin.take() {
-        Some(mut stdin) => stdin.write_all(input),
-        None => Ok(()),
-    };
-    let out = child.wait_with_output().map_err(io_err("run git"))?;
+    let stdin = child.stdin.take();
+    // Written while the output is read: git answers before it has read everything, and with
+    // enough of both, each side would wait for the other to take from a full pipe.
+    let (written, out) = std::thread::scope(|threads| {
+        let writing = threads.spawn(move || match stdin {
+            Some(mut stdin) => stdin.write_all(input),
+            None => Ok(()),
+        });
+        let out = child.wait_with_output();
+        let written = writing
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("writing to git panicked")));
+        (written, out)
+    });
+    let out = out.map_err(io_err("run git"))?;
     written.map_err(io_err("write to git"))?;
     Ok(out)
 }
@@ -477,7 +528,7 @@ pub(crate) fn check(out: Output, action: &'static str) -> Result<(), WorkspaceEr
 }
 
 /// Walks `root/rel` without following symlinks, sorted for a reproducible archive. Skips the
-/// worktree's top-level `.git` link.
+/// checkout's top-level `.git`.
 fn collect_entries(root: &Path, rel: &Path, out: &mut Vec<Entry>) -> Result<(), WorkspaceError> {
     let mut children: Vec<_> = std::fs::read_dir(root.join(rel))
         .map_err(io_err("read workspace"))?

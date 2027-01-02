@@ -87,27 +87,16 @@ impl CleanCheckout {
     }
 
     fn init(&self, refs: RefFormat) -> Result<(), WorkspaceError> {
-        let objects = match self.base.as_str().len() {
-            64 => "--object-format=sha256",
-            _ => "--object-format=sha1",
-        };
-        // No template: it could bring hooks and a config. The branch only fills `HEAD`, which
-        // nothing here uses.
-        let mut args = vec!["init", "--quiet", "--bare", "--template=", objects];
-        args.push("--initial-branch=none");
+        // The branch only fills `HEAD`, which nothing here uses.
+        let mut args = vec!["--bare"];
         args.extend(refs.init_option());
-        args.push(".");
-        self.git(&args).and_then(|out| check(out, "init"))
+        init_own(&self.path, &self.base, &args)
     }
 
     /// Replaces the empty objects and references with links to the repository's.
     fn link(&self, common_dir: &Path, refs: RefFormat) -> io::Result<()> {
         for name in std::iter::once("objects").chain(refs.names().iter().copied()) {
-            let own = self.path.join(name);
-            match std::fs::remove_dir_all(&own) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => symlink(common_dir.join(name), &own)?,
-            }
+            link_into(&self.path, common_dir, name)?;
         }
         Ok(())
     }
@@ -188,14 +177,9 @@ impl CleanCheckout {
     /// but the one written here.
     fn command(&self) -> Command {
         let mut cmd = git_command(&self.path);
-        cmd.env_remove("HOME")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_ATTR_NOSYSTEM", "1")
-            // Replacement references could swap the base commit for another one.
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            // The validator knows `.git` as Linux and Windows read it, git also as macOS does.
-            .args(["-c", "core.protectHFS=true", "-c", "core.protectNTFS=true"])
+        without_config(&mut cmd);
+        // The validator knows `.git` as Linux and Windows read it, git also as macOS does.
+        cmd.args(["-c", "core.protectHFS=true", "-c", "core.protectNTFS=true"])
             .arg("--git-dir=.");
         cmd
     }
@@ -216,6 +200,52 @@ impl Drop for CleanCheckout {
         if let Some(lock) = self.lock.take() {
             let _ = lock.release();
         }
+    }
+}
+
+/// Keeps every git config and attributes file of the user and the system away from `git`, a
+/// command from [`git_command`] for a git directory made here.
+pub(crate) fn without_config(git: &mut Command) {
+    git.env_remove("HOME")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        // Replacement references could swap the base commit for another one.
+        .env("GIT_NO_REPLACE_OBJECTS", "1");
+}
+
+/// `git init` in `dir` for objects of the format of `base`, with `options`. Without a template,
+/// which could bring hooks and a config.
+pub(crate) fn init_own(
+    dir: &Path,
+    base: &CommitId,
+    options: &[&str],
+) -> Result<(), WorkspaceError> {
+    let objects = match base.as_str().len() {
+        64 => "--object-format=sha256",
+        _ => "--object-format=sha1",
+    };
+    let mut init = git_command(dir);
+    without_config(&mut init);
+    init.args([
+        "init",
+        "--quiet",
+        "--template=",
+        objects,
+        "--initial-branch=none",
+    ])
+    .args(options)
+    .arg(".")
+    .stdin(Stdio::null());
+    check(init.output().map_err(io_err("run git"))?, "init")
+}
+
+/// Replaces `<git_dir>/<name>` with a link to `<common_dir>/<name>`.
+fn link_into(git_dir: &Path, common_dir: &Path, name: &str) -> io::Result<()> {
+    let own = git_dir.join(name);
+    match std::fs::remove_dir_all(&own) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => symlink(common_dir.join(name), &own),
     }
 }
 

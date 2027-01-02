@@ -57,7 +57,9 @@ pub(super) fn read_file(
 
 /// Runs git in the base repository and returns stdout as UTF-8.
 fn git(base: &BaseCommit, args: &[&str]) -> Result<String, String> {
-    let output = crate::child_env::command("git")
+    let mut git = crate::child_env::command("git");
+    crate::workspace::no_transport(&mut git);
+    let output = git
         .arg("-C")
         .arg(&base.repo)
         .args(args)
