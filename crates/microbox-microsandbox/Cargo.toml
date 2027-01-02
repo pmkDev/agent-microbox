@@ -27,6 +27,9 @@ microsandbox = { version = "=0.8.7", default-features = false, features = ["loca
 microsandbox-image = "=0.8.7"
 oci-client = { version = "0.18.0", default-features = false }
 reqwest = { version = "0.13.5", default-features = false }
+# The limit of open files that the runtime inherits, which the standard library cannot change
+# without `unsafe`. Already in the tree through `microbox`, same version: no new crate.
+rustix = { version = "1.1.6", default-features = false, features = ["process", "std"] }
 # The SDK is async; the adapter drives it from the synchronous `SandboxRuntime` interface.
 # Already in the tree through the SDK.
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "sync", "macros", "time"] }

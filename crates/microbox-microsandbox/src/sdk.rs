@@ -33,6 +33,7 @@ use microsandbox::{
 };
 use microsandbox_image::ImageError;
 use oci_client::errors::OciDistributionError;
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use tokio::sync::watch;
 
 use crate::guest::{
@@ -662,7 +663,30 @@ async fn create(
             s
         });
     }
+    raise_open_files_limit();
     builder.create().await.map_err(creation_failed)
+}
+
+/// Raises this process's limit of open files as far as the runtime would raise its own, which it
+/// inherits from here.
+///
+/// microsandbox 0.8.7 raises it before its log goes to `runtime.log`, and says so on the stderr it
+/// shares with microbox. That line is a debug one, and the events need this log level
+/// ([`RUNTIME_LOG_LEVEL`]). With nothing left to raise it says nothing, and its errors still reach
+/// the user. Without success here, the line is all that is different.
+fn raise_open_files_limit() {
+    /// The runtime's own target.
+    const TARGET: u64 = 1_048_576;
+    let limit = getrlimit(Resource::Nofile);
+    // `None` is no limit.
+    let want = limit.maximum.map_or(TARGET, |most| most.min(TARGET));
+    if limit.current.is_some_and(|now| now < want) {
+        let raised = Rlimit {
+            current: Some(want),
+            ..limit
+        };
+        let _ = setrlimit(Resource::Nofile, raised);
+    }
 }
 
 impl SandboxRuntime for MicrosandboxRuntime {
