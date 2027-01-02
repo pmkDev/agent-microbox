@@ -24,7 +24,7 @@ use support::claude::{Written, claude_request};
 use support::demo_box::{Behaviour, FakeBox, Net};
 use support::pty::Pty;
 use support::secret_tool::FakeSecretTool;
-use support::{Call, FakeRuntime, Script, TempDir};
+use support::{Call, FakeRuntime, Script, TempDir, git};
 
 const DUMMY: &str = "dummy-secret-0000";
 const API_KEY: &str = "ANTHROPIC_API_KEY";
@@ -1350,6 +1350,27 @@ fn outside_of_a_project_the_first_run_is_a_command_to_type() {
         pty.answer(DEMO, "\n");
     });
     assert_eq!(code, ExitCode::Success);
+    assert!(
+        text.contains("microbox claude \"Fix the failing test\""),
+        "{text}"
+    );
+    assert!(!runtime.claude.started());
+}
+
+#[test]
+fn in_a_repository_without_a_commit_it_says_why_it_asks_for_no_task() {
+    let machine = FakeMachine::ready();
+    let runtime = DemoThenClaude::new(Behaviour::default());
+    let empty = machine.dir.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    git(&empty, &["init", "-q"]);
+    let mut request = request_on(&machine, &runtime);
+    request.claude.repo = empty;
+    let (code, text) = sit_at(&mut request, |pty| {
+        pty.answer(DEMO, "\n");
+    });
+    assert_eq!(code, ExitCode::Success);
+    assert!(text.contains("this repository has no commit yet"), "{text}");
     assert!(
         text.contains("microbox claude \"Fix the failing test\""),
         "{text}"
