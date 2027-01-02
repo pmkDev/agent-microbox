@@ -358,3 +358,35 @@ fn the_next_run_unregisters_a_worktree_whose_removal_was_cut_short() {
     assert_eq!(worktree_count(&repo), 1);
     assert!(!worktrees.join(format!("{dead}.lock")).exists());
 }
+
+/// A run that was killed inside `git worktree add` leaves an entry on which every `git worktree`
+/// command fails. The next run removes it, with the directory there or already gone (#157).
+#[test]
+fn the_next_run_removes_a_leftover_whose_entry_is_half_written() {
+    for directory_left in [false, true] {
+        let dir = TempDir::new("rw-half-written");
+        let request = request(&dir, kvm_present(&dir));
+        let repo = request.workspace.base.repo.clone();
+        let worktrees = dir.path().join("worktrees");
+        std::fs::create_dir(&worktrees).unwrap();
+        let dead = "20261228T120000Z-0123456789abcdef";
+        let path = worktrees.join(dead);
+        git(
+            &repo,
+            &["worktree", "add", "-q", "--detach", path.to_str().unwrap()],
+        );
+        let entry = repo.join(".git/worktrees").join(dead);
+        std::fs::write(entry.join("commondir"), "").unwrap();
+        std::fs::write(entry.join("locked"), "initializing").unwrap();
+        if !directory_left {
+            std::fs::remove_dir_all(&path).unwrap();
+        }
+        std::fs::write(worktrees.join(format!("{dead}.lock")), "").unwrap();
+
+        let outcome = run(request, &FakeRuntime::new(Script::default()));
+
+        assert_eq!(outcome.status, RunStatus::Succeeded, "{directory_left}");
+        assert_eq!(worktree_count(&repo), 1, "{directory_left}");
+        assert!(!path.exists(), "{directory_left}");
+    }
+}
