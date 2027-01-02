@@ -226,6 +226,8 @@ pub(crate) fn remove_abandoned_worktrees(
                 std::fs::remove_file(&path).map_err(io_err("remove a leftover entry"))?;
                 removed.push(path);
             }
+            // The run was killed after it deleted the directory: its entry may be left.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => remove_worktree(repo, &path)?,
             Err(_) => {}
         }
         lock.release().map_err(io_err("remove a leftover lock"))?;
