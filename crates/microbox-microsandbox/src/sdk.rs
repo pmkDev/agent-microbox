@@ -988,7 +988,13 @@ fn may_be_ending(error: &MicrosandboxError) -> bool {
     match error {
         // `Runtime` is the SDK's general error, so its text has to tell. `binary_l2` fails when a
         // new version words it differently.
-        MicrosandboxError::Runtime(reason) => reason.contains("cannot prove runtime ownership"),
+        MicrosandboxError::Runtime(reason) => [
+            "cannot prove runtime ownership",
+            "has not finished releasing resources after kill",
+            "runtime is still exiting",
+        ]
+        .iter()
+        .any(|sign| reason.contains(sign)),
         // A runtime that goes away resets a connection to its endpoint that it never accepted.
         MicrosandboxError::Io(e) => e.kind() == std::io::ErrorKind::ConnectionReset,
         _ => false,
@@ -1075,6 +1081,20 @@ mod ending_tests {
     #[test]
     fn a_box_whose_endpoint_resets_the_connection_may_be_ending() {
         assert!(may_be_ending(&io_error(io::ErrorKind::ConnectionReset)));
+    }
+
+    /// The runtime's own waits for a killed box can run out before the box is gone.
+    #[test]
+    fn a_box_that_outlasts_the_runtimes_own_wait_may_be_ending() {
+        for reason in [
+            r#"sandbox "x" runtime has not finished releasing resources after kill"#,
+            r#"sandbox "x" runtime is still exiting"#,
+        ] {
+            assert!(
+                may_be_ending(&MicrosandboxError::Runtime(reason.into())),
+                "{reason}"
+            );
+        }
     }
 
     #[test]
