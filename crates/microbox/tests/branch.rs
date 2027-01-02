@@ -1135,3 +1135,36 @@ fn what_a_killed_branch_command_leaves_is_removed_by_the_next_run_and_nothing_be
         branch(&dir, &repo, &outcome.run_id).unwrap();
     }
 }
+
+/// A link where the worktrees directory belongs could be anybody's, in a temporary directory
+/// that all users share (#157).
+#[test]
+fn a_worktrees_directory_that_is_a_link_is_not_used() {
+    let dir = TempDir::new("branch-linked-worktrees");
+    let (repo, outcome) = run_with_patch(&dir, MODIFY_LIB);
+    let worktrees = dir.path().join("worktrees");
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::remove_dir_all(&worktrees).unwrap();
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &worktrees).unwrap();
+
+    let refused = branch(&dir, &repo, &outcome.run_id);
+
+    let error = refused.unwrap_err().to_string();
+    assert!(error.contains("worktrees"), "{error}");
+    assert_eq!(microbox_branches(&repo), "");
+}
+
+#[test]
+fn the_worktrees_directory_is_closed_to_other_users() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = TempDir::new("branch-closed-worktrees");
+    let (repo, outcome) = run_with_patch(&dir, MODIFY_LIB);
+    let worktrees = dir.path().join("worktrees");
+    std::fs::set_permissions(&worktrees, std::fs::Permissions::from_mode(0o775)).unwrap();
+
+    branch(&dir, &repo, &outcome.run_id).unwrap();
+
+    let mode = worktrees.metadata().unwrap().mode();
+    assert_eq!(format!("{:o}", mode & 0o7777), "700");
+}
