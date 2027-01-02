@@ -333,3 +333,28 @@ fn a_run_does_not_use_a_link_as_its_worktrees_directory() {
     assert!(std::fs::read_dir(&elsewhere).unwrap().next().is_none());
     assert!(runtime.calls().is_empty(), "{:?}", runtime.calls());
 }
+
+/// A run that was killed between deleting its worktree and unregistering it leaves the lock file
+/// and the entry. The next run removes both (INV-42).
+#[test]
+fn the_next_run_unregisters_a_worktree_whose_removal_was_cut_short() {
+    let dir = TempDir::new("rw-cut-short");
+    let request = request(&dir, kvm_present(&dir));
+    let repo = request.workspace.base.repo.clone();
+    let worktrees = dir.path().join("worktrees");
+    std::fs::create_dir(&worktrees).unwrap();
+    let dead = "20261228T120000Z-0123456789abcdef";
+    let path = worktrees.join(dead);
+    git(
+        &repo,
+        &["worktree", "add", "-q", "--detach", path.to_str().unwrap()],
+    );
+    std::fs::remove_dir_all(&path).unwrap();
+    std::fs::write(worktrees.join(format!("{dead}.lock")), "").unwrap();
+
+    let outcome = run(request, &FakeRuntime::new(Script::default()));
+
+    assert_eq!(outcome.status, RunStatus::Succeeded);
+    assert_eq!(worktree_count(&repo), 1);
+    assert!(!worktrees.join(format!("{dead}.lock")).exists());
+}
