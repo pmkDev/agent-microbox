@@ -339,7 +339,12 @@ fn remove_worktree(repo: &Path, path: &Path) -> Result<(), WorkspaceError> {
     if path.symlink_metadata().is_ok() {
         std::fs::remove_dir_all(path).map_err(io_err("remove worktree directory"))?;
     }
-    let turn = Turn::wait_for(&common_dir(repo)?);
+    let common_dir = common_dir(repo)?;
+    let turn = Turn::wait_for(&common_dir);
+    // Git can neither list nor remove any worktree beside such an entry.
+    if turn.has_lock() {
+        remove_half_written_entries(&common_dir.join("worktrees"));
+    }
     // Twice `--force`: a `git worktree add` that was killed leaves its entry locked.
     let out = git(
         repo,
