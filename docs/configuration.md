@@ -759,9 +759,11 @@ Today it pins `node@22.24.0`, `python@3.13.18`, `rust@1.97.0` and `rust@1.100.1`
 
 - **Bring Playwright yourself**, and its language: `node@22.24.0` as a second toolchain, and Playwright's packages with the project's other [prepared packages](#prepared-packages).
 - **Python's Playwright** was not tried. It would need the driver of 1.66.1.
-- **Another Playwright version** fails at the launch of the browser, and the error says `microbox: this box has Chromium …, which only Playwright … drives`. Pin your project to that version.
+- **Another Playwright version** fails at the launch of the browser, and the error says `microbox: this box has Chromium …, which only Playwright … drives`. Pin your project to that version. A version that happens to drive the same build works too.
+- **Only pages that need no network, such as a server in the box.** Chromium does not read the box's trust store, so a page on a host that the policy opens fails with `ERR_CERT_AUTHORITY_INVALID`.
+- **`chromium.executablePath()` names a file that is not there:** it means the full Chromium, and only the headless shell is. A project that looks for it to decide whether it has a browser finds none.
 - **Headless only.** A headed browser, `channel: 'chromium'`, Firefox, WebKit and videos are not there.
-- **No sandbox of Chromium's own.** The box refuses the namespaces it needs, so it must be off; it is off in Playwright unless a project sets `chromiumSandbox: true`. What that means: [limits](limits.md#security-limits).
+- **No sandbox of Chromium's own.** It is off in Playwright unless a project sets `chromiumSandbox: true`, and in a box with a host service the sandbox cannot start at all. What that means: [limits](limits.md#security-limits).
 - **Fonts:** Liberation, which has the metrics of Arial, Times New Roman and Courier, and emoji. Text in other scripts, Chinese or Japanese for example, draws as empty boxes, and screenshots differ from those of a desktop.
 
 ## Agent bundles

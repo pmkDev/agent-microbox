@@ -66,6 +66,9 @@ for other in $(seq 1000 1999); do
     ln -s ../../../bin/microbox-wrong-playwright \
         "$directory/chrome-headless-shell-linux64/chrome-headless-shell"
     ln -s ../../../bin/microbox-wrong-playwright "$directory/chrome-linux/headless_shell"
+    # Up to 1.48, Playwright runs headless in the full Chromium.
+    mkdir -p "$browsers/chromium-$other/chrome-linux"
+    ln -s ../../../bin/microbox-wrong-playwright "$browsers/chromium-$other/chrome-linux/chrome"
 done
 
 bring_libraries "$home" "$home/lib" "$browsers/$shell" "$home/lib"

@@ -18,7 +18,8 @@ chrome-headless-shell --headless --no-sandbox --dump-dom file:///tmp/smoke/page.
     > /tmp/smoke/dom.html 2> /tmp/smoke/log || { cat /tmp/smoke/log >&2; exit 1; }
 grep -q text-has-a-width /tmp/smoke/dom.html
 # A Playwright of another version is told so, in words of ours.
-for other in "$PLAYWRIGHT_BROWSERS_PATH"/chromium_headless_shell-1259/*/*headless*shell; do
+for other in "$PLAYWRIGHT_BROWSERS_PATH"/chromium_headless_shell-1259/*/*headless*shell \
+    "$PLAYWRIGHT_BROWSERS_PATH"/chromium-1140/chrome-linux/chrome; do
     if "$other" 2> /tmp/smoke/other; then exit 1; fi
     grep -q 'which only Playwright' /tmp/smoke/other
 done

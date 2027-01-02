@@ -31,7 +31,7 @@ if [ "$name" = chromium ]; then
     jq --arg version "$version" --arg cpe "$cpe" '.packages += [{
         name: "chromium", SPDXID: "SPDXRef-Package-chromium-headless-shell",
         versionInfo: $version, downloadLocation: "NOASSERTION",
-        licenseConcluded: "NOASSERTION", licenseDeclared: "BSD-3-Clause",
+        filesAnalyzed: false, licenseConcluded: "NOASSERTION", licenseDeclared: "BSD-3-Clause",
         externalRefs: [{referenceCategory: "SECURITY", referenceType: "cpe23Type",
                         referenceLocator: $cpe}]}]' "$sbom" > "$work/sbom.json"
     cp "$work/sbom.json" "$sbom"
@@ -56,15 +56,16 @@ echo "$grype_sha256  $work/grype.tar.gz" | sha256sum --check --strict
 tar -xzf "$work/grype.tar.gz" -C "$work" grype
 "$work/grype" "docker:$image" --only-fixed --fail-on high
 if [ -n "$cpe" ]; then
-    # The scanner has to know Chromium's vulnerabilities at all, or no finding means nothing: an
-    # old version has to have some.
-    old="$("$work/grype" "cpe:2.3:a:google:chrome:100.0.0.0:*:*:*:*:*:*:*" --output json \
+    # The scanner has to know Chromium's vulnerabilities, recent ones too, or no finding means
+    # nothing: a version a few releases older has to have some.
+    older="$((${version%%.*} - 5)).0.0.0"
+    known="$("$work/grype" "cpe:2.3:a:google:chrome:$older:*:*:*:*:*:*:*" --output json \
         | jq '.matches | length')"
-    if [ "$old" -eq 0 ]; then
-        echo "the scanner knows no vulnerability of Chrome 100" >&2
+    if [ "$known" -eq 0 ]; then
+        echo "the scanner knows no vulnerability of Chrome $older" >&2
         exit 1
     fi
-    echo "the scanner knows $old vulnerabilities of Chrome 100"
+    echo "the scanner knows $known vulnerabilities of Chrome $older"
     # Without --only-fixed: the records for a CPE often do not say what fixes them.
     "$work/grype" "$cpe" --fail-on high
 fi
