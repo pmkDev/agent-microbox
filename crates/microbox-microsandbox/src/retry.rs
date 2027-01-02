@@ -75,9 +75,9 @@ pub(crate) fn start_with_retries<T>(
 /// Why one attempt to destroy a box failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DestroyError {
-    /// The runtime could not tell whether the box still runs. So it is while the box's process
-    /// is ending: its first thread is gone, but another one still holds the box's lock, or its
-    /// endpoint resets the connection.
+    /// The box may only be ending: the runtime cannot tell whether it still runs (its first
+    /// thread is gone, but another one holds the box's lock), its own wait for the killed box ran
+    /// out, or its endpoint reset the connection.
     MayBeEnding(RuntimeError),
     /// Anything else.
     Final(RuntimeError),
