@@ -229,11 +229,9 @@ pub fn of_type<'a>(events: &'a [serde_json::Value], kind: &str) -> Vec<&'a serde
     events.iter().filter(|e| e["type"] == kind).collect()
 }
 
-/// The CLI's workspace worktree of a run (`<temp>/microbox-worktrees/<run_id>`).
+/// The CLI's workspace worktree of a run (`<temp>/microbox-worktrees-<uid>/<run_id>`).
 pub fn worktree_of(summary: &serde_json::Value) -> PathBuf {
-    std::env::temp_dir()
-        .join("microbox-worktrees")
-        .join(summary["run_id"].as_str().unwrap())
+    microbox::default_worktrees_dir().join(summary["run_id"].as_str().unwrap())
 }
 
 /// Every box record in the state directory.

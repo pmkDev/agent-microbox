@@ -572,11 +572,14 @@ fn with_workspace(
     let _slot = Slot::acquire(&request.state_dir, contents.spec.limits.parallel_boxes)
         .map_err(|e| RunStatus::InternalError(e.to_string()))?;
     let ws = &request.workspace;
+    workspace::own_worktrees_dir(&ws.worktrees_dir).map_err(|e| {
+        RunStatus::InternalError(format!(
+            "cannot use the worktrees directory {}: {e}",
+            ws.worktrees_dir.display()
+        ))
+    })?;
     workspace::remove_abandoned_worktrees(&ws.worktrees_dir, &ws.base.repo).map_err(|e| {
         RunStatus::InternalError(format!("cannot remove a leftover workspace: {e}"))
-    })?;
-    std::fs::create_dir_all(&ws.worktrees_dir).map_err(|e| {
-        RunStatus::InternalError(format!("cannot create {}: {e}", ws.worktrees_dir.display()))
     })?;
     // Held while the worktree exists, so that no other run takes it for a leftover.
     let lock_path = workspace::worktree_lock(&ws.worktrees_dir, run_id.as_str());

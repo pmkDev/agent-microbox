@@ -255,7 +255,7 @@ everything | comm -13 /tmp/before - | tee /tmp/left
 grep -qx "$HOME/project/.git/microbox-worktrees.lock" /tmp/left
 rm /tmp/left
 # Only a run that had its image, or that was killed, leaves these.
-mkdir -p ~/.microbox/cache/x ~/.microbox/01234567/x /tmp/microbox-worktrees/x ~/.sigstore/x
+mkdir -p ~/.microbox/cache/x ~/.microbox/01234567/x "/tmp/microbox-worktrees-$(id -u)/x" ~/.sigstore/x
 echo "Removing it:"
 cat /test/remove
 sh -eu /test/remove

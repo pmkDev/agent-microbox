@@ -22,8 +22,8 @@ use crate::events::RunId;
 use crate::owner_lock::OwnerLock;
 use crate::patch::{ValidatedPatch, parse_mode};
 use crate::workspace::{
-    CommitId, WorkspaceError, check, git, git_command, io_err, output_with_stdin, repository,
-    worktree_lock,
+    CommitId, WorkspaceError, check, git, git_command, io_err, output_with_stdin,
+    own_worktrees_dir, repository, worktree_lock,
 };
 
 /// Who made a commit, as git knows the user.
@@ -52,7 +52,7 @@ impl CleanCheckout {
         let common_dir = repository(repo)?;
         let refs = RefFormat::of(repo)?;
         let shared = shared_repository(repo)?;
-        std::fs::create_dir_all(worktrees_dir).map_err(io_err("create the worktrees directory"))?;
+        own_worktrees_dir(worktrees_dir).map_err(io_err("use the worktrees directory"))?;
         let id = RunId::generate();
         let lock = OwnerLock::create(&worktree_lock(worktrees_dir, id.as_str()))
             .map_err(io_err("lock the clean checkout"))?;

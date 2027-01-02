@@ -96,7 +96,7 @@ pub fn request(
         task,
         repo: PathBuf::from("."),
         events_dir,
-        worktrees_dir: crate::worktrees_dir(),
+        worktrees_dir: microbox::default_worktrees_dir(),
         state_dir,
         // Always the real device (INV-01).
         kvm: KvmProbe::default(),

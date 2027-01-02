@@ -15,7 +15,7 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
@@ -144,6 +144,38 @@ impl Drop for Workspace {
             let _ = remove_worktree(&self.repo, &self.path);
         }
     }
+}
+
+/// Where the CLI keeps worktrees and clean checkouts: a directory of the user's own in the
+/// temporary directory, which users of one host may share.
+pub fn default_worktrees_dir() -> PathBuf {
+    let user = rustix::process::geteuid().as_raw();
+    std::env::temp_dir().join(format!("microbox-worktrees-{user}"))
+}
+
+/// Creates the worktrees directory, or takes the one that is there, for this user alone. One
+/// that somebody else made is not used: what lies in it is read, written and deleted.
+pub(crate) fn own_worktrees_dir(dir: &Path) -> io::Result<()> {
+    own_dir(dir, rustix::process::geteuid().as_raw())
+}
+
+fn own_dir(dir: &Path, user: u32) -> io::Result<()> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    // Not followed: a link could lead anywhere, and its owner could change where.
+    let found = dir.symlink_metadata()?;
+    if !found.is_dir() || found.uid() != user {
+        return Err(io::Error::other(format!(
+            "{} is not a directory of your own",
+            dir.display()
+        )));
+    }
+    if found.mode() & 0o7777 != 0o700 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 /// The lock file a run holds while its worktree `<worktrees_dir>/<run_id>` exists.
@@ -604,5 +636,30 @@ impl Read for WorkspaceArchive {
             }
             self.set_buf(header_for(&entry)?);
         }
+    }
+}
+
+#[cfg(test)]
+mod worktrees_dir_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    /// A test cannot give a directory away, so it asks as another user.
+    #[test]
+    fn a_directory_of_another_user_is_refused() {
+        let dir = std::env::temp_dir();
+        let dir = dir.join(format!(
+            "microbox-own-dir-{}",
+            crate::RunId::generate().as_str()
+        ));
+        let me = rustix::process::geteuid().as_raw();
+        own_dir(&dir, me).unwrap();
+
+        let refused = own_dir(&dir, me + 1);
+
+        std::fs::remove_dir(&dir).unwrap();
+        let error = refused.unwrap_err().to_string();
+        assert!(error.contains("not a directory of your own"), "{error}");
     }
 }

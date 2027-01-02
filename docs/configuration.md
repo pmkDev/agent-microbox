@@ -363,7 +363,7 @@ microbox --version [--json]
 microbox --help
 ```
 
-`--help`, `-h`, `help` and no arguments print the usage on stdout and exit 0. A command line that does not parse prints the error and the usage on stderr and exits 2. There is no option to skip preflight or to run without KVM (INV-01). The CLI needs `git` and, depending on the run, `cosign` (every pinned image and toolchain), `keepassxc-cli` (`keepassxc:` secrets) and `secret-tool` (`keyring` secrets, `microbox key`) in `PATH`; which `cosign` and which runtime it takes is [below](#the-runtime-and-cosign). Run workspaces, and the git directory of `microbox branch`, are created in `$TMPDIR/microbox-worktrees/<run_id>` (`/tmp` when `TMPDIR` is unset).
+`--help`, `-h`, `help` and no arguments print the usage on stdout and exit 0. A command line that does not parse prints the error and the usage on stderr and exits 2. There is no option to skip preflight or to run without KVM (INV-01). The CLI needs `git` and, depending on the run, `cosign` (every pinned image and toolchain), `keepassxc-cli` (`keepassxc:` secrets) and `secret-tool` (`keyring` secrets, `microbox key`) in `PATH`; which `cosign` and which runtime it takes is [below](#the-runtime-and-cosign). Run workspaces, and the git directory of `microbox branch`, are created in `$TMPDIR/microbox-worktrees-<uid>/<run_id>` (`/tmp` when `TMPDIR` is unset), where `<uid>` is your user id. The directory is yours alone (mode 0700); one that belongs to somebody else, or a link in its place, is not used and the command fails.
 
 `--version` prints `microbox <version>` on stdout and exits 0; with `--json`, `{"schema_version":1,"version":"<version>"}`. The version is the release's tag without the `v`. It takes no other argument.
 
