@@ -356,8 +356,9 @@ fn remove_worktree(repo: &Path, path: &Path) -> Result<(), WorkspaceError> {
             path.as_os_str(),
         ],
     )?;
-    // Git also fails on a worktree that this repository does not know: nothing to do then.
-    if out.status.success() || !is_registered(repo, path)? {
+    // Git also fails on a worktree that this repository does not know: nothing to do then. Nor
+    // when it cannot read its worktrees at all: the directory is gone, which is what counts.
+    if out.status.success() || !is_registered(repo, path).unwrap_or(false) {
         return Ok(());
     }
     turn.check(out, "worktree remove")
