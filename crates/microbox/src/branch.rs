@@ -32,6 +32,7 @@ pub struct BranchRequest {
     pub events_dir: PathBuf,
     /// The runs' [`worktrees_dir`](crate::WorkspaceRequest::worktrees_dir): the clean checkout
     /// is made here, and removed again.
+    /// It is closed to other users and refused like the one of a run.
     pub worktrees_dir: PathBuf,
 }
 

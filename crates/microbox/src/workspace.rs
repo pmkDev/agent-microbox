@@ -330,13 +330,41 @@ fn add_worktree(repo: &Path, base: &CommitId, path: &Path) -> Result<(), Workspa
     checked_out
 }
 
-/// Deletes the worktree directory, then lets git unregister what is gone.
+/// Deletes the worktree directory, then lets git unregister it, and it alone. Never `prune`:
+/// that unregisters every worktree git cannot see, such as one in another user's closed
+/// directory (#157).
 fn remove_worktree(repo: &Path, path: &Path) -> Result<(), WorkspaceError> {
     if path.symlink_metadata().is_ok() {
         std::fs::remove_dir_all(path).map_err(io_err("remove worktree directory"))?;
     }
     let turn = Turn::wait_for(&common_dir(repo)?);
-    git(repo, &["worktree", "prune"]).and_then(|out| turn.check(out, "worktree prune"))
+    // Twice `--force`: a `git worktree add` that was killed leaves its entry locked.
+    let out = git(
+        repo,
+        &[
+            OsStr::new("worktree"),
+            OsStr::new("remove"),
+            OsStr::new("--force"),
+            OsStr::new("--force"),
+            path.as_os_str(),
+        ],
+    )?;
+    // Git also fails on a worktree that this repository does not know: nothing to do then.
+    if out.status.success() || !is_registered(repo, path)? {
+        return Ok(());
+    }
+    turn.check(out, "worktree remove")
+}
+
+/// Whether `repo` still lists a worktree at `path`, whose last part names one worktree only.
+fn is_registered(repo: &Path, path: &Path) -> Result<bool, WorkspaceError> {
+    let out = git(repo, &["worktree", "list", "--porcelain"])?;
+    let listed = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .any(|listed| Path::new(listed).file_name() == path.file_name());
+    check(out, "worktree list")?;
+    Ok(listed)
 }
 
 /// The lock file in the repository's git directory. It stays there: removing it would let two

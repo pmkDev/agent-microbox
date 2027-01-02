@@ -66,6 +66,7 @@ pub struct WorkspaceRequest {
     /// developer's working tree (INV-30).
     pub base: BaseCommit,
     /// Directory that holds per-run worktrees (`<worktrees_dir>/<run_id>`), removed after the run.
+    /// It is closed to other users (mode 0700); one that is not this user's own is refused.
     pub worktrees_dir: PathBuf,
 }
 
