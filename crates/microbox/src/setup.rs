@@ -23,14 +23,14 @@ pub use machine::{Machine, ThisMachine};
 
 use check::NEW_LOGIN;
 
-use crate::claude::{ClaudeRequest, STORED_KEY, claude};
+use crate::claude::{ClaudeError, ClaudeRequest, STORED_KEY, claude};
 use crate::demo::{DemoRequest, demo};
 use crate::outcome::ExitCode;
 use crate::policy::SecretName;
 use crate::runtime::SandboxRuntime;
 use crate::screen::Screen;
 use crate::secrets::{NoAnswer, Terminal, TerminalError};
-use crate::workspace::{repository, resolve_base};
+use crate::workspace::{WorkspaceError, repository, resolve_base};
 use machine::typed;
 
 const INSTALL_DOC: &str = "https://github.com/pmkDev/agent-microbox/blob/main/docs/install.md";
@@ -322,8 +322,14 @@ impl Setup<'_> {
     /// The task that the user typed and said yes to. `None` also when nobody can have one here.
     fn first_task(&self) -> Result<Option<String>, Interrupted> {
         let repo = &self.request.claude.repo;
-        let is_project = repository(repo).is_ok() && resolve_base(repo, "HEAD").is_ok();
-        let Some(terminal) = self.terminal.filter(|_| is_project) else {
+        let head = repository(repo).and_then(|_| resolve_base(repo, "HEAD"));
+        if let Err(WorkspaceError::UnknownBase { .. }) = head {
+            self.screen.say(&format!(
+                "{}, so make one before your first run here",
+                ClaudeError::NoCommit
+            ));
+        }
+        let Some(terminal) = self.terminal.filter(|_| head.is_ok()) else {
             return Ok(None);
         };
         self.screen.say(

@@ -1354,6 +1354,7 @@ fn outside_of_a_project_the_first_run_is_a_command_to_type() {
         text.contains("microbox claude \"Fix the failing test\""),
         "{text}"
     );
+    assert!(!text.contains("no commit"), "{text}");
     assert!(!runtime.claude.started());
 }
 
