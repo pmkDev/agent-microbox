@@ -124,6 +124,7 @@ pub fn run(mut request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome 
                 )),
                 events_file: Some(log.path().to_path_buf()),
                 patch_file: None,
+                warnings: Vec::new(),
             };
         }
     };
@@ -137,6 +138,7 @@ pub fn run(mut request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome 
     let limits = policy.limits_over(request.limits);
     let patch_limit = limits.patch_bytes;
     let mut patch_file = None;
+    let mut warnings = Vec::new();
     let mut redactor = Redactor::default();
     let status = 'status: {
         let toolchains = policy.toolchains().iter().map(|e| &e.toolchain);
@@ -203,7 +205,15 @@ pub fn run(mut request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome 
                 packages,
             },
         };
-        match with_workspace(&request, &run_id, contents, runtime, &hooks, &mut log) {
+        match with_workspace(
+            &request,
+            &run_id,
+            contents,
+            runtime,
+            &hooks,
+            &mut warnings,
+            &mut log,
+        ) {
             Err(status) => status,
             Ok(patch) => {
                 let target = request.events_dir.join(format!("{run_id}.patch"));
@@ -218,7 +228,9 @@ pub fn run(mut request: RunRequest, runtime: &dyn SandboxRuntime) -> RunOutcome 
         }
     }
     .redacted(&redactor);
-    finish(log, run_id, started, status, patch_file)
+    let mut outcome = finish(log, run_id, started, status, patch_file);
+    outcome.warnings = warnings.iter().map(|w| redactor.redact(w)).collect();
+    outcome
 }
 
 /// Resolves the image to boot (INV-02) and records the verdict: `image_verified` for a pinned
@@ -453,6 +465,7 @@ fn finish(
         status,
         events_file: Some(log.path().to_path_buf()),
         patch_file,
+        warnings: Vec::new(),
     }
 }
 
@@ -465,6 +478,7 @@ fn no_event_record(run_id: RunId, request: &RunRequest, e: std::io::Error) -> Ru
         )),
         events_file: None,
         patch_file: None,
+        warnings: Vec::new(),
     }
 }
 
@@ -566,13 +580,14 @@ fn with_workspace(
     contents: BoxContents,
     runtime: &dyn SandboxRuntime,
     hooks: &RunHooks,
+    warnings: &mut Vec<String>,
     log: &mut EventLog,
 ) -> Result<UntrustedPatch, RunStatus> {
     // Held until box and workspace are gone: declared first, dropped last.
     let _slot = Slot::acquire(&request.state_dir, contents.spec.limits.parallel_boxes)
         .map_err(|e| RunStatus::InternalError(e.to_string()))?;
     let ws = &request.workspace;
-    workspace::remove_abandoned_worktrees(&ws.worktrees_dir, &ws.base.repo).map_err(|e| {
+    workspace::remove_abandoned_worktrees(&ws.worktrees_dir).map_err(|e| {
         RunStatus::InternalError(format!("cannot remove a leftover workspace: {e}"))
     })?;
     std::fs::create_dir_all(&ws.worktrees_dir).map_err(|e| {
@@ -594,6 +609,7 @@ fn with_workspace(
         }
     };
     let result = record_workspace(&workspace, log)
+        .and_then(|()| record_filters(&workspace, warnings, log))
         .and_then(|()| refuse_login_state(&workspace, log))
         .and_then(|()| pre_start(hooks, log))
         .and_then(|()| drive_box(request, run_id, contents, &workspace, runtime, hooks, log));
@@ -629,6 +645,57 @@ fn record_workspace(workspace: &Workspace, log: &mut EventLog) -> Result<(), Run
             log.path().display()
         ))
     })
+}
+
+/// Records `filters_not_run` when the base commit switches filters on: the box gets those files
+/// as git stores them.
+fn record_filters(
+    workspace: &Workspace,
+    warnings: &mut Vec<String>,
+    log: &mut EventLog,
+) -> Result<(), RunStatus> {
+    let filtered = workspace
+        .filtered()
+        .map_err(|e| RunStatus::InternalError(format!("cannot look for filters: {e}")))?;
+    if filtered.paths.is_empty() {
+        return Ok(());
+    }
+    warnings.push(filter_warning(&filtered));
+    let event = Event::FiltersNotRun {
+        files: filtered.paths.len(),
+        paths: filtered
+            .paths
+            .into_iter()
+            .take(login_state::MAX_REPORTED)
+            .collect(),
+        filters: filtered.filters,
+    };
+    log.write(&event).map(drop).map_err(|e| {
+        RunStatus::InternalError(format!(
+            "cannot write event file {}: {e}",
+            log.path().display()
+        ))
+    })
+}
+
+/// What a person reads about `filtered`.
+fn filter_warning(filtered: &workspace::Filtered) -> String {
+    let filters: Vec<String> = filtered.filters.iter().map(|f| format!("`{f}`")).collect();
+    let first = filtered.paths.first().map_or("", String::as_str);
+    let more = match filtered.paths.len() {
+        0 | 1 => String::new(),
+        n => format!(" and {} more file(s)", n - 1),
+    };
+    let lfs = if filtered.filters.iter().any(|f| f == "lfs") {
+        ": of a file in Git LFS it had the pointer, not the content"
+    } else {
+        ""
+    };
+    format!(
+        "warning: no git filter is run, not {} either. The box had {first}{more} as git stores \
+         it{lfs}",
+        filters.join(", ")
+    )
 }
 
 /// Scans the workspace copy for agent login state before any box starts (INV-24).

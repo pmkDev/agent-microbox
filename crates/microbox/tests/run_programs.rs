@@ -106,6 +106,11 @@ traps! {
         let events = filter_events(&outcome);
         assert_eq!(events[0]["filters"], json!(["lfs"]));
         assert_eq!(events[0]["paths"], json!(["model.bin"]));
+        assert_eq!(
+            outcome.warnings,
+            ["warning: no git filter is run, not `lfs` either. The box had model.bin as git \
+              stores it: of a file in Git LFS it had the pointer, not the content"]
+        );
         trapped.assert_sprung_by(&["checkout-index", "--prefix=out/", "model.bin"]);
     }
 
@@ -115,6 +120,7 @@ traps! {
         let (outcome, _) = run_there(&trapped);
 
         assert_eq!(filter_events(&outcome), Vec::<Value>::new());
+        assert_eq!(outcome.warnings, Vec::<String>::new());
     }
 
     fn the_attributes_of_the_commit_still_apply(trapped) {

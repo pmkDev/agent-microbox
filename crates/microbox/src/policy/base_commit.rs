@@ -63,6 +63,8 @@ fn git(base: &BaseCommit, args: &[&str]) -> Result<String, String> {
         .args(args)
         // Replacement refs could swap the reviewed objects for others.
         .env("GIT_NO_REPLACE_OBJECTS", "1")
+        // A partial clone would fetch a missing object with a program its config can name.
+        .env("GIT_NO_LAZY_FETCH", "1")
         .output()
         .map_err(|e| format!("cannot run git: {e}"))?;
     if !output.status.success() {

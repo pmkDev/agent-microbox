@@ -261,6 +261,9 @@ fn run_command(args: RunArgs) -> ExitCode {
         agent: None,
     };
     let outcome = run(request, &runtime);
+    for warning in &outcome.warnings {
+        say(warning);
+    }
     if args.json {
         println!("{}", outcome.summary_json());
     } else {

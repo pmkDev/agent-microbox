@@ -247,6 +247,9 @@ pub fn claude(
         };
         (run(run_request, &runtime), progress.elapsed())
     });
+    for warning in &outcome.warnings {
+        screen.say(warning);
+    }
     let branch = result::review(&request, &outcome, effective.patch_bytes, elapsed, screen);
     Ok(ClaudeReport { outcome, branch })
 }

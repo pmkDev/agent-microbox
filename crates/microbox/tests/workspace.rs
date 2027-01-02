@@ -105,17 +105,20 @@ fn the_archive_does_not_reveal_host_user_names_or_times() {
 }
 
 #[test]
-fn removing_the_workspace_deletes_the_worktree_and_unregisters_it() {
+fn removing_the_workspace_deletes_it_and_leaves_the_repository_as_it_was() {
     let dir = TempDir::new("ws-remove");
     let repo = fixture_repo(&dir);
+    let before = list_tree(&repo.join(".git"));
     let path = dir.path().join("wt");
     let ws = Workspace::create(&repo, "HEAD", &path).unwrap();
-    assert_eq!(worktree_count(&repo), 2);
+    // Nothing is registered in the repository, not even while the workspace exists.
+    assert_eq!(worktree_count(&repo), 1);
+    assert_eq!(git(&path, &["status", "--porcelain"]), "");
 
     ws.remove().unwrap();
 
     assert!(!path.exists());
-    assert_eq!(worktree_count(&repo), 1);
+    assert_eq!(list_tree(&repo.join(".git")), before);
 }
 
 #[test]

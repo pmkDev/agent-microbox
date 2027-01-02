@@ -450,30 +450,19 @@ fn a_worktree_left_by_a_crashed_run_is_removed_when_the_next_run_starts() {
     let req = request(&dir, kvm_present(&dir));
     let repo = req.workspace.base.repo.clone();
     let worktrees = req.workspace.worktrees_dir.clone();
-    // What a killed CLI leaves: a registered worktree under a run id, nobody holding it.
+    // What a killed CLI leaves: a checkout under a run id, nobody holding it.
     let left = worktrees.join("20261201T000000Z-00000000000000aa");
-    support::git(
-        &repo,
-        &[
-            "worktree",
-            "add",
-            "--detach",
-            "-q",
-            left.to_str().unwrap(),
-            "HEAD",
-        ],
-    );
+    // A killed process runs no destructor.
+    std::mem::forget(microbox::Workspace::create(&repo, "HEAD", &left).unwrap());
     // Not a run's worktree: never touched.
     let foreign = worktrees.join("not-a-run");
     std::fs::create_dir_all(&foreign).unwrap();
-    assert_eq!(worktree_count(&repo), 2);
 
     let runtime = FakeRuntime::new(Script::default());
     let outcome = run(req, &runtime);
 
     assert_eq!(outcome.status, RunStatus::Succeeded);
     assert!(!left.exists(), "the leftover worktree survived");
-    assert_eq!(worktree_count(&repo), 1, "the leftover is still registered");
     assert!(foreign.exists());
 }
 

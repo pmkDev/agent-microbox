@@ -23,7 +23,7 @@
 | **Credential store** | The desktop's own store for passwords (Secret Service, such as GNOME Keyring), which the source `keyring` reads. | keychain, wallet |
 | **Secret violation** | A placeholder sent to a destination it is not bound to. | |
 | **Base commit** | The reviewed commit a run starts from. Workspace and project policy come from it. | |
-| **Workspace** | Clean worktree of the base commit, copied into the box. | working dir |
+| **Workspace** | Clean checkout of the base commit, copied into the box. | working dir |
 | **Toolchain bundle** | One signed package holding one language's tools in one exact version (`python@3.13.18`), copied into the box beside the workspace ([ADR-0013](docs/adr/0013-toolchain-bundles.md)). | toolchain image, mount |
 | **Agent bundle** | One agent program in one exact version, downloaded from its maker, checked against a checksum compiled into `microbox`, and copied into the box. Unlike a toolchain bundle, this project does not publish or sign it ([ADR-0017](docs/adr/0017-agent-bundles.md)). | agent image, plugin |
 | **Recipe** | What `microbox` knows about one agent, compiled in: where its bundle comes from and its checksum, root's settings, its profile and its command line. | config, manifest |
