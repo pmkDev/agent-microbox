@@ -7,8 +7,8 @@ mod support;
 use microbox::{AgentCommand, DEFAULT_PATCH_LIMIT_BYTES, ExitCode, RunOutcome, RunStatus, run};
 use serde_json::Value;
 use support::{
-    Call, FakeRuntime, Script, TempDir, extract_tar, kvm_present, list_tree, read_events, request,
-    worktree_count,
+    Call, FakeRuntime, Script, TempDir, extract_tar, git, kvm_present, list_tree, read_events,
+    request, worktree_count,
 };
 
 const VALID_PATCH: &str = "\
@@ -293,4 +293,100 @@ fn an_unknown_base_commit_starts_no_box() {
     assert_eq!(outcome.exit_code(), ExitCode::InternalError);
     assert!(outcome.status.error().unwrap().contains("no-such-branch"));
     assert!(!runtime.started());
+}
+
+/// A directory of another user, closed to this one, looks to git like one that is gone. A run
+/// must leave its worktree registered (#157).
+#[test]
+fn a_run_leaves_worktrees_registered_that_it_cannot_see() {
+    let dir = TempDir::new("rw-others-worktree");
+    let request = request(&dir, kvm_present(&dir));
+    let repo = request.workspace.base.repo.clone();
+    let other = dir.path().join("of-another-user");
+    git(
+        &repo,
+        &["worktree", "add", "-q", "--detach", other.to_str().unwrap()],
+    );
+    std::fs::remove_dir_all(&other).unwrap();
+    let outcome = run(request, &FakeRuntime::new(Script::default()));
+
+    assert_eq!(outcome.status, RunStatus::Succeeded);
+    let listed = git(&repo, &["worktree", "list", "--porcelain"]);
+    assert!(listed.contains("of-another-user"), "{listed}");
+    assert_eq!(worktree_count(&repo), 2, "{listed}");
+}
+
+#[test]
+fn a_run_does_not_use_a_link_as_its_worktrees_directory() {
+    let dir = TempDir::new("rw-linked-worktrees");
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, dir.path().join("worktrees")).unwrap();
+
+    let (outcome, runtime) = run_with(&dir, Script::default());
+
+    assert!(
+        matches!(&outcome.status, RunStatus::InternalError(e) if e.contains("worktrees directory")),
+        "{:?}",
+        outcome.status
+    );
+    assert!(std::fs::read_dir(&elsewhere).unwrap().next().is_none());
+    assert!(runtime.calls().is_empty(), "{:?}", runtime.calls());
+}
+
+/// A run that was killed between deleting its worktree and unregistering it leaves the lock file
+/// and the entry. The next run removes both (INV-42).
+#[test]
+fn the_next_run_unregisters_a_worktree_whose_removal_was_cut_short() {
+    let dir = TempDir::new("rw-cut-short");
+    let request = request(&dir, kvm_present(&dir));
+    let repo = request.workspace.base.repo.clone();
+    let worktrees = dir.path().join("worktrees");
+    std::fs::create_dir(&worktrees).unwrap();
+    let dead = "20261228T120000Z-0123456789abcdef";
+    let path = worktrees.join(dead);
+    git(
+        &repo,
+        &["worktree", "add", "-q", "--detach", path.to_str().unwrap()],
+    );
+    std::fs::remove_dir_all(&path).unwrap();
+    std::fs::write(worktrees.join(format!("{dead}.lock")), "").unwrap();
+
+    let outcome = run(request, &FakeRuntime::new(Script::default()));
+
+    assert_eq!(outcome.status, RunStatus::Succeeded);
+    assert_eq!(worktree_count(&repo), 1);
+    assert!(!worktrees.join(format!("{dead}.lock")).exists());
+}
+
+/// A run that was killed inside `git worktree add` leaves an entry on which every `git worktree`
+/// command fails. The next run removes it, with the directory there or already gone (#157).
+#[test]
+fn the_next_run_removes_a_leftover_whose_entry_is_half_written() {
+    for directory_left in [false, true] {
+        let dir = TempDir::new("rw-half-written");
+        let request = request(&dir, kvm_present(&dir));
+        let repo = request.workspace.base.repo.clone();
+        let worktrees = dir.path().join("worktrees");
+        std::fs::create_dir(&worktrees).unwrap();
+        let dead = "20261228T120000Z-0123456789abcdef";
+        let path = worktrees.join(dead);
+        git(
+            &repo,
+            &["worktree", "add", "-q", "--detach", path.to_str().unwrap()],
+        );
+        let entry = repo.join(".git/worktrees").join(dead);
+        std::fs::write(entry.join("commondir"), "").unwrap();
+        std::fs::write(entry.join("locked"), "initializing").unwrap();
+        if !directory_left {
+            std::fs::remove_dir_all(&path).unwrap();
+        }
+        std::fs::write(worktrees.join(format!("{dead}.lock")), "").unwrap();
+
+        let outcome = run(request, &FakeRuntime::new(Script::default()));
+
+        assert_eq!(outcome.status, RunStatus::Succeeded, "{directory_left}");
+        assert_eq!(worktree_count(&repo), 1, "{directory_left}");
+        assert!(!path.exists(), "{directory_left}");
+    }
 }

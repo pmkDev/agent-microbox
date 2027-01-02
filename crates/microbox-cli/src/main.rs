@@ -126,11 +126,6 @@ fn state_dir(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
     Err("cannot find a state directory: set HOME or XDG_STATE_HOME, or pass --state-dir".into())
 }
 
-/// Where runs keep their worktrees, and `branch` its clean checkout.
-fn worktrees_dir() -> PathBuf {
-    std::env::temp_dir().join("microbox-worktrees")
-}
-
 /// Why there is no program to start, and the exit code for that.
 type NotFound = (ExitCode, String);
 
@@ -252,7 +247,7 @@ fn run_command(args: RunArgs) -> ExitCode {
         limits: Limits::default(),
         workspace: WorkspaceRequest {
             base,
-            worktrees_dir: worktrees_dir(),
+            worktrees_dir: microbox::default_worktrees_dir(),
         },
         image,
         toolchains,
@@ -391,7 +386,7 @@ fn branch_command(args: BranchArgs) -> ExitCode {
         repo: PathBuf::from("."),
         run_id: args.run_id,
         events_dir: args.events_dir,
-        worktrees_dir: worktrees_dir(),
+        worktrees_dir: microbox::default_worktrees_dir(),
     });
     match made {
         Ok(branch) if args.json => println!("{}", branch.summary_json()),

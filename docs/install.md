@@ -185,7 +185,7 @@ Then end what runs, and delete the program and the files it wrote:
 rm -f ~/.local/bin/microbox
 rm -rf ~/.local/share/microbox ~/.microbox
 rm -rf "${XDG_STATE_HOME:-$HOME/.local/state}/microbox"
-rm -rf "${TMPDIR:-/tmp}/microbox-worktrees"
+rm -rf "${TMPDIR:-/tmp}/microbox-worktrees-$(id -u)"
 ```
 
 `microbox` starts `cosign`, which keeps Sigstore's public keys in `~/.sigstore`. If you do not use `cosign` yourself, delete them too:

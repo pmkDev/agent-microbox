@@ -226,6 +226,21 @@ fn the_entry_of_a_run_under_way_is_left_alone() {
     assert_eq!(worktree_count(&repo), 2);
 }
 
+/// Git can neither list nor remove worktrees beside a half-written entry that is not ours. The
+/// run's directory is deleted all the same, and its result is not lost.
+#[test]
+fn a_foreign_half_written_entry_does_not_cost_a_run_its_result() {
+    let dir = TempDir::new("pw-foreign-late");
+    let repo = fixture_repo(&dir);
+    let path = dir.path().join(RUN_ID);
+    let live = Workspace::create(&repo, "HEAD", &path).unwrap();
+    plant_half_written_entry(&repo, "feature-branch");
+
+    live.remove().unwrap();
+
+    assert!(!path.exists());
+}
+
 /// `git reset --hard` in a directory without its `.git` link would find the repository further
 /// up and throw the user's uncommitted work there away.
 #[test]

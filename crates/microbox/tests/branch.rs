@@ -419,21 +419,41 @@ fn all_entries(root: &Path) -> Vec<PathBuf> {
     paths.iter().map(|path| root.join(path)).collect()
 }
 
+/// `group` added to what the umask of this process leaves of `mode`.
+fn added(mode: u32, group: u32) -> u32 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let umask = status.lines().find_map(|line| line.strip_prefix("Umask:"));
+    let umask = u32::from_str_radix(umask.unwrap().trim(), 8).unwrap();
+    (mode & !umask) | group
+}
+
 #[test]
 fn in_a_shared_repository_others_can_use_what_the_branch_adds() {
     // The mode of a new directory, a reference and an object. The first three values are the
     // forms of git's documentation, the others older or shorter ones that git takes too.
     // "all" lets everybody read, but only the group write, as with plain git.
-    let group = (0o2775, 0o664, 0o444);
+    // Git adds to what the umask leaves where the value names who may; a mode in numbers
+    // replaces it.
+    let group = (
+        added(0o777, 0o2070),
+        added(0o666, 0o060),
+        added(0o444, 0o040),
+    );
+    // "all" and its other names: everybody reads on top.
+    let all = (
+        added(0o777, 0o2075),
+        added(0o666, 0o064),
+        added(0o444, 0o044),
+    );
     for (value, (dir_mode, ref_mode, object_mode)) in [
         ("group", group),
-        ("all", group),
+        ("all", all),
         ("0660", (0o2770, 0o660, 0o440)),
         ("true", group),
         ("1", group),
-        ("world", group),
-        ("everybody", group),
-        ("2", group),
+        ("world", all),
+        ("everybody", all),
+        ("2", all),
         ("640", (0o2750, 0o640, 0o440)),
         ("0666", (0o2777, 0o666, 0o444)),
     ] {
@@ -490,7 +510,10 @@ fn a_shared_repository_is_also_known_by_a_key_without_a_value_and_by_the_last_on
     branch(&dir, &repo, &outcome.run_id).unwrap();
 
     let made = repo.join(".git/refs/heads/microbox").metadata().unwrap();
-    assert_eq!(format!("{:o}", made.mode() & 0o7777), "2775");
+    assert_eq!(
+        format!("{:o}", made.mode() & 0o7777),
+        format!("{:o}", added(0o777, 0o2070))
+    );
 }
 
 #[test]
@@ -1134,4 +1157,37 @@ fn what_a_killed_branch_command_leaves_is_removed_by_the_next_run_and_nothing_be
     for outcome in [first, second] {
         branch(&dir, &repo, &outcome.run_id).unwrap();
     }
+}
+
+/// A link where the worktrees directory belongs could be anybody's, in a temporary directory
+/// that all users share (#157).
+#[test]
+fn a_worktrees_directory_that_is_a_link_is_not_used() {
+    let dir = TempDir::new("branch-linked-worktrees");
+    let (repo, outcome) = run_with_patch(&dir, MODIFY_LIB);
+    let worktrees = dir.path().join("worktrees");
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::remove_dir_all(&worktrees).unwrap();
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &worktrees).unwrap();
+
+    let refused = branch(&dir, &repo, &outcome.run_id);
+
+    let error = refused.unwrap_err().to_string();
+    assert!(error.contains("worktrees"), "{error}");
+    assert_eq!(microbox_branches(&repo), "");
+}
+
+#[test]
+fn the_worktrees_directory_is_closed_to_other_users() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = TempDir::new("branch-closed-worktrees");
+    let (repo, outcome) = run_with_patch(&dir, MODIFY_LIB);
+    let worktrees = dir.path().join("worktrees");
+    std::fs::set_permissions(&worktrees, std::fs::Permissions::from_mode(0o775)).unwrap();
+
+    branch(&dir, &repo, &outcome.run_id).unwrap();
+
+    let mode = worktrees.metadata().unwrap().mode();
+    assert_eq!(format!("{:o}", mode & 0o7777), "700");
 }

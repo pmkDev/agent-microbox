@@ -15,7 +15,7 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
@@ -146,6 +146,38 @@ impl Drop for Workspace {
     }
 }
 
+/// Where the CLI keeps worktrees and clean checkouts: a directory of the user's own in the
+/// temporary directory, which users of one host may share.
+pub fn default_worktrees_dir() -> PathBuf {
+    let user = rustix::process::geteuid().as_raw();
+    std::env::temp_dir().join(format!("microbox-worktrees-{user}"))
+}
+
+/// Creates the worktrees directory, or takes the one that is there, for this user alone. One
+/// that somebody else made is not used: what lies in it is read, written and deleted.
+pub(crate) fn own_worktrees_dir(dir: &Path) -> io::Result<()> {
+    own_dir(dir, rustix::process::geteuid().as_raw())
+}
+
+fn own_dir(dir: &Path, user: u32) -> io::Result<()> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    // Not followed: a link could lead anywhere, and its owner could change where.
+    let found = dir.symlink_metadata()?;
+    if !found.is_dir() || found.uid() != user {
+        return Err(io::Error::other(format!(
+            "{} is not a directory of your own",
+            dir.display()
+        )));
+    }
+    if found.mode() & 0o7777 != 0o700 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 /// The lock file a run holds while its worktree `<worktrees_dir>/<run_id>` exists.
 pub(crate) fn worktree_lock(worktrees_dir: &Path, run_id: &str) -> PathBuf {
     worktrees_dir.join(format!("{run_id}.lock"))
@@ -194,6 +226,8 @@ pub(crate) fn remove_abandoned_worktrees(
                 std::fs::remove_file(&path).map_err(io_err("remove a leftover entry"))?;
                 removed.push(path);
             }
+            // The run was killed after it deleted the directory: its entry may be left.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => remove_worktree(repo, &path)?,
             Err(_) => {}
         }
         lock.release().map_err(io_err("remove a leftover lock"))?;
@@ -298,13 +332,47 @@ fn add_worktree(repo: &Path, base: &CommitId, path: &Path) -> Result<(), Workspa
     checked_out
 }
 
-/// Deletes the worktree directory, then lets git unregister what is gone.
+/// Deletes the worktree directory, then lets git unregister it, and it alone. Never `prune`:
+/// that unregisters every worktree git cannot see, such as one in another user's closed
+/// directory (#157).
 fn remove_worktree(repo: &Path, path: &Path) -> Result<(), WorkspaceError> {
     if path.symlink_metadata().is_ok() {
         std::fs::remove_dir_all(path).map_err(io_err("remove worktree directory"))?;
     }
-    let turn = Turn::wait_for(&common_dir(repo)?);
-    git(repo, &["worktree", "prune"]).and_then(|out| turn.check(out, "worktree prune"))
+    let common_dir = common_dir(repo)?;
+    let turn = Turn::wait_for(&common_dir);
+    // Git can neither list nor remove any worktree beside such an entry.
+    if turn.has_lock() {
+        remove_half_written_entries(&common_dir.join("worktrees"));
+    }
+    // Twice `--force`: a `git worktree add` that was killed leaves its entry locked.
+    let out = git(
+        repo,
+        &[
+            OsStr::new("worktree"),
+            OsStr::new("remove"),
+            OsStr::new("--force"),
+            OsStr::new("--force"),
+            path.as_os_str(),
+        ],
+    )?;
+    // Git also fails on a worktree that this repository does not know: nothing to do then. Nor
+    // when it cannot read its worktrees at all: the directory is gone, which is what counts.
+    if out.status.success() || !is_registered(repo, path).unwrap_or(false) {
+        return Ok(());
+    }
+    turn.check(out, "worktree remove")
+}
+
+/// Whether `repo` still lists a worktree at `path`, whose last part names one worktree only.
+fn is_registered(repo: &Path, path: &Path) -> Result<bool, WorkspaceError> {
+    let out = git(repo, &["worktree", "list", "--porcelain"])?;
+    let listed = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .any(|listed| Path::new(listed).file_name() == path.file_name());
+    check(out, "worktree list")?;
+    Ok(listed)
 }
 
 /// The lock file in the repository's git directory. It stays there: removing it would let two
@@ -604,5 +672,30 @@ impl Read for WorkspaceArchive {
             }
             self.set_buf(header_for(&entry)?);
         }
+    }
+}
+
+#[cfg(test)]
+mod worktrees_dir_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    /// A test cannot give a directory away, so it asks as another user.
+    #[test]
+    fn a_directory_of_another_user_is_refused() {
+        let dir = std::env::temp_dir();
+        let dir = dir.join(format!(
+            "microbox-own-dir-{}",
+            crate::RunId::generate().as_str()
+        ));
+        let me = rustix::process::geteuid().as_raw();
+        own_dir(&dir, me).unwrap();
+
+        let refused = own_dir(&dir, me + 1);
+
+        std::fs::remove_dir(&dir).unwrap();
+        let error = refused.unwrap_err().to_string();
+        assert!(error.contains("not a directory of your own"), "{error}");
     }
 }

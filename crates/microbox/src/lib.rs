@@ -96,4 +96,5 @@ pub use toolchain::{
 pub use update::{Installation, NotUpdatable, ReleaseVersion, UpdateError, Updater};
 pub use workspace::{
     CommitId, Workspace, WorkspaceArchive, WorkspaceError, apply_in_clean_checkout,
+    default_worktrees_dir,
 };
