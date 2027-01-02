@@ -231,7 +231,8 @@ fn a_user_who_chooses_no_key_starts_nothing() {
 fn the_question_for_a_key_offers_to_store_one_only_where_that_works() {
     // (state of the credential store, `None`: no program; a stored key; what is said, what not)
     let offer = "`microbox key store ANTHROPIC_API_KEY` stores it for the next time";
-    let each_run = "It cannot be stored on this machine, so each run asks for it";
+    let each_run = "It cannot be stored right now, so each run asks for it. `microbox setup` says whether this \
+                    machine can keep one";
     for (state, stored, says, never) in [
         (None, false, each_run, offer),
         (Some("no-bus"), false, each_run, offer),
