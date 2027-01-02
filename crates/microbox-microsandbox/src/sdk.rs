@@ -954,10 +954,7 @@ fn destroy_home(
             match sandbox.destroy_with(options).await {
                 Ok(()) | Err(MicrosandboxError::SandboxNotFound(_)) => Ok(()),
                 Err(e) => {
-                    // `Runtime` is the SDK's general error, so its text has to tell. `binary_l2`
-                    // fails when a new version words it differently.
-                    let unclear = matches!(&e, MicrosandboxError::Runtime(reason)
-                        if reason.contains("cannot prove runtime ownership"));
+                    let unclear = may_be_ending(&e);
                     let error = err(&format!("cannot destroy box {name}"))(e);
                     Err(if unclear {
                         DestroyError::MayBeEnding(error)
@@ -979,6 +976,14 @@ fn destroy_home(
             home.display()
         ))),
     }
+}
+
+/// Whether the failure to destroy a box may only mean that the box's process is ending.
+fn may_be_ending(error: &MicrosandboxError) -> bool {
+    // `Runtime` is the SDK's general error, so its text has to tell. `binary_l2` fails when a
+    // new version words it differently.
+    matches!(error, MicrosandboxError::Runtime(reason)
+        if reason.contains("cannot prove runtime ownership"))
 }
 
 /// Creates `dir` (and missing parents), readable by the CLI user only.
@@ -1040,6 +1045,35 @@ fn check(what: &str, code: i32, stderr: &str) -> Result<(), RuntimeError> {
         Err(RuntimeError::new(format!(
             "{what} exited with {code} in the box: {stderr}"
         )))
+    }
+}
+
+#[cfg(test)]
+mod ending_tests {
+    use std::io;
+
+    use super::*;
+
+    fn io_error(kind: io::ErrorKind) -> MicrosandboxError {
+        MicrosandboxError::Io(io::Error::new(
+            kind,
+            "connect to runtime endpoint agent.sock",
+        ))
+    }
+
+    /// The listener of a runtime that is going away resets a connection it has not accepted
+    /// (#161).
+    #[test]
+    fn a_box_whose_endpoint_resets_the_connection_may_be_ending() {
+        assert!(may_be_ending(&io_error(io::ErrorKind::ConnectionReset)));
+    }
+
+    #[test]
+    fn any_other_failure_to_destroy_is_final() {
+        assert!(!may_be_ending(&io_error(io::ErrorKind::PermissionDenied)));
+        assert!(!may_be_ending(&MicrosandboxError::Runtime(
+            "refused".into()
+        )));
     }
 }
 
