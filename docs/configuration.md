@@ -444,6 +444,8 @@ The first one that is there. An empty variable counts as not set. The command pr
 
 So a subscription token in the environment wins over a stored API key, and an API key in the environment wins over both and costs money. `microbox` does not store a subscription token.
 
+Where there is no credential store, as in WSL2, the question says that each run asks for an API key. `microbox setup --check` says what is missing. If you stored a key and it cannot be read, for example because the store is locked, the question says so.
+
 A project policy cannot change this. If it selects one of the two profiles, your kind of key still decides. If it has a secret for one of the two variables, or takes away the host `api.anthropic.com`, the command ends with `policy_rejected` (exit 4). So it does for a secret from a KeePassXC database, because this command has no option that names one.
 
 #### The project policy needs your yes

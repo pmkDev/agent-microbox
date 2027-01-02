@@ -83,16 +83,31 @@ impl ClaudeKey {
     }
 
     /// Asks which kind of key the user has. The run asks for the key itself, without showing it,
-    /// when it needs it.
-    pub(super) fn ask(terminal: &Terminal, why: &str) -> Result<Self, ClaudeError> {
+    /// when it needs it. `why`: why the credential store gave none. Only somebody who stored a key
+    /// is told that.
+    pub(super) fn ask(
+        secrets: &SecretProviders,
+        terminal: &Terminal,
+        why: &str,
+    ) -> Result<Self, ClaudeError> {
+        let stored = secrets.keyring.has(&secrets.env, STORED_KEY);
+        let why = match stored {
+            Ok(true) => message("", why, Some(terminal.columns())),
+            _ => String::new(),
+        };
+        let next_time = match stored {
+            Ok(_) => "`microbox key store ANTHROPIC_API_KEY` stores it for the next time.",
+            Err(_) => {
+                "It cannot be stored on this machine, so each run asks for it. `microbox setup \
+                 --check` says why."
+            }
+        };
         terminal.show(&format!(
             "microbox: Claude Code needs a key, and there is none in the environment.\n\
-             {}\
-             \x20 1  I have an Anthropic API key. `microbox key store ANTHROPIC_API_KEY` stores it \
-             for the next time.\n\
+             {why}\
+             \x20 1  I have an Anthropic API key. {next_time}\n\
              \x20 2  I have the token of my Claude subscription, from `claude setup-token`. \
-             microbox does not store it.\n",
-            message("", why, Some(terminal.columns()))
+             microbox does not store it.\n"
         ))?;
         let kind = match terminal
             .ask("Which one? You type the key itself later. [1/2, Enter to stop] ")
