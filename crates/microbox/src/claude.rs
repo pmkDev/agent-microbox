@@ -199,7 +199,7 @@ pub fn claude(
 
     let key = match (ClaudeKey::find(&request.secrets), &terminal) {
         (Ok(key), _) => key,
-        (Err(why), Some(terminal)) => ClaudeKey::ask(terminal, &why)?,
+        (Err(why), Some(terminal)) => ClaudeKey::ask(&request.secrets, terminal, &why)?,
         (Err(why), None) => return Err(ClaudeError::NoKey(why)),
     };
     let policy = PolicyRequest {

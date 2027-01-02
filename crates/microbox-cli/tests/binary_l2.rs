@@ -653,7 +653,10 @@ fn the_demo_shows_a_real_box_stopping_all_three_attempts() {
     std::fs::create_dir(&cwd).unwrap();
     let homes_before = box_homes();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_microbox"))
+    // With the limit of open files of a usual shell, which the runtime raises and talks about.
+    let output = Command::new("sh")
+        .args(["-c", "ulimit -Sn 1024 && exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_microbox"))
         .current_dir(&cwd)
         .args(["demo", "--json"])
         .args(["--state-dir".as_ref(), dir.state().as_os_str()])
@@ -664,6 +667,8 @@ fn the_demo_shows_a_real_box_stopping_all_three_attempts() {
     println!("stdout: {}", String::from_utf8_lossy(&output.stdout));
     println!("stderr: {}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let shown = String::from_utf8_lossy(&output.stderr);
+    assert!(!shown.contains("DEBUG"), "{shown}");
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["status"], "success", "{report}");
     let attempts = report["attempts"].as_array().unwrap();

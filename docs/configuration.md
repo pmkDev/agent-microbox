@@ -444,6 +444,8 @@ The first one that is there. An empty variable counts as not set. The command pr
 
 So a subscription token in the environment wins over a stored API key, and an API key in the environment wins over both and costs money. `microbox` does not store a subscription token.
 
+While no credential store answers, as in WSL2, the question says that each run asks for an API key. [`microbox setup`](#microbox-setup) says whether this machine can keep one, and on a Debian or Ubuntu desktop that lacks the program for it, offers to install it. If you stored a key and the store is locked, the question says so.
+
 A project policy cannot change this. If it selects one of the two profiles, your kind of key still decides. If it has a secret for one of the two variables, or takes away the host `api.anthropic.com`, the command ends with `policy_rejected` (exit 4). So it does for a secret from a KeePassXC database, because this command has no option that names one.
 
 #### The project policy needs your yes
@@ -603,7 +605,7 @@ Each finding is `ok`, `missing` (no box starts), `new_login` (no box starts befo
 - On a machine without `sudo` it shows the commands, and you run them as root.
 - A new group counts from your next login on. Setup says so and ends. Then type `microbox setup` again: it looks again and goes on from there.
 
-**3. It offers the [demo](#microbox-demo)**, once boxes can start here, and then a first run: in a git repository with a commit you type a task. A single word is none, unless it has letters beyond ASCII, because some languages put no spaces between words. Setup shows it, says that the run uses your key or your subscription and can cost money, and asks. After a yes the task goes to [`microbox claude`](#microbox-claude). Elsewhere it shows the command.
+**3. It offers the [demo](#microbox-demo)**, once boxes can start here, and then a first run: in a git repository with a commit you type a task. A single word is none, unless it has letters beyond ASCII, because some languages put no spaces between words. Setup shows it, says that the run uses your key or your subscription and can cost money, and asks. After a yes the task goes to [`microbox claude`](#microbox-claude). Elsewhere it shows the command. In a repository without a commit it also says that one is missing.
 
 - Every question takes `y` or `yes` for a yes. Everything else, Enter included, is a no.
 - `--yes`: yes to every step and to the demo, and no question. It chooses no key and starts no run of Claude Code, which can cost money. `sudo` can still ask for your password, if stdin and stderr are a terminal, setup is in its foreground and `CI` is not set. Otherwise, for example with `2>&1 | tee setup.log`, it fails instead of waiting: call `sudo -v` before.

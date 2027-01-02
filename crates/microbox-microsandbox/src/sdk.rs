@@ -33,6 +33,7 @@ use microsandbox::{
 };
 use microsandbox_image::ImageError;
 use oci_client::errors::OciDistributionError;
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use tokio::sync::watch;
 
 use crate::guest::{
@@ -662,7 +663,41 @@ async fn create(
             s
         });
     }
+    let _limit = RaisedOpenFilesLimit::new();
     builder.create().await.map_err(creation_failed)
+}
+
+/// This process's limit of open files, raised while the runtime starts, which inherits it, as far
+/// as the runtime would raise its own. Dropping it puts the limit back for what starts later.
+///
+/// microsandbox 0.8.7 raises it before its log goes to `runtime.log`, and says so on the stderr it
+/// shares with microbox. That line is a debug one, and the events need this log level
+/// ([`RUNTIME_LOG_LEVEL`]). With nothing left to raise it says nothing, and its errors still reach
+/// the user. Without success here, the line is all that is different.
+struct RaisedOpenFilesLimit(Option<Rlimit>);
+
+impl RaisedOpenFilesLimit {
+    fn new() -> Self {
+        /// The runtime's own target.
+        const TARGET: u64 = 1_048_576;
+        let limit = getrlimit(Resource::Nofile);
+        // `None` is no limit.
+        let want = limit.maximum.map_or(TARGET, |most| most.min(TARGET));
+        let low = limit.current.is_some_and(|now| now < want);
+        let raised = Rlimit {
+            current: Some(want),
+            ..limit
+        };
+        Self((low && setrlimit(Resource::Nofile, raised).is_ok()).then_some(limit))
+    }
+}
+
+impl Drop for RaisedOpenFilesLimit {
+    fn drop(&mut self) {
+        if let Some(before) = self.0.take() {
+            let _ = setrlimit(Resource::Nofile, before);
+        }
+    }
 }
 
 impl SandboxRuntime for MicrosandboxRuntime {
@@ -1485,5 +1520,85 @@ mod download_tests {
         let stored = StoredImage::new("other");
         let other = format!("127.0.0.1:1/test/image@sha256:{:064}", 1);
         assert!(stored.load(&other).is_err());
+    }
+
+    /// What `msb` 0.8.7 does first, before its log goes to a file: it raises the limit of open
+    /// files and says so, at the log level that the events need. Then it fails, as without KVM.
+    const TALKATIVE_MSB: &str = r#"#!/bin/sh
+case "$1" in
+  --version) echo "msb 0.8.7"; exit ;;
+  __launch-protocol) echo '{"protocols":[2,1],"header_fields":true,"nested_virt":false,"protected_guest_state":true}'; exit ;;
+esac
+want=$(ulimit -Hn)
+if [ "$want" = unlimited ] || [ "$want" -gt 1048576 ]; then want=1048576; fi
+if [ "$(ulimit -Sn)" -lt "$want" ]; then
+  echo "DEBUG microsandbox_runtime::runner::vm: raised RLIMIT_NOFILE from=$(ulimit -Sn) to=$want" >&2
+fi
+echo "sandbox error: what the user has to see" >&2
+exit 1
+"#;
+
+    /// Set for the process that starts a box: the directory of the stand-in runtime.
+    const TALKS: &str = "MICROBOX_TEST_TALKS";
+
+    /// What the other test runs, in a process of its own: its stderr is the user's terminal.
+    #[test]
+    fn starts_a_box_with_a_runtime_that_talks() {
+        let Some(dir) = std::env::var_os(TALKS).map(PathBuf::from) else {
+            return;
+        };
+        let stored = StoredImage::new("talks");
+        let adapter =
+            MicrosandboxRuntime::with_private_copy(dir.join("msb"), dir.join("home")).unwrap();
+        let spec = BoxSpec {
+            image: microbox::BootImage::Stored {
+                image: microbox::ImageRef::parse(&stored.reference).unwrap(),
+                archive: stored.archive.clone(),
+            },
+            policy: microbox::EffectivePolicy::build(&[], None).unwrap(),
+            secrets: Vec::new(),
+            limits: microbox::Limits::default(),
+        };
+        println!("refused: {}", adapter.start(&spec).unwrap_err());
+        let left = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
+        assert_eq!(
+            left,
+            Some(1024),
+            "what microbox starts later inherits this limit"
+        );
+    }
+
+    /// The runtime shares stderr with microbox until its log goes to a file.
+    #[test]
+    fn a_start_shows_errors_of_the_runtime_but_not_its_debug_output() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("mb-talks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let msb = dir.join("msb");
+        std::fs::write(&msb, TALKATIVE_MSB).unwrap();
+        std::fs::set_permissions(&msb, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("libkrunfw.so.5.6.1"), "dummy").unwrap();
+
+        // A usual shell: the limit is lower than it may be.
+        let output = Command::new("sh")
+            .args(["-c", "ulimit -Sn 1024 && exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("sdk::download_tests::starts_a_box_with_a_runtime_that_talks")
+            .env(TALKS, &dir)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let shown = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            shown.contains("what the user has to see"),
+            "the runtime did not start: {output:?}"
+        );
+        assert!(!shown.contains("DEBUG"), "{shown}");
     }
 }

@@ -241,7 +241,7 @@ run(): run_started, image_*, toolchain_*, agent_bundle_*,     ├─► EventLog
 
 - `RuntimeLogParser` (`events/runtime_log.rs`) accepts a runtime-log line only when its whole structure matches a known format of microsandbox 0.8.7, so a guest cannot forge an event by planting text in a name or address. The adapter finds the secret violations in the same log (`WARN … secrets::handler: secret violation`, only for the box's own secrets and placeholders).
 - Records are appended and flushed one by one. Once secrets are loaded, each record passes the redactor before it is written, and the returned `RunOutcome` and its `--json` summary pass it too.
-- The runtime logs at `debug`, because denials appear only at that level ([ADR-0003](adr/0003-egress-events-from-runtime-log.md)). The contract test pins the formats, so a runtime update that changes them fails CI.
+- The runtime logs at `debug`, because denials appear only at that level ([ADR-0003](adr/0003-egress-events-from-runtime-log.md)). The contract test pins the formats, so a runtime update that changes them fails CI. Before its log goes to the file, the runtime shares stderr with `microbox`, and says there that it raises its limit of open files. So the adapter raises that limit while it starts the runtime, which inherits it: the runtime then says nothing, and its errors still reach the terminal. Afterwards the limit is what it was.
 
 ## microsandbox adapter
 

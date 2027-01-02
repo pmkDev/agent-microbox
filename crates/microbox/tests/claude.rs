@@ -223,9 +223,57 @@ fn a_user_who_chooses_no_key_starts_nothing() {
 
         assert!(matches!(error, ClaudeError::NoKeyChosen), "{error}");
         assert!(!runtime.started());
-        // Why there is none, without a way out that this command does not have.
-        assert!(pty.screen().contains("cannot start"), "{}", pty.screen());
-        assert!(!pty.screen().contains("source"), "{}", pty.screen());
+    }
+}
+
+/// What the question says about keeping an API key is what this machine can do.
+#[test]
+fn the_question_for_a_key_offers_to_store_one_only_where_that_works() {
+    // (state of the credential store, `None`: no program; a stored key; what is said, what not)
+    let offer = "`microbox key store ANTHROPIC_API_KEY` stores it for the next time";
+    let each_run = "It cannot be stored right now, so each run asks for it. `microbox setup` says whether this \
+                    machine can keep one";
+    for (state, stored, says, never) in [
+        (None, false, each_run, offer),
+        (Some("no-bus"), false, each_run, offer),
+        (Some("empty"), false, offer, each_run),
+        // Somebody who stored a key wants to know why it is not used.
+        (Some("locked"), true, "it is locked", each_run),
+    ] {
+        let dir = TempDir::new("claude-can-store");
+        let pty = Pty::new();
+        let mut request = claude_request(&dir, "task", []);
+        if let Some(state) = state {
+            let tool = FakeSecretTool::new(dir.path());
+            tool.set(state);
+            if stored {
+                tool.put(API_KEY, DUMMY);
+            }
+            request.secrets.keyring = Keyring::with_program(tool.program());
+        }
+        request.secrets.terminal = Some(Terminal::at(&pty.device));
+        let runtime = FakeRuntime::new(Script::default());
+
+        std::thread::scope(|scope| {
+            let run = scope.spawn(|| claude(request, &runtime, &Written::default().live()));
+            pty.answer("Enter to stop] ", "\n");
+            run.join().unwrap().unwrap_err()
+        });
+
+        // As one line, however wide the terminal is.
+        let screen = pty.screen().replace("| ", "");
+        let shown = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(shown.contains(says), "{state:?}: {shown}");
+        assert!(!shown.contains(never), "{state:?}: {shown}");
+        // Nothing about a program or a store before the user chose to need one.
+        assert!(!shown.contains("secret-tool"), "{state:?}: {shown}");
+        assert_eq!(
+            shown.contains("no value under"),
+            stored,
+            "{state:?}: {shown}"
+        );
+        // No way out that this command does not have.
+        assert!(!shown.contains("source"), "{state:?}: {shown}");
     }
 }
 
